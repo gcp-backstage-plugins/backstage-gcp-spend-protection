@@ -20,7 +20,7 @@ memory and `/tmp` do not count.
 ## 2. The loop (one issue, one PR)
 
 1. **Issue**: clear title, then the **intent** (§2 bis): user story, error behaviours, acceptance criteria,
-   definition of done, sources. Mandatory labels (§4). Skill: `/intent`.
+   test plan (TDD), definition of done, sources. Mandatory labels (§4). Skill: `/intent`.
    Search for a duplicate before creating (titles, bodies, synonyms, open **and** closed issues and PRs); the
    oldest is the one to keep.
 2. **Ready?** All its dependencies are done, its inputs exist (data, screenshots, access), no product decision is
@@ -128,6 +128,7 @@ Format: `axis: value`, lowercase ASCII, no emoji.
 | `difficulty:` | `difficulty: trivial` fast tier · `difficulty: easy` solid tier · `difficulty: medium` strong tier · `difficulty: hard` frontier tier, reviewed by another model ([ORCHESTRATION](ORCHESTRATION.md) §2) | exactly one after triage, unless configured otherwise |
 | `status:` | `status: needs-triage` · `status: ready` · `status: claimed` (follows the `/claim`) · `status: blocked` (waits on something nameable that will end) · `status: on-hold` (held by a decision, not a dependency) · `status: needs-decision` (product decision) | exactly one on every open issue; removed on close |
 | `needs:` | `needs: host` requires the Mac, cloud sessions do not touch it · `needs: info` · `needs: review` | as needed |
+| `review:` | `review: bypass`: a PR of human docs only needs no adversarial verdict; the merge gate accepts it only if every changed file (and the former name of a renamed one) is a human doc (`README.md`, `docs/*.md`, images under `docs/`) and none an agent or CI instruction (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `.claude/`, `.github/`, `plugins/`, `templates/`…, any case), and the gate's workflow records it on the PR ([CONVENTIONS](CONVENTIONS.md), merge procedure) | as needed, on a PR |
 | `lane:` (opt-in) | `lane: roadmap` · `lane: improvement` · `lane: nice-to-have` · `lane: drift`, a view of the PR's `Lane:` line ([CONVENTIONS](CONVENTIONS.md#lanes-drift-brief-milestone-gates-opt-in)); synced only with `lanes: true` | at most one |
 | Other | `direct-pr` · `dependencies` | as needed |
 | Project | in `labels.local.json`, e.g. `area: ux`, `type: lot`, `dashboard` (issue kept by `flow-report.yml`), `review: skip` (skips the review service), `compliance` (forces the compliance framework review, [COMPLIANCE](COMPLIANCE.md)) | per project |

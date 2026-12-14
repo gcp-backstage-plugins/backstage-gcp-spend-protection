@@ -10,7 +10,8 @@ Sections (all optional; a missing section is left untouched):
   "topics":     full list of topics (replaces the existing one);
   Description or topics missing or invalid: warning, without blocking (CONVENTIONS.md §Repository identity).
   "rulesets":   managed rulesets, identified by their `name` (created or updated; a ruleset missing from the file is
-                never deleted: remove it by hand, on purpose).
+                never deleted: remove it by hand, on purpose). A required check `{"context": "merge-gate"}` (opt-in,
+                #236) is sent with its source pinned to GitHub Actions (`integration_id`), unless the file states one.
 Usage: repo-settings.py --repo owner/name [--file .github/repo-settings.json] [--apply] [--require-token true|false]
 Without --apply: prints the plan and exits 2 if there are gaps (drift check), 0 otherwise.
 Token: GH_TOKEN variable (fine-grained, "Administration: write" on the repository). Standard library only.
@@ -28,6 +29,11 @@ REPO_FIELDS = {"description", "homepage", "has_issues", "has_projects", "has_wik
                "delete_branch_on_merge", "allow_update_branch", "web_commit_signoff_required",
                "squash_merge_commit_title", "squash_merge_commit_message"}
 RULESET_KEYS = ("name", "target", "enforcement", "conditions", "rules", "bypass_actors")
+# Required checks whose source is pinned (#236). `merge-gate` is a commit status set by merge-gate.yml with the
+# workflow token, and anyone with write access can post a status of that name: the ruleset accepts it only from the
+# GitHub Actions app (id from `GET /apps/github-actions` on github.com).
+GITHUB_ACTIONS_APP_ID = 15368
+PINNED_CHECKS = {"merge-gate": GITHUB_ACTIONS_APP_ID}
 API = "https://api.github.com"
 # GitHub rules for a topic: lowercase letters, digits, hyphens, 50 characters at most, 20 topics at most per repository
 # (https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/classifying-your-repository-with-topics)
@@ -79,6 +85,28 @@ def _covers(actual, wanted):
     return actual == wanted
 
 
+def _pin_check_sources(rules):
+    """Copy of a ruleset's `rules` where each required check of PINNED_CHECKS carries its `integration_id`.
+
+    Only an entry that names the context without a source is completed: an `integration_id` written in the file is
+    the project's choice, and every other check or rule is returned as written (pure function, the input is kept).
+    """
+    if not isinstance(rules, list):
+        return rules
+    pinned = []
+    for rule in rules:
+        is_checks_rule = isinstance(rule, dict) and rule.get("type") == "required_status_checks"
+        params = rule.get("parameters") if is_checks_rule else None
+        checks = params.get("required_status_checks") if isinstance(params, dict) else None
+        if isinstance(checks, list):
+            checks = [dict(c, integration_id=PINNED_CHECKS[c["context"]])
+                      if isinstance(c, dict) and c.get("context") in PINNED_CHECKS and "integration_id" not in c else c
+                      for c in checks]
+            rule = dict(rule, parameters=dict(params, required_status_checks=checks))
+        pinned.append(rule)
+    return pinned
+
+
 def plan(desired, current):
     """Actions to take so that `current` looks like `desired` (pure function)."""
     actions = []
@@ -106,6 +134,8 @@ def plan(desired, current):
     by_name = {r["name"]: r for r in current.get("rulesets", [])}
     for ruleset in desired.get("rulesets") or []:
         wanted = {k: ruleset[k] for k in RULESET_KEYS if k in ruleset}
+        if "rules" in wanted:
+            wanted["rules"] = _pin_check_sources(wanted["rules"])
         existing = by_name.get(ruleset["name"])
         if existing is None:
             actions.append({"op": "create-ruleset", "ruleset": wanted})

@@ -48,7 +48,7 @@ to the session; on the Mac: `gh auth login && gh auth setup-git`).
    ```
 2. **Fetch the harness** at a tag, next to the project:
    ```bash
-   git clone --depth 1 --branch v0.9.0 https://github.com/francoisgn/belayline-agentic-harness.git ../belayline
+   git clone --depth 1 --branch v0.10.0 https://github.com/francoisgn/belayline-agentic-harness.git ../belayline
    ```
 3. **Look before writing**, then apply:
    ```bash
@@ -304,6 +304,26 @@ script `.harness/scripts/repo-settings.py`) applies it at merge:
 - Required checks: the name of a direct job of a workflow triggered by `pull_request` (the check of a reusable
   workflow's job is called `caller / called`). A wrong name would block every PR: `check-framework.py` verifies it
   for the harness, not for a project's template (verify by hand before adding one).
+- **Merge gate as a required check** (opt-in, #236): once the `gate` job of `harness.yml` sets the status
+  `merge-gate` on your PRs ([CONVENTIONS](CONVENTIONS.md) §Pull requests, merge procedure), add this rule to the
+  `rules` of the ruleset of the integration branch, or the entry to the `required_status_checks` it already has:
+
+  ```json
+  {
+    "type": "required_status_checks",
+    "parameters": {
+      "strict_required_status_checks_policy": false,
+      "required_status_checks": [{ "context": "merge-gate" }]
+    }
+  }
+  ```
+
+  The script sends the entry with its source pinned to GitHub Actions (`"integration_id": 15368`), because anyone
+  with write access can post a status of that name; a ruleset where the pin was removed by hand is drift. An
+  `integration_id` written in the file is kept as it is. Add the entry only when the status shows on every PR (the
+  `gate` job in place, `merge_gate.status_check` not `false`): a required check nobody sets blocks every merge. The
+  pin does not cover a PR that edits its own `harness.yml`; the post-merge run of the gate records it. Off: leave
+  the entry out (nothing is sent for it).
 - No bypass (`bypass_actors`) is declared: in an emergency, an admin disables the ruleset in Settings, then
   restores it through the file.
 - Without `--apply` (local): `GH_TOKEN=… python3 .harness/scripts/repo-settings.py --repo owner/name` prints the plan.
@@ -319,7 +339,7 @@ The harness is a **framework**: every building block has an extension point, non
 | Skills | vendored `.claude/skills/<name>/` | Exclude and put your own | Project skills under other names |
 | Review service | `review` job (`ai-review.yml`) | CodeRabbit or another bot: do not enable `review` | `.harness/review-instructions.md` |
 | Doc steward | `steward` job (`doc-steward.yml`) | Your own docs bot: do not enable `steward` | `.harness/steward-instructions.md`; inputs (`branch`, `since-days`, `audit-label`) |
-| Security | `security.yml`, `docs-security.yml` | Company tools (GHAS, SonarQube, Snyk): do not enable these jobs | Inputs (`semgrep-configs`, `trivy-severity`) |
+| Security | `security.yml`, `docs-security.yml` | Company tools (GHAS, SonarQube, Snyk): do not enable these jobs | Inputs (`semgrep-configs`, `trivy-severity`, `trivy-ignorefile`) |
 | Repository settings | `settings` job + `.github/repo-settings.json` | Company Terraform / Safe-settings: delete `settings` | Sections of the file |
 | Dashboard | `flow` job | In-house steering tool: delete `flow` | Thresholds as inputs (`stall-hours`, `max-ci-runs`…) |
 | Labels | `.harness/labels.json` | Keep your own taxonomy (`apply-aliases: false`) | `.github/labels.local.json` |

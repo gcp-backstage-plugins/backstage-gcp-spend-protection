@@ -27,6 +27,8 @@
   { "name": "needs: info", "color": "d876e3", "axis": "needs", "description": "Waiting for information from the reporter" },
   { "name": "needs: review", "color": "fbca04", "axis": "needs", "description": "Waiting for a review (adversarial, compliance or human)" },
 
+  { "name": "review: bypass", "color": "c2e0c6", "axis": "review", "description": "Human-docs-only PR merged without an adversarial review: the merge gate checks the paths, the workflow records it (#234)" },
+
   { "name": "direct-pr", "color": "d93f0b", "axis": "tracking", "description": "PR without an issue (small fix, Direct-PR: line): counted for tracking" },
   { "name": "dependencies", "color": "0366d6", "axis": "tracking", "description": "Dependency update (Dependabot)" }
 ]

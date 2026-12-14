@@ -33,7 +33,11 @@ checks the change against the **intent**, the second checks the **code** on its 
 - **One clean round ends the loop**: a round with no finding on the current head is the last one. It stays within the
   bound of 3 cycles ([FINOPS](FINOPS.md) §3); two clean rounds are never required.
 - **Re-check after an approval.** When the head moves after an APPROVED, the scope of the re-check follows the delta.
-  A **form-only** delta (wording, formatting, links, line wrapping, or nits the reviewer itself asked for) gets a short
+  Two deltas need **no** new verdict, the merge gate keeps the approval (#233): a merge of the base branch that brings
+  nothing but the base's content, and the nits the verdict asks for ("APPROVED, with nits" or a `Nits:` list),
+  committed as `nits: <what>` within the bounds, counted over all nit commits (`.harness/config.json` › merge_gate:
+  `nit_max_files` 3, `nit_max_lines` 20, only files of the approved diff).
+  Any other **form-only** delta (wording, formatting, links, line wrapping, or nits the reviewer itself asked for) gets a short
   confirmation from the same reviewer, on the delta only, posted as a verdict on the new head with the usual first
   line (`**Adversarial review (<model>): APPROVED** — head <sha>`, or `CHANGES REQUESTED`). Any other delta (code,
   tests, configuration, a sourced fact, anything security-related) gets a full re-review.

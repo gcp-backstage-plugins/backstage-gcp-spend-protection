@@ -22,7 +22,7 @@ section of its own `AGENTS.md`, its settings in `.harness/config.json`; report a
 
 ## Work loop (METHODOLOGY.md)
 1. Everything starts from a labelled **issue** (type, priority, difficulty, status; prefixes adjustable in
-   `.harness/config.json`) that carries the **intent**: user story, error behaviours, definition of done,
+   `.harness/config.json`) that carries the **intent**: user story, error behaviours, test plan, definition of done,
    success in production (`/intent`); a missing product decision → `status: needs-decision`, do not code. Search for duplicates before creating one.
 2. **Claim**: a comment whose first line is `/claim <agent-id>`, then the plan in 3 to 5 bullets. Comments replay in
    order: first claim wins, only repository members' count, `/release [<id>]` hands it back. Another id's: off limits.

@@ -21,7 +21,7 @@ Goal: a lot agent can claim an issue **without asking a question**.
 - Complete axis labels (type, priority, status, and difficulty if the project has that axis: METHODOLOGY §4);
   `status: needs-decision` with the exact question when a decision is missing; `status: blocked` with the
   prerequisite; `needs: host` if needed.
-- Usable intent: user story, error behaviours, definition of done ([METHODOLOGY](METHODOLOGY.md) §2);
+- Usable intent: user story, error behaviours, test plan (TDD), definition of done ([METHODOLOGY](METHODOLOGY.md) §2);
   otherwise a comment that lists what is missing.
 - Duplicates: proposes the merge (the oldest wins), never closes on its own what someone else wrote.
 - Routing: milestone, lot, dependencies (`Depends on #n`), sub-issues of the umbrella issue; `difficulty: hard`

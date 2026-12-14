@@ -55,6 +55,12 @@ UNVERIFIED_RE = re.compile(r"·\s*unverified:\s*(\d+)\W*$", re.I)
 # "— head <sha>" on a verdict line: the commit the verdict was given on (REVIEW-ROUNDS §Traceability; merge-gate.py)
 HEAD_RE = re.compile(r"\bhead\s+`?([0-9a-f]{7,40})\b", re.I)
 ACTIONABLE_RE = re.compile(r"Actionable comments posted:\s*(\d+)")
+# Merge gate (#233): an operator override (first line, with a reason) and the record of a merge made without the gate
+# Same grammar as merge-gate.py (the head's sha, with a digit, then a reason). The permission of the author is not checked
+# here: the dashboard counts what was written, the gate decides what counted.
+OVERRIDE_RE = re.compile(r"^/merge-override[ \t]+(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}[ \t]+\S", re.I)
+MERGED_WITHOUT_GATE = "<!-- harness:merged-without-gate -->"
+BYPASS_LABEL = "review: bypass"   # doc-only PR merged without an adversarial review (#234), counted apart
 MIN_QUALITY_SAMPLE = 3
 
 
@@ -103,10 +109,19 @@ def review_events(pull):
 
 def quality(merged):
     """First-pass quality and fix effort on merged PRs (FINOPS.md §4)."""
-    q = {"reviewed": 0, "problem": 0, "untraced": 0, "unverified": 0, "by_source": {},
+    q = {"reviewed": 0, "problem": 0, "untraced": 0, "unverified": 0, "overridden": 0, "merged_without_gate": 0,
+         "bypassed": 0,
+         "by_source": {},
          "agent": {"reviewed": 0, "problem": 0}, "human": {"reviewed": 0, "problem": 0}}
     fix_commits, fix_hours = [], []
     for p in merged:
+        bodies = [c.get("body") or "" for c in p.get("comments", [])]
+        if any(OVERRIDE_RE.match((b.strip().splitlines() or [""])[0].strip()) for b in bodies):
+            q["overridden"] += 1
+        if any(MERGED_WITHOUT_GATE in b for b in bodies):
+            q["merged_without_gate"] += 1
+        if BYPASS_LABEL in _labels(p) and not any(e["source"] == "adversarial" for e in review_events(p)):
+            q["bypassed"] += 1   # the label decided only when no adversarial verdict exists
         merged_at = parse_time(p["merged_at"])
         # A verdict posted after the merge says nothing about first-pass quality
         events = [e for e in review_events(p) if not e.get("at") or parse_time(e["at"]) <= merged_at]
@@ -655,6 +670,14 @@ def render_markdown(r, repo):
         out.append(f"\n🟠 {q['unverified']} merged PR(s) approved with unverified points: the last verdict of a "
                    "review still lists them; check that each was verified or accepted on the PR "
                    "(REVIEW-ROUNDS.md, traceability section).")
+    if q.get("overridden"):
+        out.append(f"\n🟠 {q['overridden']} merged PR(s) overridden by the operator (`/merge-override <sha> <reason>`): the "
+                   "reason is on each PR (CONVENTIONS.md, merge procedure).")
+    if q.get("bypassed"):
+        out.append(f"\nℹ️ {q['bypassed']} merged PR(s) with `review: bypass` (doc-only, no adversarial review).")
+    if q.get("merged_without_gate"):
+        out.append(f"\n🔴 {q['merged_without_gate']} PR(s) merged without the merge gate and without an override: "
+                   "the operator writes the reason on each PR (CONVENTIONS.md, merge procedure).")
     if r["labels"]:
         out += ["", "## Open issues by label", "", "| Label | Count |", "|---|---|"]
         out += [f"| {_cell(k)} | {v} |" for k, v in r["labels"].items()]
