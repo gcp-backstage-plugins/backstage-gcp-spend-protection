@@ -55,9 +55,10 @@ for a Cloud Billing account", [Create custom roles for Cloud Billing accounts](h
 custom roles for a billing account are created in its organization. Put its name in the template's
 `budget_reader_role`.
 
-The plugin reads at most once per project every 5 minutes, whatever the number of notifications or budget ids
-published on the topic (the listing, or the read failure, answers them all in that window): a publisher on the topic
-cannot make the backend's identity list budgets more often than once per configured project and window.
+Each backend instance lists budgets at most once per project every 5 minutes (one `budgets.list` walk, which can span
+several pages), whatever the number of notifications or budget ids published on the topic: the listing, or the read
+failure, answers them all in that window. A publisher on the topic cannot make the backend's identity list budgets more
+often than once per configured project, window and backend instance (the windows live in each instance's memory).
 
 Without that right the read fails and nothing is tied (a backend warning names the budget id): grant it, or set
 `pubsub.verifyBudget: false` (and the template's `verify_budget = false`) and accept that every publisher on the

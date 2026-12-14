@@ -23,9 +23,11 @@
  *
  * Cost of the read-back (issue #47): any publisher can send notifications, so the router reads the Budgets API at most
  * once per (billing account, project) and `READ_BACK_WINDOW_MS`, whatever the budget ids: the listing (or the read
- * failure) answers every notification of the project in that window, and concurrent ones share the read in flight. Only
- * a notification that already passed the display-name, configured-project and billing-account checks reaches the read,
- * so the windows held are bounded by the configured projects. A budget created after the listing was read is tied on a
+ * failure) answers every notification of the project in that window, and concurrent ones share the read in flight; the
+ * gcp-core project lookup (billing account, project number) is windowed the same way, per project. The windows live in
+ * the router's memory: each backend instance keeps its own. Only a notification whose display name names a configured
+ * project reaches the lookup, and the read only past the billing-account check, so the windows held are bounded by the
+ * configured projects. A budget created after the listing was read is tied on a
  * notification after the window (Cloud Billing sends a budget's notifications "multiple times per day",
  * https://docs.cloud.google.com/billing/docs/how-to/budgets-programmatic-notifications, read 2026-12-14).
  */
@@ -86,42 +88,75 @@ type Listing =
   | { ok: true; listed: CloudBillingBudget[]; projectNumber?: string }
   | { ok: false; errorClass: string };
 
-/** Answers a key from the listing read less than `READ_BACK_WINDOW_MS` ago (or in flight), else reads it. */
-type ListingCache = (
-  key: string,
-  load: () => Promise<Listing>,
-) => Promise<Listing>;
+/**
+ * Answers a key from the value loaded less than `READ_BACK_WINDOW_MS` ago (or in flight), else loads it; a clock that
+ * went back is a miss. `load` must not reject: a failure is a value too, kept for the window. Expired entries are
+ * dropped on each load, so the entries held are the keys loaded in the last window.
+ */
+export interface WindowCache<T> {
+  get(key: string, load: () => Promise<T>): Promise<T>;
+  /** Entries held (tests). */
+  size(): number;
+}
 
-function createListingCache(now: () => Date): ListingCache {
-  const entries = new Map<string, { at: number; listing: Promise<Listing> }>();
-  return (key, load) => {
-    const t = now().getTime();
-    const hit = entries.get(key);
-    if (hit && t >= hit.at && t - hit.at < READ_BACK_WINDOW_MS) {
-      return hit.listing;
-    }
-    for (const [k, e] of entries) {
-      if (t < e.at || t - e.at >= READ_BACK_WINDOW_MS) entries.delete(k);
-    }
-    const listing = load(); // never rejects: a failure is a listing too
-    entries.set(key, { at: t, listing });
-    return listing;
+/** @internal exported for tests */
+export function createWindowCache<T>(now: () => Date): WindowCache<T> {
+  const entries = new Map<string, { at: number; value: Promise<T> }>();
+  const fresh = (t: number, at: number) =>
+    t >= at && t - at < READ_BACK_WINDOW_MS;
+  return {
+    get(key, load) {
+      const t = now().getTime();
+      const hit = entries.get(key);
+      if (hit && fresh(t, hit.at)) return hit.value;
+      for (const [k, e] of entries) {
+        if (!fresh(t, e.at)) entries.delete(k);
+      }
+      const value = load();
+      entries.set(key, { at: t, value });
+      return value;
+    },
+    size: () => entries.size,
   };
+}
+
+/** The project as gcp-core reports it; `null` when the lookup failed. */
+type ProjectLookup =
+  | { billingAccountId?: string; projectNumber?: string }
+  | undefined
+  | null;
+
+/** Per-router windows (#47): every call a publisher can cause is made at most once per project and window. */
+interface ReadBackCaches {
+  listings: WindowCache<Listing>;
+  projects: WindowCache<ProjectLookup>;
+}
+
+/** gcp-core's view of a configured project, looked up at most once per window. */
+function lookupOnce(
+  deps: PushDeps,
+  caches: ReadBackCaches,
+  projectId: string,
+): Promise<ProjectLookup> {
+  return caches.projects.get(projectId, async () => {
+    try {
+      return await deps.lookupProject(projectId);
+    } catch {
+      return null;
+    }
+  });
 }
 
 /** The billing account a budget of the project must belong to, or undefined when it cannot be checked. */
 async function expectedAccount(
   deps: PushDeps,
+  caches: ReadBackCaches,
   projectId: string,
 ): Promise<string | undefined> {
   if (deps.billingAccountId) return billingAccountIdOf(deps.billingAccountId);
-  try {
-    return billingAccountIdOf(
-      (await deps.lookupProject(projectId))?.billingAccountId,
-    );
-  } catch {
-    return undefined;
-  }
+  return billingAccountIdOf(
+    (await lookupOnce(deps, caches, projectId))?.billingAccountId,
+  );
 }
 
 /**
@@ -140,7 +175,7 @@ type BudgetRefusal = 'not_listed' | 'other_id' | 'not_owned';
  */
 async function readOnGoogle(
   deps: PushDeps,
-  cache: ListingCache,
+  caches: ReadBackCaches,
   projectId: string,
   account: string,
   name: string,
@@ -153,24 +188,23 @@ async function readOnGoogle(
   const budgets = deps.budgets;
   if (budgets === null) return { ok: true, recordedListed: true };
   if (!budgets) return { ok: false, errorClass: 'NOT_CONFIGURED' };
-  const listing = await cache(`${account} ${projectId}`, async () => {
-    let projectNumber: string | undefined;
-    try {
-      projectNumber = (await deps.lookupProject(projectId))?.projectNumber;
-    } catch {
-      projectNumber = undefined;
-    }
-    try {
-      const listed = await budgets.listByDisplayName(
-        account,
-        budgetDisplayName(projectId),
-        `projects/${projectId}`,
-      );
-      return { ok: true, listed, projectNumber };
-    } catch (e) {
-      return { ok: false, errorClass: safeErrorSummary(e).code };
-    }
-  });
+  const listing = await caches.listings.get(
+    `${account} ${projectId}`,
+    async () => {
+      const projectNumber = (await lookupOnce(deps, caches, projectId))
+        ?.projectNumber;
+      try {
+        const listed = await budgets.listByDisplayName(
+          account,
+          budgetDisplayName(projectId),
+          `projects/${projectId}`,
+        );
+        return { ok: true, listed, projectNumber };
+      } catch (e) {
+        return { ok: false, errorClass: safeErrorSummary(e).code };
+      }
+    },
+  );
   if (!listing.ok) return listing;
   const { listed, projectNumber } = listing;
   if (listed.length === 0) return { ok: false, refused: 'not_listed' };
@@ -196,7 +230,7 @@ async function readOnGoogle(
 /** gitops only: ties a budget the plugin does not know by id to its project through its display name. */
 async function learnBudget(
   deps: PushDeps,
-  cache: ListingCache,
+  caches: ReadBackCaches,
   n: BudgetNotification,
 ): Promise<ProjectPolicy | undefined> {
   if (deps.mutationMode !== 'gitops') return undefined;
@@ -207,7 +241,7 @@ async function learnBudget(
   }
   const policy = await deps.store.getPolicy(projectId);
   if (!policy) return undefined;
-  const expected = await expectedAccount(deps, projectId);
+  const expected = await expectedAccount(deps, caches, projectId);
   if (account !== expected) {
     deps.logger.info(
       `Budget ${n.budgetId} not tied to ${projectId}: ${
@@ -233,7 +267,7 @@ async function learnBudget(
   const name = `billingAccounts/${account}/budgets/${n.budgetId}`;
   const google = await readOnGoogle(
     deps,
-    cache,
+    caches,
     projectId,
     account,
     name,
@@ -298,7 +332,10 @@ const badRequest = (res: express.Response, message: string) =>
 
 export function createPushRouter(deps: PushDeps): express.Router {
   const router = Router();
-  const cache = createListingCache(deps.now);
+  const caches: ReadBackCaches = {
+    listings: createWindowCache(deps.now),
+    projects: createWindowCache(deps.now),
+  };
   router.use(express.json({ limit: '64kb' }));
 
   router.post('/v1/pubsub/budget', async (req, res) => {
@@ -332,7 +369,7 @@ export function createPushRouter(deps: PushDeps): express.Router {
     const n = parsed.value;
     const policy =
       (await deps.store.findPolicyByBudgetId(n.budgetId)) ??
-      (await learnBudget(deps, cache, n));
+      (await learnBudget(deps, caches, n));
     const now = deps.now();
     if (!policy) {
       // Acknowledged: a budget this plugin does not manage must not be redelivered forever.

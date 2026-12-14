@@ -4,7 +4,12 @@ import request from 'supertest';
 import type { CloudBillingBudget } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { createSimulatedBudgetsClient } from '../budgets/budgetsClient';
-import { createPushRouter, PushDeps, READ_BACK_WINDOW_MS } from './pushRouter';
+import {
+  createPushRouter,
+  createWindowCache,
+  PushDeps,
+  READ_BACK_WINDOW_MS,
+} from './pushRouter';
 
 const now = new Date('2026-11-10T08:00:00Z');
 
@@ -835,6 +840,65 @@ describe('POST /v1/pubsub/budget', () => {
           );
         });
 
+        it('without a configured billing account, the gcp-core project lookup is windowed per project too, whatever the account a message names', async () => {
+          const { app, budgets, deps, advance } = setup(true, {
+            mutationMode: 'gitops',
+            projectAccounts: { 'demo-project-002': ACCOUNT },
+            policies: unlearned,
+          });
+          const list = jest.spyOn(budgets, 'listByDisplayName');
+          for (let i = 0; i < 20; i++) {
+            await send(app, invented(i), `m-r${i}`);
+            await send(
+              app,
+              { ...invented(i), billingAccountId: '111111-111111-111111' },
+              `m-w${i}`,
+            );
+          }
+          expect(deps.lookupProject).toHaveBeenCalledTimes(1);
+          expect(list).toHaveBeenCalledTimes(1);
+          advance(READ_BACK_WINDOW_MS);
+          await send(app, invented(99), 'm-99');
+          expect(deps.lookupProject).toHaveBeenCalledTimes(2);
+          expect(list).toHaveBeenCalledTimes(2);
+        });
+
+        it('a failed gcp-core lookup is kept for the window as well: nothing tied, no new lookup', async () => {
+          const { app, deps, policies, advance } = setup(true, {
+            mutationMode: 'gitops',
+            projectAccounts: { 'demo-project-002': ACCOUNT },
+            policies: unlearned,
+          });
+          (deps.lookupProject as jest.Mock).mockRejectedValueOnce(
+            new Error('down'),
+          );
+          for (let i = 0; i < 10; i++) await send(app, invented(i), `m-${i}`);
+          await send(app, tfAttributes, 'm-real');
+          expect(deps.lookupProject).toHaveBeenCalledTimes(1);
+          expect(
+            policies.get('demo-project-002')?.budgetResourceName,
+          ).toBeNull();
+          advance(READ_BACK_WINDOW_MS);
+          await send(app, tfAttributes, 'm-real-2');
+          expect(deps.lookupProject).toHaveBeenCalledTimes(2);
+          expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+            IAC_BUDGET.name,
+          );
+        });
+
+        it('a clock that went back is a miss: the project is read again', async () => {
+          const { app, budgets, advance } = setup(true, {
+            mutationMode: 'gitops',
+            billingAccountId: ACCOUNT,
+            policies: unlearned,
+          });
+          const list = jest.spyOn(budgets, 'listByDisplayName');
+          await send(app, invented(1), 'm-1');
+          advance(-1000);
+          await send(app, invented(2), 'm-2');
+          expect(list).toHaveBeenCalledTimes(2);
+        });
+
         it('each project has its own window, and a message refused before the read causes none', async () => {
           const { app, budgets } = setup(true, {
             mutationMode: 'gitops',
@@ -1038,5 +1102,22 @@ describe('POST /v1/pubsub/budget', () => {
       .send({ ...body, message: { ...rest, message_id: messageId } });
     expect(res.status).toBe(204);
     expect(events.has('m-1')).toBe(true);
+  });
+});
+
+describe('createWindowCache (#47)', () => {
+  it('drops expired entries, and entries from a clock that went back, when it loads', async () => {
+    let t = now.getTime();
+    const cache = createWindowCache<number>(() => new Date(t));
+    await cache.get('a', async () => 1);
+    await cache.get('b', async () => 2);
+    expect(cache.size()).toBe(2);
+    t += READ_BACK_WINDOW_MS;
+    await cache.get('c', async () => 3);
+    expect(cache.size()).toBe(1); // a and b expired
+    t -= 2 * READ_BACK_WINDOW_MS; // the clock went back: c is now in the future
+    await cache.get('d', async () => 4);
+    expect(cache.size()).toBe(1);
+    expect(await cache.get('d', async () => 5)).toBe(4);
   });
 });

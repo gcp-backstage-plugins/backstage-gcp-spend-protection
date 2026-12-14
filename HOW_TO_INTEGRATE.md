@@ -125,8 +125,9 @@ applies budgets. **Do**:
    tracking exactly the project; otherwise, or when the read fails, nothing is tied and a backend warning names the id,
    with the code `BUDGET_READ_FAILED` and the error class when the read failed (often a missing `billing.budgets.list`),
    or `BUDGET_NOT_VERIFIED` and the reason (`not_listed`, `other_id`, `not_owned`) when the Budgets API refused it.
-   The read is bounded: at most one `budgets.list` per project every 5 minutes, whatever the budget ids notified; the
-   listing (or the read failure) answers every notification of the project in that window, so a budget created after
+   The read is bounded: one listing (one `budgets.list` walk, possibly several pages) per backend instance and project
+   every 5 minutes, whatever the budget ids notified, and the gcp-core project lookup likewise; the listing (or the
+   read failure) answers every notification of the project in that window on that instance, so a budget created after
    it is tied on a notification after the window. A notification that is not tied is still acknowledged and stored
    without an alert; Cloud Billing sends a budget's notifications several times a day, and the next one is tied once
    the read succeeds. `false` skips the read and trusts every publisher on the topic. With gcp-core's simulated clients the Budgets API

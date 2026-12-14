@@ -73,6 +73,9 @@ for an action that stops workloads. Decision, binding on LOT-003 (#19) and every
   `threshold × (1 + marginPct / 100)`. A failed read, or an export older than the freshness limit LOT-003 sets (the job
   already records the export's freshness), enforces nothing: the evaluation is retried later; LOT-003 decides how that
   refusal is shown to admins.
+- Consequences of that rule: with `billingExport.enabled: false` (the default), there is no figure to re-read, so the
+  plugin never caps a project (alerts only); and a cap trails the export's latency (the export is "typically
+  available within a day", ADR 0002), so spend made after the last exported row is not seen when the cap is decided.
 - `gcp-native-spend-cap` sets a cap that Google enforces from its own billing data; configuring that budget is a policy
   change made from the plugin's own state, never from a notification.
 - `SpendCapContext.currentSpend` and `triggerReason` carry the re-read figure and its source, recorded in the
