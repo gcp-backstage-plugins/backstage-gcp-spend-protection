@@ -179,7 +179,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                 store,
                 mutationMode: config?.mutationMode ?? 'api',
                 billingAccountId: config?.billingAccountId,
-                budgets: pubsub.verifyBudget === false ? undefined : budgets,
+                budgets: pubsub.verifyBudget === false ? null : budgets,
                 lookupProject,
                 verify: createOidcVerifier({
                   audience: pubsub.expectedAudience,

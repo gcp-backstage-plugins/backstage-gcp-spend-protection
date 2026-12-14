@@ -18,12 +18,22 @@
  * not who published the message, so whoever may publish on the budget topic can write any notification. In gitops
  * mode a budget id is therefore tied only once the Budgets API shows it (`budgets.list` of the notified account with
  * `scope` set to the project): one of the project's budgets with the plugin's display name has that id and tracks
- * exactly the project. `gcpSpendProtection.pubsub.verifyBudget: false` switches the read off (then every publisher is trusted).
+ * exactly the project. `gcpSpendProtection.pubsub.verifyBudget: false` switches the read off (then every publisher is trusted);
+ * that opt-out is explicit (`budgets: null`): a router built without a client reads nothing and ties nothing.
+ *
+ * Cost of the read-back (issue #47): any publisher can send notifications, so the router reads the Budgets API at most
+ * once per (billing account, project) and `READ_BACK_WINDOW_MS`, whatever the budget ids: the listing (or the read
+ * failure) answers every notification of the project in that window, and concurrent ones share the read in flight. Only
+ * a notification that already passed the display-name, configured-project and billing-account checks reaches the read,
+ * so the windows held are bounded by the configured projects. A budget created after the listing was read is tied on a
+ * notification after the window (Cloud Billing sends a budget's notifications "multiple times per day",
+ * https://docs.cloud.google.com/billing/docs/how-to/budgets-programmatic-notifications, read 2026-12-14).
  */
 import { LoggerService } from '@backstage/backend-plugin-api';
 import {
   billingAccountIdOf,
   budgetDisplayName,
+  CloudBillingBudget,
   budgetIsOwnedBy,
   BudgetNotification,
   budgetNotificationToSignals,
@@ -54,10 +64,11 @@ export interface PushDeps {
   /** `gcpSpendProtection.billingAccountId`: the account a learned budget must belong to. */
   billingAccountId?: string;
   /**
-   * gitops: reads a budget back before it is tied to a project. Undefined only with
-   * `gcpSpendProtection.pubsub.verifyBudget: false`.
+   * gitops: reads a budget back before it is tied to a project. `null` only with
+   * `gcpSpendProtection.pubsub.verifyBudget: false` (every publisher trusted). Required, so that leaving it out is not an
+   * opt-out: a router built without it (a plain JavaScript caller) reads nothing and ties nothing.
    */
-  budgets?: Pick<BudgetsClient, 'listByDisplayName'>;
+  budgets: Pick<BudgetsClient, 'listByDisplayName'> | null;
   /** The project's billing account and number from gcp-core (the account is used when `billingAccountId` is not set). */
   lookupProject(
     projectId: string,
@@ -66,6 +77,37 @@ export interface PushDeps {
 }
 
 const RESOURCE_ID = /^[A-Za-z0-9_-]+$/;
+
+/** How long one Budgets API listing of a project answers its notifications (#47). */
+export const READ_BACK_WINDOW_MS = 5 * 60 * 1000;
+
+/** One read-back of a project: its budgets of the plugin's display name and its number, or the read failure. */
+type Listing =
+  | { ok: true; listed: CloudBillingBudget[]; projectNumber?: string }
+  | { ok: false; errorClass: string };
+
+/** Answers a key from the listing read less than `READ_BACK_WINDOW_MS` ago (or in flight), else reads it. */
+type ListingCache = (
+  key: string,
+  load: () => Promise<Listing>,
+) => Promise<Listing>;
+
+function createListingCache(now: () => Date): ListingCache {
+  const entries = new Map<string, { at: number; listing: Promise<Listing> }>();
+  return (key, load) => {
+    const t = now().getTime();
+    const hit = entries.get(key);
+    if (hit && t >= hit.at && t - hit.at < READ_BACK_WINDOW_MS) {
+      return hit.listing;
+    }
+    for (const [k, e] of entries) {
+      if (t < e.at || t - e.at >= READ_BACK_WINDOW_MS) entries.delete(k);
+    }
+    const listing = load(); // never rejects: a failure is a listing too
+    entries.set(key, { at: t, listing });
+    return listing;
+  };
+}
 
 /** The billing account a budget of the project must belong to, or undefined when it cannot be checked. */
 async function expectedAccount(
@@ -98,6 +140,7 @@ type BudgetRefusal = 'not_listed' | 'other_id' | 'not_owned';
  */
 async function readOnGoogle(
   deps: PushDeps,
+  cache: ListingCache,
   projectId: string,
   account: string,
   name: string,
@@ -107,23 +150,29 @@ async function readOnGoogle(
   | { ok: false; refused: BudgetRefusal }
   | { ok: false; errorClass: string }
 > {
-  if (!deps.budgets) return { ok: true, recordedListed: true };
-  let projectNumber: string | undefined;
-  try {
-    projectNumber = (await deps.lookupProject(projectId))?.projectNumber;
-  } catch {
-    projectNumber = undefined;
-  }
-  let listed;
-  try {
-    listed = await deps.budgets.listByDisplayName(
-      account,
-      budgetDisplayName(projectId),
-      `projects/${projectId}`,
-    );
-  } catch (e) {
-    return { ok: false, errorClass: safeErrorSummary(e).code };
-  }
+  const budgets = deps.budgets;
+  if (budgets === null) return { ok: true, recordedListed: true };
+  if (!budgets) return { ok: false, errorClass: 'NOT_CONFIGURED' };
+  const listing = await cache(`${account} ${projectId}`, async () => {
+    let projectNumber: string | undefined;
+    try {
+      projectNumber = (await deps.lookupProject(projectId))?.projectNumber;
+    } catch {
+      projectNumber = undefined;
+    }
+    try {
+      const listed = await budgets.listByDisplayName(
+        account,
+        budgetDisplayName(projectId),
+        `projects/${projectId}`,
+      );
+      return { ok: true, listed, projectNumber };
+    } catch (e) {
+      return { ok: false, errorClass: safeErrorSummary(e).code };
+    }
+  });
+  if (!listing.ok) return listing;
+  const { listed, projectNumber } = listing;
   if (listed.length === 0) return { ok: false, refused: 'not_listed' };
   const same = listed.filter(b => b.name === name);
   if (same.length === 0) return { ok: false, refused: 'other_id' };
@@ -147,6 +196,7 @@ async function readOnGoogle(
 /** gitops only: ties a budget the plugin does not know by id to its project through its display name. */
 async function learnBudget(
   deps: PushDeps,
+  cache: ListingCache,
   n: BudgetNotification,
 ): Promise<ProjectPolicy | undefined> {
   if (deps.mutationMode !== 'gitops') return undefined;
@@ -176,12 +226,19 @@ async function learnBudget(
     deps.logger.warn(
       `Budget ${n.budgetId} carries the display name of ${projectId} but was replaced by ${recorded}: two budgets share the name, delete or import the older one`,
     );
-  if (replaced && !deps.budgets) {
+  if (replaced && deps.budgets === null) {
     replacedWarning();
     return undefined;
   }
   const name = `billingAccounts/${account}/budgets/${n.budgetId}`;
-  const google = await readOnGoogle(deps, projectId, account, name, recorded);
+  const google = await readOnGoogle(
+    deps,
+    cache,
+    projectId,
+    account,
+    name,
+    recorded,
+  );
   if (!google.ok) {
     // Two codes (#46): a read failure (often a missing billing.budgets.list) is not a refused notification; a replaced
     // id whose read-back fails is a read failure too, and is not tied back (#41).
@@ -241,6 +298,7 @@ const badRequest = (res: express.Response, message: string) =>
 
 export function createPushRouter(deps: PushDeps): express.Router {
   const router = Router();
+  const cache = createListingCache(deps.now);
   router.use(express.json({ limit: '64kb' }));
 
   router.post('/v1/pubsub/budget', async (req, res) => {
@@ -274,7 +332,7 @@ export function createPushRouter(deps: PushDeps): express.Router {
     const n = parsed.value;
     const policy =
       (await deps.store.findPolicyByBudgetId(n.budgetId)) ??
-      (await learnBudget(deps, n));
+      (await learnBudget(deps, cache, n));
     const now = deps.now();
     if (!policy) {
       // Acknowledged: a budget this plugin does not manage must not be redelivered forever.

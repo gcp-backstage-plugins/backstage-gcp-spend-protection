@@ -58,6 +58,26 @@ Facts (official documentation, read 2026-12-06):
 2. **Cloud Run "scale to 0"** is a deviation from the spec text (`maxScale=0` is not accepted): manual scaling with 0
    instances, which disables the service, is proposed. **Decided (#33): manual scaling to 0.**
 
+## Amendment 2026-12-14: enforcement never acts on a notification alone (#48)
+
+Budget notifications reach the plugin through a Pub/Sub topic: the push token authenticates the subscription, not the
+publisher, and a message's amounts are whatever its publisher wrote (ADR 0002, amendment of 2026-12-07). Whoever knows
+a budget id the plugin recorded can publish notifications for its project. That is acceptable for alerts; it is not
+for an action that stops workloads. Decision, binding on LOT-003 (#19) and every enforcement provider:
+
+- A budget notification is never a cap trigger on its own. Its `costAmount`, `budgetAmount` and thresholds are not
+  read by the enforcement decision; at most, a notification makes the plugin evaluate the project earlier.
+- Before `enforceCap()`, shadow mode included (a dry run records what would be capped), the plugin re-reads the
+  project's month-to-date net cost from the Cloud Billing export in BigQuery, with its own identity (the same reader
+  and figure as the `spend-scan` job, ADR 0002), and acts only when that figure crosses
+  `threshold × (1 + marginPct / 100)`. A failed read, or an export older than the freshness limit LOT-003 sets (the job
+  already records the export's freshness), enforces nothing: the evaluation is retried later; LOT-003 decides how that
+  refusal is shown to admins.
+- `gcp-native-spend-cap` sets a cap that Google enforces from its own billing data; configuring that budget is a policy
+  change made from the plugin's own state, never from a notification.
+- `SpendCapContext.currentSpend` and `triggerReason` carry the re-read figure and its source, recorded in the
+  enforcement log.
+
 ## Consequences
 
 - Native caps compare gross cost, the plugin's thresholds net cost (ADR 0002): the impact warning says so.

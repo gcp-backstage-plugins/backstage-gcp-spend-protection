@@ -30,4 +30,5 @@ gcp-core M1 ─► LOT-001 ─► LOT-002 ─► LOT-003 ─► LOT-004
   LOT-001/002; ADR 0005 (#34) is followed as proposed until decided.
 - Blocking security issues: #47 (bound the cost of the budget read-back) and #48 (notifications for a known budget
   id stay trusted) block LOT-003 (hard caps, enforcement); they do not block the LOT-002 merge
-  (`docs/DECISIONS.md` › `security.enforcement-gate`).
+  (`docs/DECISIONS.md` › `security.enforcement-gate`). LOT-003 follows ADR 0003, amendment of 2026-12-14: no cap on a
+  budget notification alone; the spend is re-read from the billing export before any enforcement.
