@@ -4,7 +4,12 @@ import request from 'supertest';
 import type { CloudBillingBudget } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { createSimulatedBudgetsClient } from '../budgets/budgetsClient';
-import { createPushRouter, PushDeps } from './pushRouter';
+import {
+  createPushRouter,
+  createWindowCache,
+  PushDeps,
+  READ_BACK_WINDOW_MS,
+} from './pushRouter';
 
 const now = new Date('2026-11-10T08:00:00Z');
 
@@ -84,9 +89,10 @@ function setup(
   const replaced = new Set<string>();
   const signals: unknown[] = [];
   let apply = async (_s: unknown): Promise<void> => {};
+  let clock = now;
   const deps: PushDeps = {
     logger: mockServices.logger.mock(),
-    now: () => now,
+    now: () => clock,
     verify: jest.fn(async () =>
       verifyOk
         ? { ok: true as const }
@@ -94,7 +100,7 @@ function setup(
     ),
     mutationMode: options.mutationMode ?? 'api',
     billingAccountId: options.billingAccountId,
-    budgets: options.budgets === 'off' ? undefined : budgets,
+    budgets: options.budgets === 'off' ? null : budgets,
     lookupProject: jest.fn(async (projectId: string) =>
       options.projectAccounts?.[projectId] === undefined &&
       options.projectNumbers?.[projectId] === undefined
@@ -160,7 +166,20 @@ function setup(
       throw new Error('database down');
     };
   };
-  return { app, deps, events, signals, failSignals, policies, budgets };
+  /** Moves the router's clock (the read-back window, #47). */
+  const advance = (ms: number) => {
+    clock = new Date(clock.getTime() + ms);
+  };
+  return {
+    app,
+    deps,
+    events,
+    signals,
+    failSignals,
+    policies,
+    budgets,
+    advance,
+  };
 }
 
 describe('POST /v1/pubsub/budget', () => {
@@ -529,12 +548,15 @@ describe('POST /v1/pubsub/budget', () => {
         const X = other({ name: XNAME });
 
         it('A: a budget replaced by a duplicate is tied again once the Budgets API no longer lists the duplicate', async () => {
-          const { app, signals, policies, budgets, deps } = setup(true, {
-            mutationMode: 'gitops',
-            billingAccountId: ACCOUNT,
-            policies: unlearned,
-            budgets: [IAC_BUDGET, Z],
-          });
+          const { app, signals, policies, budgets, deps, advance } = setup(
+            true,
+            {
+              mutationMode: 'gitops',
+              billingAccountId: ACCOUNT,
+              policies: unlearned,
+              budgets: [IAC_BUDGET, Z],
+            },
+          );
           await send(app, tfAttributes, 'm-1'); // Y tied
           await send(app, { ...tfAttributes, budgetId: 'tf-new' }, 'm-2'); // Z: the newest replaces it
           expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
@@ -549,7 +571,13 @@ describe('POST /v1/pubsub/budget', () => {
             expect.stringContaining('tf-budget-9'),
           );
           budgets.remove(ZNAME); // the duplicate is deleted
+          // Within the read-back window the listing read before the deletion still answers (#47).
           await send(app, tfAttributes, 'm-4');
+          expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+            ZNAME,
+          );
+          advance(READ_BACK_WINDOW_MS);
+          await send(app, tfAttributes, 'm-4b');
           expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
             IAC_BUDGET.name,
           );
@@ -627,7 +655,7 @@ describe('POST /v1/pubsub/budget', () => {
         });
 
         it('a Budgets API failure never ties a replaced id back, and is logged as a read failure', async () => {
-          const { app, policies, budgets, deps } = setup(true, {
+          const { app, policies, budgets, deps, advance } = setup(true, {
             mutationMode: 'gitops',
             billingAccountId: ACCOUNT,
             policies: unlearned,
@@ -639,6 +667,7 @@ describe('POST /v1/pubsub/budget', () => {
           jest
             .spyOn(budgets, 'listByDisplayName')
             .mockRejectedValue(new Error('down'));
+          advance(READ_BACK_WINDOW_MS); // the next read happens (#47)
           await send(app, tfAttributes, 'm-3');
           expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
             ZNAME,
@@ -711,6 +740,196 @@ describe('POST /v1/pubsub/budget', () => {
           expect(logged).not.toContain('costAmount');
         },
       );
+
+      it('a router built without a Budgets client fails closed: nothing is tied unless the read-back is switched off explicitly', async () => {
+        const { deps, policies, signals } = setup(true, {
+          mutationMode: 'gitops',
+          billingAccountId: ACCOUNT,
+          policies: unlearned,
+        });
+        // A caller that leaves the client out (plain JavaScript, a cast) gets no trust from the omission.
+        const omitted = { ...deps } as Partial<PushDeps>;
+        delete omitted.budgets;
+        const app = express();
+        app.use(createPushRouter(omitted as PushDeps));
+        expect((await send(app)).status).toBe(204);
+        expect(policies.get('demo-project-002')?.budgetResourceName).toBeNull();
+        expect(signals).toEqual([]);
+        expect(deps.logger.warn).toHaveBeenCalledWith(
+          expect.stringContaining('tf-budget-9'),
+          expect.objectContaining({ code: 'BUDGET_READ_FAILED' }),
+        );
+      });
+
+      describe('the read-back costs at most one Budgets API read per project and window (#47)', () => {
+        const invented = (i: number) => ({
+          ...tfAttributes,
+          budgetId: `invented-${i}`,
+        });
+
+        it('notifications with many budget ids for one project share one read within the window', async () => {
+          const { app, budgets, policies, signals, advance } = setup(true, {
+            mutationMode: 'gitops',
+            billingAccountId: ACCOUNT,
+            policies: unlearned,
+          });
+          const list = jest.spyOn(budgets, 'listByDisplayName');
+          for (let i = 0; i < 20; i++) {
+            expect((await send(app, invented(i), `m-${i}`)).status).toBe(204);
+          }
+          expect(list).toHaveBeenCalledTimes(1);
+          expect(
+            policies.get('demo-project-002')?.budgetResourceName,
+          ).toBeNull();
+          // The real budget is answered from the same listing: tied, alert raised, still no new read.
+          await send(app, tfAttributes, 'm-real');
+          expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+            IAC_BUDGET.name,
+          );
+          expect(signals).toHaveLength(1);
+          expect(list).toHaveBeenCalledTimes(1);
+          advance(READ_BACK_WINDOW_MS - 1);
+          await send(app, invented(99), 'm-99');
+          expect(list).toHaveBeenCalledTimes(1);
+          advance(1);
+          await send(app, invented(100), 'm-100');
+          expect(list).toHaveBeenCalledTimes(2);
+        });
+
+        it('concurrent notifications share the read in flight', async () => {
+          const { app, budgets } = setup(true, {
+            mutationMode: 'gitops',
+            billingAccountId: ACCOUNT,
+            policies: unlearned,
+          });
+          const list = jest.spyOn(budgets, 'listByDisplayName');
+          const answers = await Promise.all(
+            [0, 1, 2, 3, 4].map(i => send(app, invented(i), `m-${i}`)),
+          );
+          expect(answers.map(a => a.status)).toEqual([204, 204, 204, 204, 204]);
+          expect(list).toHaveBeenCalledTimes(1);
+        });
+
+        it('a failed read counts too: no new read before the window ends, and every id in it is a read failure', async () => {
+          const { app, budgets, deps, advance, policies } = setup(true, {
+            mutationMode: 'gitops',
+            billingAccountId: ACCOUNT,
+            policies: unlearned,
+          });
+          const list = jest
+            .spyOn(budgets, 'listByDisplayName')
+            .mockRejectedValueOnce(new GcpCoreError('FORBIDDEN', 'denied'));
+          for (let i = 0; i < 5; i++) await send(app, invented(i), `m-${i}`);
+          await send(app, tfAttributes, 'm-real');
+          expect(list).toHaveBeenCalledTimes(1);
+          expect(deps.logger.warn).toHaveBeenLastCalledWith(
+            expect.stringContaining('tf-budget-9'),
+            expect.objectContaining({
+              code: 'BUDGET_READ_FAILED',
+              errorClass: 'FORBIDDEN',
+            }),
+          );
+          expect(
+            policies.get('demo-project-002')?.budgetResourceName,
+          ).toBeNull();
+          advance(READ_BACK_WINDOW_MS);
+          await send(app, tfAttributes, 'm-real-2');
+          expect(list).toHaveBeenCalledTimes(2);
+          expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+            IAC_BUDGET.name,
+          );
+        });
+
+        it('without a configured billing account, the gcp-core project lookup is windowed per project too, whatever the account a message names', async () => {
+          const { app, budgets, deps, advance } = setup(true, {
+            mutationMode: 'gitops',
+            projectAccounts: { 'demo-project-002': ACCOUNT },
+            policies: unlearned,
+          });
+          const list = jest.spyOn(budgets, 'listByDisplayName');
+          for (let i = 0; i < 20; i++) {
+            await send(app, invented(i), `m-r${i}`);
+            await send(
+              app,
+              { ...invented(i), billingAccountId: '111111-111111-111111' },
+              `m-w${i}`,
+            );
+          }
+          expect(deps.lookupProject).toHaveBeenCalledTimes(1);
+          expect(list).toHaveBeenCalledTimes(1);
+          advance(READ_BACK_WINDOW_MS);
+          await send(app, invented(99), 'm-99');
+          expect(deps.lookupProject).toHaveBeenCalledTimes(2);
+          expect(list).toHaveBeenCalledTimes(2);
+        });
+
+        it('a failed gcp-core lookup is kept for the window as well: nothing tied, no new lookup', async () => {
+          const { app, deps, policies, advance } = setup(true, {
+            mutationMode: 'gitops',
+            projectAccounts: { 'demo-project-002': ACCOUNT },
+            policies: unlearned,
+          });
+          (deps.lookupProject as jest.Mock).mockRejectedValueOnce(
+            new Error('down'),
+          );
+          for (let i = 0; i < 10; i++) await send(app, invented(i), `m-${i}`);
+          await send(app, tfAttributes, 'm-real');
+          expect(deps.lookupProject).toHaveBeenCalledTimes(1);
+          expect(
+            policies.get('demo-project-002')?.budgetResourceName,
+          ).toBeNull();
+          advance(READ_BACK_WINDOW_MS);
+          await send(app, tfAttributes, 'm-real-2');
+          expect(deps.lookupProject).toHaveBeenCalledTimes(2);
+          expect(policies.get('demo-project-002')?.budgetResourceName).toBe(
+            IAC_BUDGET.name,
+          );
+        });
+
+        it('a clock that went back is a miss: the project is read again', async () => {
+          const { app, budgets, advance } = setup(true, {
+            mutationMode: 'gitops',
+            billingAccountId: ACCOUNT,
+            policies: unlearned,
+          });
+          const list = jest.spyOn(budgets, 'listByDisplayName');
+          await send(app, invented(1), 'm-1');
+          advance(-1000);
+          await send(app, invented(2), 'm-2');
+          expect(list).toHaveBeenCalledTimes(2);
+        });
+
+        it('each project has its own window, and a message refused before the read causes none', async () => {
+          const { app, budgets } = setup(true, {
+            mutationMode: 'gitops',
+            billingAccountId: ACCOUNT,
+            policies: [
+              { projectId: 'demo-project-002', budgetResourceName: null },
+              { projectId: 'demo-project-003', budgetResourceName: null },
+            ],
+          });
+          const list = jest.spyOn(budgets, 'listByDisplayName');
+          const for3 = {
+            ...tfNotification,
+            budgetDisplayName: 'gcp-spend-protection demo-project-003',
+          };
+          await send(app, invented(1), 'm-1');
+          await send(app, invented(2), 'm-2', for3);
+          await send(app, invented(3), 'm-3', for3);
+          expect(list).toHaveBeenCalledTimes(2);
+          // Unconfigured project, another billing account: refused before any read.
+          await send(app, invented(4), 'm-4', {
+            ...tfNotification,
+            budgetDisplayName: 'gcp-spend-protection not-configured',
+          });
+          await send(
+            app,
+            { ...invented(5), billingAccountId: '111111-111111-111111' },
+            'm-5',
+          );
+          expect(list).toHaveBeenCalledTimes(2);
+        });
+      });
 
       it('pubsub.verifyBudget false: ties by display name and account alone, as before', async () => {
         const { app, policies } = setup(true, {
@@ -883,5 +1102,22 @@ describe('POST /v1/pubsub/budget', () => {
       .send({ ...body, message: { ...rest, message_id: messageId } });
     expect(res.status).toBe(204);
     expect(events.has('m-1')).toBe(true);
+  });
+});
+
+describe('createWindowCache (#47)', () => {
+  it('drops expired entries, and entries from a clock that went back, when it loads', async () => {
+    let t = now.getTime();
+    const cache = createWindowCache<number>(() => new Date(t));
+    await cache.get('a', async () => 1);
+    await cache.get('b', async () => 2);
+    expect(cache.size()).toBe(2);
+    t += READ_BACK_WINDOW_MS;
+    await cache.get('c', async () => 3);
+    expect(cache.size()).toBe(1); // a and b expired
+    t -= 2 * READ_BACK_WINDOW_MS; // the clock went back: c is now in the future
+    await cache.get('d', async () => 4);
+    expect(cache.size()).toBe(1);
+    expect(await cache.get('d', async () => 5)).toBe(4);
   });
 });

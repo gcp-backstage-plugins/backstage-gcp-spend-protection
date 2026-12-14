@@ -55,6 +55,11 @@ for a Cloud Billing account", [Create custom roles for Cloud Billing accounts](h
 custom roles for a billing account are created in its organization. Put its name in the template's
 `budget_reader_role`.
 
+Each backend instance lists budgets at most once per project every 5 minutes (one `budgets.list` walk, which can span
+several pages), whatever the number of notifications or budget ids published on the topic: the listing, or the read
+failure, answers them all in that window. A publisher on the topic cannot make the backend's identity list budgets more
+often than once per configured project, window and backend instance (the windows live in each instance's memory).
+
 Without that right the read fails and nothing is tied (a backend warning names the budget id): grant it, or set
 `pubsub.verifyBudget: false` (and the template's `verify_budget = false`) and accept that every publisher on the
 topic is trusted (next section).
@@ -94,6 +99,8 @@ plugin** for budget alerts, and will be for any enforcement a later lot wires to
 - In `mutationMode: gitops`, keep `pubsub.verifyBudget: true` (the default): a notification then ties to a project
   only a budget the Budgets API shows as that project's, so a message with an invented budget id is stored without
   an alert and cannot displace the real budget.
+- Budget notifications raise alerts only. A later enforcement lot never caps a project on a notification alone: it
+  re-reads the project's spend from the billing export first (ADR 0003, amendment of 2026-12-14).
 - Review the topic's IAM policy (`projects.topics.getIamPolicy`) when you review the billing account's.
 
 ## Enforcement (only with a hard-cap provider, `mode: active`)

@@ -90,4 +90,24 @@ Decision:
 
 Consequences: a message with an invented budget id can no longer tie or displace a project's budget. A publisher that
 knows a real budget id can still raise alerts for its project: a lot that wires enforcement to these signals must not
-act on a notification alone (an open point for that lot).
+act on a notification alone (an open point for that lot, settled in ADR 0003, amendment of 2026-12-14, #48).
+
+## Amendment 2026-12-14: the read-back is bounded and fails closed (#47, #44)
+
+The read-back of the previous amendment runs in the request path on any message that names a configured project and
+its billing account, so a publisher could make the backend list budgets once per message. Decision:
+- Each backend instance makes one listing (one `budgets.list` walk, possibly several pages) per (billing account,
+  project) and 5 minutes, and one gcp-core project lookup per project and 5 minutes (the windows are in process memory,
+  so N replicas make up to N); the listing, or the read failure,
+  answers every notification of the project in that window, and concurrent notifications share the read in flight.
+  Only messages past the display-name, configured-project and billing-account checks reach the read, so the windows
+  held are bounded by the configured projects. Cloud Billing sends a budget's notifications "multiple times per day"
+  ([Set up programmatic notifications](https://docs.cloud.google.com/billing/docs/how-to/budgets-programmatic-notifications),
+  read 2026-12-14): a budget created after a listing, or refused by a failed read, is tied on a later notification.
+- The opt-out is explicit: the router's Budgets client is required, `null` only with `pubsub.verifyBudget: false`; a
+  router built without it (a JavaScript caller, a cast) reads nothing and ties nothing (`BUDGET_READ_FAILED`, class
+  `NOT_CONFIGURED`) instead of trusting every publisher.
+- A notification that is not tied is acknowledged (204) and stored without an alert, also on a read failure:
+  answering 5xx would let a publisher make Pub/Sub redeliver it at will.
+
+No configuration key is added.
