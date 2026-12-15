@@ -130,7 +130,16 @@ applies budgets. **Do**:
    read failure) answers every notification of the project in that window on that instance, so a budget created after
    it is tied on a notification after the window. A notification that is not tied is still acknowledged and stored
    without an alert; Cloud Billing sends a budget's notifications several times a day, and the next one is tied once
-   the read succeeds. `false` skips the read and trusts every publisher on the topic. With gcp-core's simulated clients the Budgets API
+   the read succeeds. What a refused notification costs is bounded too (in both mutation modes): per backend
+   instance, a refusal is stored in `spend_budget_events` and logged at most once per 5 minutes for each reason (one of
+   `not_managed`, `not_a_project_budget`, `unknown_project`, `account`, `read_failed`, `not_listed`, `other_id`,
+   `not_owned`, `replaced`, `recorded_meanwhile`), configured project (every other project name is one key) and budget
+   id (the first 20 ids per reason and project have a slot each, the others share one), so a publisher that sends many
+   messages produces a few hundred rows and log lines per window at most, whatever the ids it invents. The others are
+   acknowledged (204) and counted: the next row stored for that key carries the number left out in its
+   `suppressed_before` column, and the backend log line says "N similar refused notifications left out since the last
+   one stored". A count waits for the next refusal of its key to be reported, and is lost if the instance restarts
+   first. Notifications of a budget tied to a project are never left out. `false` skips the read and trusts every publisher on the topic. With gcp-core's simulated clients the Budgets API
    is simulated and empty, so `true` ties no budget: try notifications there with `false`, never in production.
    **Never keep two budgets with the same display
    name**: when you move a project from `mutationMode: api` to `gitops`, import the budget the plugin created into
@@ -229,7 +238,9 @@ writes), opens a new one.
   is stored without an alert and ties nothing (a real notification of that project within the next 5 minutes is
   answered from the same listing, so it is tied only if its budget already existed when the test message arrived); in
   `mutationMode: api` only the `budget-sync` job records a budget, so a notification that arrives before the first
-  sync is stored without an alert. Any other unknown budget is stored without an alert.
+  sync is stored without an alert. Any other unknown budget is stored without an alert, at most once per window,
+  reason, project and budget id (a flood of invented ones leaves a bounded number of rows and backend log lines; the
+  `suppressed_before` column of the next row says how many were left out).
 - With `billingExport.enabled`, the `spend-scan` job runs on `scanScheduleCron` (one instance at a time, PostgreSQL
   advisory lock) and records the export freshness; the job summary is logged. Each query is capped by
   `billingExport.maxBytesBilled`; a run that reaches the 100 000-row limit fails (see the job runs) rather than

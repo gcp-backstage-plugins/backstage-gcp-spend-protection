@@ -180,7 +180,7 @@ export interface GcpSpendEnforcementProvider {
 ### 6.1 Core PostgreSQL Tables (Knex Migrations)
 - `spend_project_policies`: `project_id` PK, `monthly_threshold`, `currency`, `cap_mode` (`SOFT` | `HARD`), `hard_cap_margin_pct`, `enforcement_provider`, `pacing_enabled`, `pacing_config_json`, `budget_resource_name`, `is_capped`, `capped_at`, `updated_by`, `updated_at`.
 - `spend_threshold_requests`: Exception requests above environment ceilings (`id`, `project_id`, `requester_email`, `requested_threshold`, `requested_cap_mode`, `justification`, `status`, `decided_by`, `decision_reason`).
-- `spend_budget_events`: Deduplicated Pub/Sub budget messages (`message_id` PK, `project_id`, `cost_amount`, `budget_amount`, `threshold_pct`, `kind`, `received_at`).
+- `spend_budget_events`: Deduplicated Pub/Sub budget messages (`message_id` PK, `project_id`, `cost_amount`, `budget_amount`, `threshold_pct`, `kind`, `received_at`, `suppressed_before`: refused notifications of the same kind left out since the previous row, #78).
 - `spend_alerts`: Deduplicated active/historical alerts (`id`, `project_id`, `signal_type` [`BUDGET`/`PACING`/`GROWTH`], `severity`, `period_key`, `status` [`OPEN`/`ACKNOWLEDGED`/`RESOLVED`], `current_cost`, `details_json`, `acked_by`, `acked_note`, `occurrences`).
 - `spend_cost_daily` & `spend_cost_hourly` & `spend_top_skus`: Cached BigQuery billing export slices (90-day / 72-hour retention).
 - `spend_enforcement_log` & `spend_audit_log`: Append-only records of every cap/lift and policy mutation.

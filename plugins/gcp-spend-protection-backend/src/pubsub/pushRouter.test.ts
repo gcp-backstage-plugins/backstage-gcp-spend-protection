@@ -10,6 +10,7 @@ import {
   PushDeps,
   READ_BACK_WINDOW_MS,
 } from './pushRouter';
+import { MAX_BUDGETS_PER_REFUSAL_KEY } from './refusalLimiter';
 
 const now = new Date('2026-11-10T08:00:00Z');
 
@@ -1119,5 +1120,153 @@ describe('createWindowCache (#47)', () => {
     await cache.get('d', async () => 4);
     expect(cache.size()).toBe(1);
     expect(await cache.get('d', async () => 5)).toBe(4);
+  });
+});
+
+describe('refused notifications cost a bounded number of rows and log lines (#78)', () => {
+  const ACCOUNT = '000000-000000-000000';
+  const MAX = MAX_BUDGETS_PER_REFUSAL_KEY + 1;
+  const attrs = (budgetId: string) => ({
+    budgetId,
+    billingAccountId: ACCOUNT,
+    schemaVersion: '1.0',
+  });
+  const iac = {
+    ...notification,
+    budgetDisplayName: 'gcp-spend-protection demo-project-002',
+  };
+  const send = (
+    app: express.Express,
+    budgetId: string,
+    messageId: string,
+    data: unknown = iac,
+  ) =>
+    request(app)
+      .post('/v1/pubsub/budget')
+      .set('authorization', 'Bearer t')
+      .send(push(data, attrs(budgetId), messageId));
+  const unlearned = [
+    { projectId: 'demo-project-002', budgetResourceName: null },
+  ];
+  const lines = (fn: unknown, text: string) =>
+    (fn as jest.Mock).mock.calls.filter(c => String(c[0]).includes(text))
+      .length;
+
+  it('api mode: many forged messages for unmanaged budgets store a bounded number of rows and log lines', async () => {
+    const { app, events, deps, signals } = setup();
+    for (let i = 0; i < 300; i++) {
+      expect((await send(app, `forged-${i}`, `m-${i}`)).status).toBe(204);
+    }
+    expect(events.size).toBe(MAX);
+    expect(lines(deps.logger.info, 'unknown budget')).toBe(MAX);
+    expect(signals).toHaveLength(0);
+  });
+
+  it('the same budget id sent again and again is stored and logged once per window', async () => {
+    const { app, events, deps } = setup();
+    for (let i = 0; i < 100; i++) await send(app, 'b-unknown', `m-${i}`);
+    expect(events.size).toBe(1);
+    expect(lines(deps.logger.info, 'b-unknown')).toBe(1);
+  });
+
+  it('a new window records again, and the row and the log line carry the number of refusals left out', async () => {
+    const { app, events, deps, advance } = setup();
+    for (let i = 0; i < 10; i++) await send(app, 'b-unknown', `m-${i}`);
+    expect(events.size).toBe(1);
+    expect(events.get('m-0')).toMatchObject({ suppressedBefore: 0 });
+    advance(READ_BACK_WINDOW_MS - 1);
+    await send(app, 'b-unknown', 'm-edge');
+    expect(events.size).toBe(1);
+    advance(1);
+    await send(app, 'b-unknown', 'm-next');
+    expect(events.size).toBe(2);
+    expect(events.get('m-next')).toMatchObject({ suppressedBefore: 10 });
+    expect(deps.logger.info).toHaveBeenLastCalledWith(
+      expect.stringContaining('10 similar'),
+    );
+    // and the next window starts counting again
+    advance(READ_BACK_WINDOW_MS);
+    await send(app, 'b-unknown', 'm-third');
+    expect(events.get('m-third')).toMatchObject({ suppressedBefore: 0 });
+  });
+
+  it('gitops: forged messages naming projects nobody configured collapse into one key', async () => {
+    const { app, events, deps } = setup(true, { mutationMode: 'gitops' });
+    for (let i = 0; i < 200; i++) {
+      await send(app, 'forged-same', `m-${i}`, {
+        ...notification,
+        budgetDisplayName: `gcp-spend-protection nobody-${i}`,
+      });
+    }
+    expect(events.size).toBe(1);
+    expect(lines(deps.logger.info, 'unknown budget')).toBe(1);
+  });
+
+  it('gitops: refusals of a configured project (read-back says no) are bounded in rows and warnings', async () => {
+    const { app, events, deps } = setup(true, {
+      mutationMode: 'gitops',
+      billingAccountId: ACCOUNT,
+      policies: unlearned,
+    });
+    for (let i = 0; i < 300; i++) await send(app, `invented-${i}`, `m-${i}`);
+    expect(events.size).toBe(MAX);
+    expect(lines(deps.logger.warn, 'not tied to demo-project-002')).toBe(MAX);
+    expect(lines(deps.logger.info, 'unknown budget')).toBe(MAX);
+  });
+
+  it('gitops: a failing read-back is bounded the same way', async () => {
+    const { app, events, deps, budgets } = setup(true, {
+      mutationMode: 'gitops',
+      billingAccountId: ACCOUNT,
+      policies: unlearned,
+    });
+    jest
+      .spyOn(budgets, 'listByDisplayName')
+      .mockRejectedValue(new GcpCoreError('FORBIDDEN', 'denied'));
+    for (let i = 0; i < 100; i++) await send(app, `invented-${i}`, `m-${i}`);
+    expect(events.size).toBe(MAX);
+    expect(lines(deps.logger.warn, 'could not be read')).toBe(MAX);
+  });
+
+  it('gitops: another billing account is a refusal of its own, apart from the read-back ones', async () => {
+    const { app, events, deps } = setup(true, {
+      mutationMode: 'gitops',
+      billingAccountId: ACCOUNT,
+      policies: unlearned,
+    });
+    const wrong = {
+      ...attrs('b-x'),
+      billingAccountId: '111111-111111-111111',
+    };
+    const post = (a: Record<string, string>, id: string) =>
+      request(app)
+        .post('/v1/pubsub/budget')
+        .set('authorization', 'Bearer t')
+        .send(push(iac, a, id));
+    for (let i = 0; i < 50; i++) await post(wrong, `w-${i}`);
+    await post(attrs('b-x'), 'right-account');
+    expect(events.size).toBe(2); // one per reason, not one for the budget id
+    expect(lines(deps.logger.info, 'another billing account')).toBe(1);
+  });
+
+  it('a notification of a managed budget is never left out', async () => {
+    const { app, events, signals } = setup();
+    for (let i = 0; i < 30; i++) {
+      await send(app, 'b-123', `m-${i}`, notification);
+    }
+    expect(events.size).toBe(30);
+    expect(signals).toHaveLength(30);
+  });
+
+  it('a row that failed to store does not use up the window: the redelivery is recorded', async () => {
+    const { app, events, deps } = setup();
+    const record = deps.store.recordBudgetNotification;
+    deps.store.recordBudgetNotification = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('database down'))
+      .mockImplementation(record);
+    expect((await send(app, 'b-unknown', 'm-1')).status).toBe(500);
+    expect((await send(app, 'b-unknown', 'm-1')).status).toBe(204);
+    expect(events.size).toBe(1);
   });
 });

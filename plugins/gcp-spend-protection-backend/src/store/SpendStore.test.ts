@@ -1,3 +1,4 @@
+import { resolvePackagePath } from '@backstage/backend-plugin-api';
 import { Knex } from 'knex';
 import {
   AlertSignal,
@@ -222,6 +223,63 @@ describeWithPostgres('SpendStore on PostgreSQL 16', () => {
     expect(await knex('spend_budget_events').count({ n: '*' })).toEqual([
       { n: '1' },
     ]);
+  });
+
+  it('stores the count of refused notifications left out before a row (#78), 0 by default', async () => {
+    const base = {
+      projectId: null,
+      budgetId: 'b-unmanaged',
+      costAmount: 1,
+      budgetAmount: 2,
+      thresholdPct: null,
+      kind: 'STATUS',
+      receivedAt: t0,
+    };
+    await store.recordBudgetNotification({ ...base, messageId: 'sup-1' }, []);
+    await store.recordBudgetNotification(
+      { ...base, messageId: 'sup-2', suppressedBefore: 41 },
+      [],
+    );
+    const rows = await knex('spend_budget_events')
+      .whereIn('message_id', ['sup-1', 'sup-2'])
+      .orderBy('message_id')
+      .select('message_id', 'suppressed_before');
+    expect(rows).toEqual([
+      { message_id: 'sup-1', suppressed_before: 0 },
+      { message_id: 'sup-2', suppressed_before: 41 },
+    ]);
+  });
+
+  it('the suppressed_before migration is additive and reversible (#78)', async () => {
+    const config = {
+      directory: resolvePackagePath(
+        '@gcp-backstage/backstage-plugin-gcp-spend-protection-backend',
+        'migrations',
+      ),
+      tableName: 'spend_knex_migrations',
+    };
+    const rowsBefore = await knex('spend_budget_events').count({ n: '*' });
+    for (;;) {
+      const [, undone] = await knex.migrate.down(config);
+      if (undone.length === 0) throw new Error('never applied');
+      if (undone.some((m: string) => m.includes('budget_event_suppressed'))) {
+        break;
+      }
+    }
+    expect(
+      await knex.schema.hasColumn('spend_budget_events', 'suppressed_before'),
+    ).toBe(false);
+    expect(await knex('spend_budget_events').count({ n: '*' })).toEqual(
+      rowsBefore,
+    );
+    await knex.migrate.latest(config);
+    expect(
+      await knex.schema.hasColumn('spend_budget_events', 'suppressed_before'),
+    ).toBe(true);
+    // every row that existed before reads 0
+    expect(
+      await knex('spend_budget_events').where('suppressed_before', '<>', 0),
+    ).toHaveLength(0);
   });
 
   it('applies signals through the state machine: one alert per key, occurrences counted', async () => {
