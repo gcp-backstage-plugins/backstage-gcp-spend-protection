@@ -164,4 +164,26 @@ describe('createRefusalLimiter (#78)', () => {
       suppressed: 2,
     });
   });
+
+  it('undo merges: repeats counted while the recording was in flight are kept, not overwritten', () => {
+    const { limiter } = setup();
+    const first = limiter.admit('p', 'r', 'b');
+    limiter.admit('p', 'r', 'b');
+    limiter.admit('p', 'r', 'b');
+    first.undo();
+    expect(limiter.admit('p', 'r', 'b')).toMatchObject({
+      record: true,
+      suppressed: 2,
+    });
+  });
+
+  it('an undo that comes after the slot was recorded again changes nothing', () => {
+    const { limiter, advance } = setup();
+    const first = limiter.admit('p', 'r', 'b');
+    advance(REFUSAL_WINDOW_MS);
+    const second = limiter.admit('p', 'r', 'b');
+    expect(second.record).toBe(true);
+    first.undo();
+    expect(limiter.admit('p', 'r', 'b').record).toBe(false);
+  });
 });

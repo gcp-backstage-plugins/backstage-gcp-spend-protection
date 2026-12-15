@@ -134,10 +134,15 @@ applies budgets. **Do**:
    instance, a refusal is stored in `spend_budget_events` and logged at most once per 5 minutes for each reason (one of
    `not_managed`, `not_a_project_budget`, `unknown_project`, `account`, `read_failed`, `not_listed`, `other_id`,
    `not_owned`, `replaced`, `recorded_meanwhile`), configured project (every other project name is one key) and budget
-   id (the first 20 ids per reason and project have a slot each, the others share one), so a publisher that sends many
-   messages produces a few hundred rows and log lines per window at most, whatever the ids it invents. The others are
+   id (the first 20 ids per reason and project have a slot each, the others share one), so the rows and log lines a publisher can
+   cause are at most, per instance and window, (number of reasons reachable x 21) per configured project plus the
+   same for the shared key (21 = 20 budget ids with a slot of their own plus one shared slot), whatever the ids it
+   invents; a refusal is logged only once its row is stored, and a message whose fields the table could not hold
+   (budget id over 128 characters, message id over 256, amounts of 1e14 or more, a threshold fraction beyond 1e6) is a
+   400 without a row. Repeats left out are
    acknowledged (204) and counted: the next row stored for that key carries the number left out in its
-   `suppressed_before` column, and the backend log line says "N similar refused notifications left out since the last
+   `suppressed_before` column (the count of a slot that had to give way to another budget id is reported on the next row
+   recorded through the shared slot, which may be of another budget id), and the backend log line says "N similar refused notifications left out since the last
    one stored". A count waits for the next refusal of its key to be reported, and is lost if the instance restarts
    first. Notifications of a budget tied to a project are never left out. `false` skips the read and trusts every publisher on the topic. With gcp-core's simulated clients the Budgets API
    is simulated and empty, so `true` ties no budget: try notifications there with `false`, never in production.

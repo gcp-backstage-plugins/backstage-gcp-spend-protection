@@ -1269,4 +1269,84 @@ describe('refused notifications cost a bounded number of rows and log lines (#78
     expect((await send(app, 'b-unknown', 'm-1')).status).toBe(204);
     expect(events.size).toBe(1);
   });
+
+  it('a store that always fails logs no refusal line, whatever the deliveries: lines follow stored rows only', async () => {
+    const { app, deps } = setup();
+    deps.store.recordBudgetNotification = jest
+      .fn()
+      .mockRejectedValue(new Error('database down'));
+    for (let i = 0; i < 50; i++) {
+      expect((await send(app, 'b-unknown', `m-${i}`)).status).toBe(500);
+    }
+    expect(lines(deps.logger.info, 'unknown budget')).toBe(0);
+    // once the store is back, the next delivery is recorded and logged once
+  });
+
+  it('gitops: a store that always fails logs no refusal warning either', async () => {
+    const { app, deps } = setup(true, {
+      mutationMode: 'gitops',
+      billingAccountId: ACCOUNT,
+      policies: unlearned,
+    });
+    deps.store.recordBudgetNotification = jest
+      .fn()
+      .mockRejectedValue(new Error('database down'));
+    for (let i = 0; i < 50; i++) await send(app, `invented-${i % 3}`, `m-${i}`);
+    expect(lines(deps.logger.warn, 'not tied to demo-project-002')).toBe(0);
+  });
+
+  it('fields that become columns are bounded at parse time: a value the column would refuse is a 400, never a failing store', async () => {
+    const { app, events, deps } = setup();
+    const store = jest.spyOn(deps.store, 'recordBudgetNotification');
+    const tooLong = 'x'.repeat(129);
+    const cases: Array<[string, unknown, Record<string, string>, string]> = [
+      ['budget id', notification, attrs(tooLong), 'm-1'],
+      ['message id', notification, attrs('b-1'), 'm'.repeat(257)],
+      [
+        'cost amount',
+        { ...notification, costAmount: 1e20 },
+        attrs('b-1'),
+        'm-3',
+      ],
+      [
+        'budget amount',
+        { ...notification, budgetAmount: -1e20 },
+        attrs('b-1'),
+        'm-4',
+      ],
+      [
+        'threshold',
+        { ...notification, alertThresholdExceeded: 1e12 },
+        attrs('b-1'),
+        'm-5',
+      ],
+      [
+        'forecast threshold',
+        { ...notification, forecastThresholdExceeded: -1e12 },
+        attrs('b-1'),
+        'm-6',
+      ],
+    ];
+    for (const [, data, a, id] of cases) {
+      const res = await request(app)
+        .post('/v1/pubsub/budget')
+        .set('authorization', 'Bearer t')
+        .send(push(data, a, id));
+      expect(res.status).toBe(400);
+    }
+    expect(store).not.toHaveBeenCalled();
+    expect(events.size).toBe(0);
+  });
+
+  it('a redelivery of a stored message gives the window back: the count it carried is reported by the next row', async () => {
+    const { app, events, advance } = setup();
+    for (let i = 1; i <= 3; i++) await send(app, 'b-unknown', `m-${i}`);
+    expect(events.size).toBe(1);
+    advance(READ_BACK_WINDOW_MS);
+    // m-1 is delivered again: the store says duplicate, nothing new is stored
+    expect((await send(app, 'b-unknown', 'm-1')).status).toBe(204);
+    expect(events.size).toBe(1);
+    await send(app, 'b-unknown', 'm-4');
+    expect(events.get('m-4')).toMatchObject({ suppressedBefore: 2 });
+  });
 });

@@ -200,20 +200,35 @@ export function budgetSeverity(
  * https://docs.cloud.google.com/billing/docs/how-to/budgets-programmatic-notifications (read 2026-12-06). Unknown
  * fields are ignored (forward compatible).
  */
+/*
+ * Every field that is stored is bounded to its column (#78), so that a message the database would refuse is a 400 at
+ * parse time and never a failing store that Pub/Sub redelivers: `spend_budget_events.budget_id` varchar(128),
+ * `cost_amount` and `budget_amount` decimal(18,4) (under 1e14), `threshold_pct` integer (a fraction of at most 1e6
+ * gives at most 1e8 percent); the same values feed `spend_alerts` (`current_cost` decimal(18,4), `threshold_pct`
+ * integer, details in jsonb). The other strings are bounded to what a key or a log line should ever hold.
+ */
+const MAX_AMOUNT = 99_999_999_999_999;
+const MAX_FRACTION = 1_000_000;
+const amount = z.number().finite().min(-MAX_AMOUNT).max(MAX_AMOUNT);
+const thresholdFraction = z
+  .number()
+  .finite()
+  .min(-MAX_FRACTION)
+  .max(MAX_FRACTION);
 const budgetDataSchema = z.object({
-  budgetDisplayName: z.string().optional(),
-  costAmount: z.number().finite(),
+  budgetDisplayName: z.string().max(256).optional(),
+  costAmount: amount,
   costIntervalStart: z.string().datetime({ offset: true }),
-  budgetAmount: z.number().finite(),
-  budgetAmountType: z.string().optional(),
-  alertThresholdExceeded: z.number().finite().optional(),
-  forecastThresholdExceeded: z.number().finite().optional(),
-  currencyCode: z.string().min(1),
+  budgetAmount: amount,
+  budgetAmountType: z.string().max(64).optional(),
+  alertThresholdExceeded: thresholdFraction.optional(),
+  forecastThresholdExceeded: thresholdFraction.optional(),
+  currencyCode: z.string().min(1).max(16),
 });
 const budgetAttributesSchema = z.object({
-  billingAccountId: z.string().optional(),
-  budgetId: z.string().min(1),
-  schemaVersion: z.string().optional(),
+  billingAccountId: z.string().max(64).optional(),
+  budgetId: z.string().min(1).max(128),
+  schemaVersion: z.string().max(32).optional(),
 });
 
 /** @public */

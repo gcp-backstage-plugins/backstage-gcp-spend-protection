@@ -339,8 +339,9 @@ const pushBodySchema = z.object({
     .object({
       data: z.string().min(1),
       attributes: z.record(z.string(), z.string()).optional(),
-      messageId: z.string().min(1).optional(),
-      message_id: z.string().min(1).optional(),
+      // spend_budget_events.message_id is varchar(256): longer is a 400, never a failing store (#78)
+      messageId: z.string().min(1).max(256).optional(),
+      message_id: z.string().min(1).max(256).optional(),
     })
     .refine(m => m.messageId || m.message_id, {
       message: 'messageId is required',
@@ -414,16 +415,6 @@ export function createPushRouter(deps: PushDeps): express.Router {
       }
       suppressedBefore = admission.suppressed;
       undoAdmission = admission.undo;
-      refusal.log?.();
-      deps.logger.info(
-        `Budget notification for an unknown budget ${
-          n.budgetId
-        }: stored, no alert${
-          suppressedBefore > 0
-            ? ` (${suppressedBefore} similar refused notifications left out since the last one stored)`
-            : ''
-        }`,
-      );
     }
     // The notification carries an actual threshold, a forecast one, both, or none (a status update).
     let kind = 'STATUS';
@@ -432,8 +423,9 @@ export function createPushRouter(deps: PushDeps): express.Router {
     const fraction = n.alertThresholdExceeded ?? n.forecastThresholdExceeded;
     // One transaction (store): a redelivery, even concurrent, is a duplicate and raises nothing; a failing signal
     // rolls the event back and answers 500, so Pub/Sub redelivers.
+    let stored: 'inserted' | 'duplicate';
     try {
-      await deps.store.recordBudgetNotification(
+      stored = await deps.store.recordBudgetNotification(
         {
           messageId,
           projectId: policy?.projectId ?? null,
@@ -452,6 +444,25 @@ export function createPushRouter(deps: PushDeps): express.Router {
       // Not stored: Pub/Sub redelivers, and the redelivery must be recorded, not counted as a repeat.
       undoAdmission();
       throw e;
+    }
+    if (refusal) {
+      if (stored === 'duplicate') {
+        // A redelivery of a stored refusal: the window and the count it carried are given back.
+        undoAdmission();
+      } else {
+        // Logged only once the row is stored, so a refusal that cannot be stored (a store in an outage) is never logged
+        // again at each redelivery; the count of the repeats left out rides on this line and on the row.
+        refusal.log?.();
+        deps.logger.info(
+          `Budget notification for an unknown budget ${
+            n.budgetId
+          }: stored, no alert${
+            suppressedBefore > 0
+              ? ` (${suppressedBefore} similar refused notifications left out since the last one stored)`
+              : ''
+          }`,
+        );
+      }
     }
     res.status(204).end();
   });

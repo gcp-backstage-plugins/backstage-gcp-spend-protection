@@ -14,7 +14,8 @@
  *
  * The window is per backend instance, like the read-back windows of the router (READ_BACK_WINDOW_MS): N instances
  * record up to N rows per key and window. A count is carried to the next recording of its slot; a slot that is not
- * refused again keeps its count until then (or until it is evicted, when the count moves to the overflow slot).
+ * refused again keeps its count until then (or until it is evicted, when the count moves to the overflow slot: it is then reported on the row of whichever
+ * budget id is recorded next through that slot, not on a row of the budget id that was counted).
  */
 
 /** How long one recorded refusal answers its repeats. */
@@ -80,8 +81,10 @@ export function createRefusalLimiter(now: () => Date): RefusalLimiter {
       record: true,
       suppressed: prior.suppressed,
       undo: () => {
+        // Only while this recording still stands. Merge, never overwrite: the repeats counted since are kept.
+        if (slot.at !== t) return;
         slot.at = prior.at;
-        slot.suppressed = prior.suppressed;
+        slot.suppressed += prior.suppressed;
       },
     };
   }
@@ -99,7 +102,8 @@ export function createRefusalLimiter(now: () => Date): RefusalLimiter {
       let slot = group.slots.get(id);
       if (!slot) {
         if (group.slots.size >= MAX_BUDGETS_PER_REFUSAL_KEY) {
-          // Full: an expired slot makes room (what it counted moves to the overflow slot), else the id overflows.
+          // Full: an expired slot makes room (what it counted moves to the overflow slot, and is reported on the next
+          // row recorded through it, of another budget id), else the id overflows.
           let expired: string | undefined;
           for (const [k, s] of group.slots) {
             if (!fresh(t, s.at)) {
