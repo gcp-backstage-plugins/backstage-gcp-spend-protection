@@ -207,6 +207,34 @@ export function budgetSeverity(
  * gives at most 1e8 percent); the same values feed `spend_alerts` (`current_cost` decimal(18,4), `threshold_pct`
  * integer, details in jsonb). The other strings are bounded to what a key or a log line should ever hold.
  */
+/**
+ * A string that PostgreSQL can store whatever its column (varchar, text, jsonb): none of the characters it refuses
+ * (the code point zero, unpaired surrogates; checked against PostgreSQL 16). Every string parsed from a notification goes through it,
+ * stored or not, so that adding a column later cannot reopen a failing store.
+ * @public
+ */
+export function isStorableString(s: string): boolean {
+  if (s.includes(String.fromCharCode(0))) return false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const next = s.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+      i++;
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+const text = (max: number, min = 0) =>
+  z
+    .string()
+    .min(min)
+    .max(max)
+    .refine(isStorableString, { message: 'not storable' });
+/** Budget ids are Cloud Billing resource ids (UUIDs; the IaC may name its own): letters, digits, `_` and `-`. */
+const BUDGET_ID = /^[A-Za-z0-9_-]+$/;
 const MAX_AMOUNT = 99_999_999_999_999;
 const MAX_FRACTION = 1_000_000;
 const amount = z.number().finite().min(-MAX_AMOUNT).max(MAX_AMOUNT);
@@ -216,19 +244,19 @@ const thresholdFraction = z
   .min(-MAX_FRACTION)
   .max(MAX_FRACTION);
 const budgetDataSchema = z.object({
-  budgetDisplayName: z.string().max(256).optional(),
+  budgetDisplayName: text(256).optional(),
   costAmount: amount,
   costIntervalStart: z.string().datetime({ offset: true }),
   budgetAmount: amount,
-  budgetAmountType: z.string().max(64).optional(),
+  budgetAmountType: text(64).optional(),
   alertThresholdExceeded: thresholdFraction.optional(),
   forecastThresholdExceeded: thresholdFraction.optional(),
-  currencyCode: z.string().min(1).max(16),
+  currencyCode: text(16, 1),
 });
 const budgetAttributesSchema = z.object({
-  billingAccountId: z.string().max(64).optional(),
-  budgetId: z.string().min(1).max(128),
-  schemaVersion: z.string().max(32).optional(),
+  billingAccountId: text(64).optional(),
+  budgetId: z.string().min(1).max(128).regex(BUDGET_ID),
+  schemaVersion: text(32).optional(),
 });
 
 /** @public */

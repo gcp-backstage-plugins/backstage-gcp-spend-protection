@@ -375,12 +375,6 @@ describe('POST /v1/pubsub/budget', () => {
           budgetDisplayName: 'gcp-spend-protection demo-project-003',
         },
       ],
-      [
-        'a budget id that is not a resource id',
-        { billingAccountId: ACCOUNT },
-        { ...tfAttributes, budgetId: 'x/../y' },
-        tfNotification,
-      ],
     ])(
       'gitops: stores without alert and learns nothing: %s',
       async (_c, extra, attrs, data) => {
@@ -401,6 +395,24 @@ describe('POST /v1/pubsub/budget', () => {
         expect(policies.get('demo-project-002')?.budgetResourceName).toBeNull();
       },
     );
+
+    it('a budget id that is not a resource id is a 400 and nothing is stored or learned', async () => {
+      const { app, signals, policies, events } = setup(true, {
+        mutationMode: 'gitops',
+        policies: unlearned,
+        billingAccountId: ACCOUNT,
+      });
+      const res = await send(
+        app,
+        { ...tfAttributes, budgetId: 'x/../y' } as Record<string, string>,
+        'm-1',
+        tfNotification,
+      );
+      expect(res.status).toBe(400);
+      expect(events.size).toBe(0);
+      expect(signals).toEqual([]);
+      expect(policies.get('demo-project-002')?.budgetResourceName).toBeNull();
+    });
 
     describe("gitops: a budget is tied only once the Budgets API shows it is the project's (security hardening, #44)", () => {
       const other = (

@@ -39,6 +39,7 @@ import {
   budgetIsOwnedBy,
   BudgetNotification,
   budgetNotificationToSignals,
+  isStorableString,
   parseBudgetNotification,
   projectIdFromBudgetDisplayName,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
@@ -334,19 +335,24 @@ async function learnBudget(
   return { policy: { ...policy, budgetResourceName: name } };
 }
 
+// Every string of the envelope is checked, stored or not: PostgreSQL refuses some characters in varchar and jsonb
+// (isStorableString), which would be a failing store (a 500 and a redelivery) at each delivery.
+const storable = (s: string) => isStorableString(s);
 const pushBodySchema = z.object({
   message: z
     .object({
       data: z.string().min(1),
-      attributes: z.record(z.string(), z.string()).optional(),
+      attributes: z
+        .record(z.string().refine(storable), z.string().refine(storable))
+        .optional(),
       // spend_budget_events.message_id is varchar(256): longer is a 400, never a failing store (#78)
-      messageId: z.string().min(1).max(256).optional(),
-      message_id: z.string().min(1).max(256).optional(),
+      messageId: z.string().min(1).max(256).refine(storable).optional(),
+      message_id: z.string().min(1).max(256).refine(storable).optional(),
     })
     .refine(m => m.messageId || m.message_id, {
       message: 'messageId is required',
     }),
-  subscription: z.string().optional(),
+  subscription: z.string().refine(storable).optional(),
 });
 
 const badRequest = (res: express.Response, message: string) =>
