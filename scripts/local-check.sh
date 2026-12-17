@@ -144,8 +144,8 @@ step "Markdown (tables, anchors)" "npx" "*.md */*.md */*/*.md .markdownlint-cli2
 npx --yes markdownlint-cli2@0.18.1
 CMD
 
-step "Workflows (actionlint)" "docker" ".github/workflows/* templates/ci/github/*" <<'CMD'
-docker run --rm -v "$PWD":/repo -w /repo rhysd/actionlint:1.7.7 -color .github/workflows/*.yml templates/ci/github/*.yml
+step "Workflows (actionlint)" "actionlint" ".github/workflows/* templates/ci/github/*" <<'CMD'
+actionlint -color .github/workflows/*.yml templates/ci/github/*.yml
 CMD
 
 step "JSON validity (settings)" "jq" ".github/*.json .harness/config.json docs/diagrams/*.json" <<'CMD'

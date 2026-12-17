@@ -48,3 +48,5 @@ gcp-project-id  plugins/*.test.tsx  demo-project-001  # synthetic test fixture p
 gcp-project-id  plugins/*.test.tsx  demo-project-002  # synthetic test fixture project id
 gcp-project-id  plugins/*.test.tsx  demo-project-003  # synthetic test fixture project id
 gcp-project-id  plugins/*/components/testData.ts  demo-project-001  # synthetic test fixture project id
+url-host  .github/workflows/ci.yml  github.com/rhysd  # pinned actionlint release binary (GitHub Releases, sha256 verified), replaces the Docker Hub image
+url-host  .github/workflows/ci.yml  cloud.google.com  # Google's Docker Hub pull-through cache (mirror.gcr.io), documented there

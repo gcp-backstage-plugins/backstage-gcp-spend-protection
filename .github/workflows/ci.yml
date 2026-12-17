@@ -38,10 +38,23 @@ jobs:
         if: ${{ !cancelled() }}
         run: npx --yes markdownlint-cli2@0.18.1
 
+      - name: Install actionlint 1.7.7 (release binary, sha256 verified)
+        if: ${{ !cancelled() }}
+        env:
+          ACTIONLINT_SHA256: 023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757  # actionlint_1.7.7_checksums.txt of the v1.7.7 release
+        # A GitHub Releases download, not the Docker Hub image: anonymous Docker Hub pulls from GitHub runners hit
+        # 429 Too Many Requests. Checksum verified before extraction, never piped to a shell.
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/actionlint.tar.gz" https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/actionlint-bin"
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP/actionlint-bin" actionlint
+          echo "$RUNNER_TEMP/actionlint-bin" >> "$GITHUB_PATH"
+
       - name: Workflows (actionlint)
         if: ${{ !cancelled() }}
         # The repository's workflows and the adopters' GitHub workflow templates (templates/ci/github/).
-        run: docker run --rm -v "$PWD":/repo -w /repo rhysd/actionlint:1.7.7 -color .github/workflows/*.yml templates/ci/github/*.yml
+        run: actionlint -color .github/workflows/*.yml templates/ci/github/*.yml
 
       - name: JSON validity (settings)
         if: ${{ !cancelled() }}
@@ -86,7 +99,9 @@ jobs:
     # credentials of a service container that only lives for this job; not a secret.
     services:
       postgres:
-        image: postgres:16
+        # Google's pull-through cache of Docker Hub (anonymous Docker Hub pulls hit 429 on GitHub runners):
+        # https://cloud.google.com/artifact-registry/docs/pull-cached-dockerhub-images
+        image: mirror.gcr.io/library/postgres:16
         env:
           POSTGRES_PASSWORD: postgres
         ports:
