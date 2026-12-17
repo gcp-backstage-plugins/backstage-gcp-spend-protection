@@ -41,6 +41,11 @@ export interface BudgetEventRecord {
   thresholdPct: number | null;
   kind: string;
   receivedAt: Date;
+  /**
+   * Refused notifications of the same kind (reason, project, budget id) that were acknowledged without a row since the
+   * previous one stored (#78); 0 for a notification tied to a project.
+   */
+  suppressedBefore?: number;
 }
 
 export interface StoredAlert extends SpendAlert {
@@ -282,6 +287,7 @@ function budgetEventRow(e: BudgetEventRecord) {
     threshold_pct: e.thresholdPct,
     kind: e.kind,
     received_at: e.receivedAt,
+    suppressed_before: e.suppressedBefore ?? 0,
   };
 }
 

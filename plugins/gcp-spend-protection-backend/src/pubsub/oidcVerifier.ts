@@ -45,8 +45,7 @@ export function createOidcVerifier(options: {
   serviceAccountEmail: string;
   client?: IdTokenClient;
 }): PushVerifier {
-  const client: IdTokenClient =
-    options.client ?? new OAuth2Client();
+  const client: IdTokenClient = options.client ?? new OAuth2Client();
   const expectedEmail = options.serviceAccountEmail.trim().toLowerCase();
   return async header => {
     const match = /^Bearer\s+(\S+)$/.exec(header ?? '');

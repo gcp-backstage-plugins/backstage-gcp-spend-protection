@@ -200,20 +200,63 @@ export function budgetSeverity(
  * https://docs.cloud.google.com/billing/docs/how-to/budgets-programmatic-notifications (read 2026-12-06). Unknown
  * fields are ignored (forward compatible).
  */
+/*
+ * Every field that is stored is bounded to its column (#78), so that a message the database would refuse is a 400 at
+ * parse time and never a failing store that Pub/Sub redelivers: `spend_budget_events.budget_id` varchar(128),
+ * `cost_amount` and `budget_amount` decimal(18,4) (under 1e14), `threshold_pct` integer (a fraction of at most 1e6
+ * gives at most 1e8 percent); the same values feed `spend_alerts` (`current_cost` decimal(18,4), `threshold_pct`
+ * integer, details in jsonb). The other strings are bounded to what a key or a log line should ever hold.
+ */
+/**
+ * A string that PostgreSQL can store whatever its column (varchar, text, jsonb): none of the characters it refuses
+ * (the code point zero, unpaired surrogates; checked against PostgreSQL 16). Every string parsed from a notification goes through it,
+ * stored or not, so that adding a column later cannot reopen a failing store.
+ * @public
+ */
+export function isStorableString(s: string): boolean {
+  if (s.includes(String.fromCharCode(0))) return false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const next = s.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+      i++;
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+const text = (max: number, min = 0) =>
+  z
+    .string()
+    .min(min)
+    .max(max)
+    .refine(isStorableString, { message: 'not storable' });
+/** Budget ids are Cloud Billing resource ids (UUIDs; the IaC may name its own): letters, digits, `_` and `-`. */
+const BUDGET_ID = /^[A-Za-z0-9_-]+$/;
+const MAX_AMOUNT = 99_999_999_999_999;
+const MAX_FRACTION = 1_000_000;
+const amount = z.number().finite().min(-MAX_AMOUNT).max(MAX_AMOUNT);
+const thresholdFraction = z
+  .number()
+  .finite()
+  .min(-MAX_FRACTION)
+  .max(MAX_FRACTION);
 const budgetDataSchema = z.object({
-  budgetDisplayName: z.string().optional(),
-  costAmount: z.number().finite(),
+  budgetDisplayName: text(256).optional(),
+  costAmount: amount,
   costIntervalStart: z.string().datetime({ offset: true }),
-  budgetAmount: z.number().finite(),
-  budgetAmountType: z.string().optional(),
-  alertThresholdExceeded: z.number().finite().optional(),
-  forecastThresholdExceeded: z.number().finite().optional(),
-  currencyCode: z.string().min(1),
+  budgetAmount: amount,
+  budgetAmountType: text(64).optional(),
+  alertThresholdExceeded: thresholdFraction.optional(),
+  forecastThresholdExceeded: thresholdFraction.optional(),
+  currencyCode: text(16, 1),
 });
 const budgetAttributesSchema = z.object({
-  billingAccountId: z.string().optional(),
-  budgetId: z.string().min(1),
-  schemaVersion: z.string().optional(),
+  billingAccountId: text(64).optional(),
+  budgetId: z.string().min(1).max(128).regex(BUDGET_ID),
+  schemaVersion: text(32).optional(),
 });
 
 /** @public */

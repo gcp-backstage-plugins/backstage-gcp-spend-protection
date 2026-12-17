@@ -9,6 +9,7 @@ repository of the company that owns the Backstage instance and the Cloud Billing
 Each step has the same shape: **Inputs**, **Do**, **Outputs**, **Stop and ask the operator if**.
 
 Rules for the agent, all phases:
+
 - You are in the **adopter's** repository, not in this one. Write only files the step names, on a branch, in a draft PR.
 - Never write a credential (key, token, service-account JSON) in a file, a PR, a comment or a log. Google access is
   ADC or workload identity federation; other secrets come from environment variables (`${VAR}`).
@@ -19,16 +20,16 @@ Rules for the agent, all phases:
 
 ## Overview
 
-| Phase | Goal | Main output |
-|---|---|---|
-| 0 | Prerequisites are met | A go / no-go from the operator |
-| 1 | Inspect the target infrastructure | A written inventory (no files in the repo yet) |
-| 2 | Provision the billing signals (IaC) | Billing export, Pub/Sub topic and OIDC push subscription |
-| 3 | Grant least-privilege IAM | Bindings from `templates/terraform/` |
-| 4 | Install and configure the Backstage packages | Backend and frontend wired, `app-config` filled |
-| 5 | CI jobs (GitOps mode only) | Jobs from `templates/ci/` |
-| 6 | Verify, in shadow mode | A checklist, all green or explained |
-| 7 | Report upstream | Issues for every gap found |
+| Phase | Goal                                         | Main output                                              |
+| ----- | -------------------------------------------- | -------------------------------------------------------- |
+| 0     | Prerequisites are met                        | A go / no-go from the operator                           |
+| 1     | Inspect the target infrastructure            | A written inventory (no files in the repo yet)           |
+| 2     | Provision the billing signals (IaC)          | Billing export, Pub/Sub topic and OIDC push subscription |
+| 3     | Grant least-privilege IAM                    | Bindings from `templates/terraform/`                     |
+| 4     | Install and configure the Backstage packages | Backend and frontend wired, `app-config` filled          |
+| 5     | CI jobs (GitOps mode only)                   | Jobs from `templates/ci/`                                |
+| 6     | Verify, in shadow mode                       | A checklist, all green or explained                      |
+| 7     | Report upstream                              | Issues for every gap found                               |
 
 ## Phase 0. Prerequisites
 
@@ -43,7 +44,7 @@ Rules for the agent, all phases:
 1. **Billing account**: its id and currency (amounts are never converted). Whether it is a reseller account: native
    spend caps are not available to reseller accounts (ADR 0003). **Stop and ask** for the id; never read it from a
    screenshot or guess it.
-2. **Billing export**: is the *standard usage cost* export to BigQuery enabled, in which `<project>.<dataset>.<table>`
+2. **Billing export**: is the _standard usage cost_ export to BigQuery enabled, in which `<project>.<dataset>.<table>`
    and location? ([Set up export](https://docs.cloud.google.com/billing/docs/how-to/export-data-bigquery-setup)).
 3. **Environments**: which environment names the company uses and how gcp-core resolves a project's environment.
    They become the keys of `gcpSpendProtection.environments`.
@@ -63,7 +64,7 @@ Rules for the agent, all phases:
   [docs/iam-permissions.md](docs/iam-permissions.md) › "The budget topic is a trust boundary". **Stop and ask** if the
   only possible project has broad editors.
 - The billing export dataset readable by the plugin's service account.
-- `templates/terraform/` (`main.tf` IAM bindings, `pubsub.tf` topic and OIDC push subscription): reference snippets
+- `templates/terraform/` (`main.tf` IAM bindings, `pubsub.tf` topic, OIDC push subscription and dead-letter topic): reference snippets
   where every value is a variable; adapt names, never copy values from this repo.
 - **Stop and ask** before creating anything in a shared landing zone.
 
@@ -105,6 +106,7 @@ it with `roles/billing.viewer` unless `verify_budget = false` (keep that variabl
 
 **Inputs**: the budgets repository (`gcpSpendProtection.gitops.repository`), its CI platform, the IaC pipeline that
 applies budgets. **Do**:
+
 1. Copy `schemas/budget-file.schema.json` of the plugin release you run into the budget files' directory (default
    `gcp-spend-budgets/`), and update it with the plugin.
 2. Add the validation job: `templates/ci/github/validate-budget-files.yml` (to `.github/workflows/`) or
@@ -130,7 +132,30 @@ applies budgets. **Do**:
    read failure) answers every notification of the project in that window on that instance, so a budget created after
    it is tied on a notification after the window. A notification that is not tied is still acknowledged and stored
    without an alert; Cloud Billing sends a budget's notifications several times a day, and the next one is tied once
-   the read succeeds. `false` skips the read and trusts every publisher on the topic. With gcp-core's simulated clients the Budgets API
+   the read succeeds. What a refused notification costs is bounded too (in both mutation modes): per backend
+   instance, a refusal is stored in `spend_budget_events` and logged at most once per 5 minutes for each reason (one of
+   `not_managed`, `not_a_project_budget`, `unknown_project`, `account`, `read_failed`, `not_listed`, `other_id`,
+   `not_owned`, `replaced`, `recorded_meanwhile`), configured project (every other project name is one key) and budget
+   id (the first 20 ids per reason and project have a slot each, the others share one), so the rows a publisher can
+   cause are at most, per instance and window, (number of reasons reachable x 21) per configured project plus the
+   same for the shared key (21 = 20 budget ids with a slot of their own plus one shared slot), whatever the ids it
+   invents; a refusal is logged only once its row is stored, and a reason that has its own warning writes two lines
+   for each row (the warning and the "stored, no alert" line), so the log lines are at most twice that bound, and a message whose fields the table could not hold
+   (budget id over 128 characters or with a character other than letters, digits, `_` and `-`, message id over 256,
+   amounts of 1e14 or more, a threshold fraction beyond 1e6, or any string with a character PostgreSQL cannot store)
+   is a 400 without a row, whatever the string. Pub/Sub treats a 400 as a negative acknowledgment and resends the
+   message until the subscription's retention ends ([push acknowledgement](https://docs.cloud.google.com/pubsub/docs/push)):
+   keep the dead-letter policy of `templates/terraform/pubsub.tf` on the subscription
+   ([dead-letter topics](https://docs.cloud.google.com/pubsub/docs/handling-failures)), so that a message the plugin can
+   never store is forwarded after `max_delivery_attempts` (10 there) instead of being resent for days; watch the
+   dead-letter subscription (it also receives the messages that failed during an outage of the plugin's database, to
+   be republished once it is back). Acknowledging an invalid message with a 2xx was not chosen: it would hide a broken
+   publisher and drop the message for good. Repeats left out are
+   acknowledged (204) and counted: the next row stored for that key carries the number left out in its
+   `suppressed_before` column (the count of a slot that had to give way to another budget id is reported on the next row
+   recorded through the shared slot, which may be of another budget id), and the backend log line says "N similar refused notifications left out since the last
+   one stored". A count waits for the next refusal of its key to be reported, and is lost if the instance restarts
+   first. Notifications of a budget tied to a project are never left out. `false` skips the read and trusts every publisher on the topic. With gcp-core's simulated clients the Budgets API
    is simulated and empty, so `true` ties no budget: try notifications there with `false`, never in production.
    **Never keep two budgets with the same display
    name**: when you move a project from `mutationMode: api` to `gitops`, import the budget the plugin created into
@@ -229,7 +254,9 @@ writes), opens a new one.
   is stored without an alert and ties nothing (a real notification of that project within the next 5 minutes is
   answered from the same listing, so it is tied only if its budget already existed when the test message arrived); in
   `mutationMode: api` only the `budget-sync` job records a budget, so a notification that arrives before the first
-  sync is stored without an alert. Any other unknown budget is stored without an alert.
+  sync is stored without an alert. Any other unknown budget is stored without an alert, at most once per window,
+  reason, project and budget id (a flood of invented ones leaves a bounded number of rows and backend log lines; the
+  `suppressed_before` column of the next row says how many were left out).
 - With `billingExport.enabled`, the `spend-scan` job runs on `scanScheduleCron` (one instance at a time, PostgreSQL
   advisory lock) and records the export freshness; the job summary is logged. Each query is capped by
   `billingExport.maxBytesBilled`; a run that reaches the 100 000-row limit fails (see the job runs) rather than

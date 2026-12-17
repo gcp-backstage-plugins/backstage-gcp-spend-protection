@@ -39,6 +39,7 @@ import {
   budgetIsOwnedBy,
   BudgetNotification,
   budgetNotificationToSignals,
+  isStorableString,
   parseBudgetNotification,
   projectIdFromBudgetDisplayName,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
@@ -49,6 +50,7 @@ import { z } from 'zod';
 import type { BudgetsClient } from '../budgets/budgetsClient';
 import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
 import type { PushVerifier } from './oidcVerifier';
+import { createRefusalLimiter } from './refusalLimiter';
 
 export interface PushDeps {
   logger: LoggerService;
@@ -227,28 +229,47 @@ async function readOnGoogle(
   };
 }
 
+/**
+ * Why a notification is not tied to a project (#78): a fixed set of codes, so that the refusals the router bounds are
+ * keyed by (reason, configured project, budget id) and never by a free-form message field. `log` writes the backend
+ * line of the refusal; the router calls it only for a refusal it records.
+ */
+interface Refusal {
+  reason: string;
+  /** A project the plugin is configured for, or null: never a project name read from the message. */
+  projectId: string | null;
+  log?: () => void;
+}
+
+const refuse = (
+  reason: string,
+  projectId: string | null,
+  log?: () => void,
+): { refusal: Refusal } => ({ refusal: { reason, projectId, log } });
+
 /** gitops only: ties a budget the plugin does not know by id to its project through its display name. */
 async function learnBudget(
   deps: PushDeps,
   caches: ReadBackCaches,
   n: BudgetNotification,
-): Promise<ProjectPolicy | undefined> {
-  if (deps.mutationMode !== 'gitops') return undefined;
+): Promise<{ policy: ProjectPolicy } | { refusal: Refusal }> {
+  if (deps.mutationMode !== 'gitops') return refuse('not_managed', null);
   const projectId = projectIdFromBudgetDisplayName(n.budgetDisplayName);
   const account = billingAccountIdOf(n.billingAccountId);
   if (!projectId || !account || !RESOURCE_ID.test(n.budgetId)) {
-    return undefined;
+    return refuse('not_a_project_budget', null);
   }
   const policy = await deps.store.getPolicy(projectId);
-  if (!policy) return undefined;
+  if (!policy) return refuse('unknown_project', null);
   const expected = await expectedAccount(deps, caches, projectId);
   if (account !== expected) {
-    deps.logger.info(
-      `Budget ${n.budgetId} not tied to ${projectId}: ${
-        expected ? 'another billing account' : 'no billing account to check'
-      }`,
+    return refuse('account', projectId, () =>
+      deps.logger.info(
+        `Budget ${n.budgetId} not tied to ${projectId}: ${
+          expected ? 'another billing account' : 'no billing account to check'
+        }`,
+      ),
     );
-    return undefined;
   }
   const recorded = policy.budgetResourceName ?? null;
   // An id the project used before (tied, or recorded and replaced) is never tied back while the budget that replaced
@@ -261,8 +282,7 @@ async function learnBudget(
       `Budget ${n.budgetId} carries the display name of ${projectId} but was replaced by ${recorded}: two budgets share the name, delete or import the older one`,
     );
   if (replaced && deps.budgets === null) {
-    replacedWarning();
-    return undefined;
+    return refuse('replaced', projectId, replacedWarning);
   }
   const name = `billingAccounts/${account}/budgets/${n.budgetId}`;
   const google = await readOnGoogle(
@@ -277,16 +297,19 @@ async function learnBudget(
     // Two codes (#46): a read failure (often a missing billing.budgets.list) is not a refused notification; a replaced
     // id whose read-back fails is a read failure too, and is not tied back (#41).
     if ('errorClass' in google) {
-      deps.logger.warn(
-        `Budget ${n.budgetId} not tied to ${projectId}: the Budgets API could not be read (${google.errorClass}); check billing.budgets.list on the billing account`,
-        {
-          code: 'BUDGET_READ_FAILED',
-          budgetId: n.budgetId,
-          projectId,
-          errorClass: google.errorClass,
-        },
+      return refuse('read_failed', projectId, () =>
+        deps.logger.warn(
+          `Budget ${n.budgetId} not tied to ${projectId}: the Budgets API could not be read (${google.errorClass}); check billing.budgets.list on the billing account`,
+          {
+            code: 'BUDGET_READ_FAILED',
+            budgetId: n.budgetId,
+            projectId,
+            errorClass: google.errorClass,
+          },
+        ),
       );
-    } else {
+    }
+    return refuse(google.refused, projectId, () =>
       deps.logger.warn(
         `Budget ${n.budgetId} not tied to ${projectId}: the Budgets API does not show it as the project's budget (${google.refused})`,
         {
@@ -295,36 +318,41 @@ async function learnBudget(
           projectId,
           reason: google.refused,
         },
-      );
-    }
-    return undefined;
+      ),
+    );
   }
   if (replaced && google.recordedListed) {
-    replacedWarning();
-    return undefined;
+    return refuse('replaced', projectId, replacedWarning);
   }
   const set = await deps.store.setBudgetResource(projectId, name, recorded);
-  if (!set) return undefined; // recorded meanwhile by another writer: theirs stands
+  // Recorded meanwhile by another writer: theirs stands.
+  if (!set) return refuse('recorded_meanwhile', projectId);
   deps.logger.info(
     replaced
       ? `Budget ${n.budgetId} tied back to ${projectId}: the Budgets API no longer lists ${recorded}, which had replaced it`
       : `Budget ${n.budgetId} tied to ${projectId} by its display name`,
   );
-  return { ...policy, budgetResourceName: name };
+  return { policy: { ...policy, budgetResourceName: name } };
 }
 
+// Every string of the envelope is checked, stored or not: PostgreSQL refuses some characters in varchar and jsonb
+// (isStorableString), which would be a failing store (a 500 and a redelivery) at each delivery.
+const storable = (s: string) => isStorableString(s);
 const pushBodySchema = z.object({
   message: z
     .object({
       data: z.string().min(1),
-      attributes: z.record(z.string(), z.string()).optional(),
-      messageId: z.string().min(1).optional(),
-      message_id: z.string().min(1).optional(),
+      attributes: z
+        .record(z.string().refine(storable), z.string().refine(storable))
+        .optional(),
+      // spend_budget_events.message_id is varchar(256): longer is a 400, never a failing store (#78)
+      messageId: z.string().min(1).max(256).refine(storable).optional(),
+      message_id: z.string().min(1).max(256).refine(storable).optional(),
     })
     .refine(m => m.messageId || m.message_id, {
       message: 'messageId is required',
     }),
-  subscription: z.string().optional(),
+  subscription: z.string().refine(storable).optional(),
 });
 
 const badRequest = (res: express.Response, message: string) =>
@@ -336,6 +364,7 @@ export function createPushRouter(deps: PushDeps): express.Router {
     listings: createWindowCache(deps.now),
     projects: createWindowCache(deps.now),
   };
+  const refusals = createRefusalLimiter(deps.now);
   router.use(express.json({ limit: '64kb' }));
 
   router.post('/v1/pubsub/budget', async (req, res) => {
@@ -367,15 +396,31 @@ export function createPushRouter(deps: PushDeps): express.Router {
       return;
     }
     const n = parsed.value;
-    const policy =
-      (await deps.store.findPolicyByBudgetId(n.budgetId)) ??
-      (await learnBudget(deps, caches, n));
-    const now = deps.now();
+    let policy = await deps.store.findPolicyByBudgetId(n.budgetId);
+    let refusal: Refusal | undefined;
     if (!policy) {
-      // Acknowledged: a budget this plugin does not manage must not be redelivered forever.
-      deps.logger.info(
-        `Budget notification for an unknown budget ${n.budgetId}: stored, no alert`,
+      const learned = await learnBudget(deps, caches, n);
+      if ('policy' in learned) policy = learned.policy;
+      else refusal = learned.refusal;
+    }
+    const now = deps.now();
+    // A notification that ties to no project is acknowledged (it must not be redelivered forever) and stored without an
+    // alert, but a publisher can send any number of them: one row and one log line per (reason, project, budget id) and
+    // window, the repeats counted on the next row (#78).
+    let suppressedBefore = 0;
+    let undoAdmission = () => {};
+    if (refusal) {
+      const admission = refusals.admit(
+        refusal.projectId,
+        refusal.reason,
+        n.budgetId,
       );
+      if (!admission.record) {
+        res.status(204).end();
+        return;
+      }
+      suppressedBefore = admission.suppressed;
+      undoAdmission = admission.undo;
     }
     // The notification carries an actual threshold, a forecast one, both, or none (a status update).
     let kind = 'STATUS';
@@ -384,20 +429,47 @@ export function createPushRouter(deps: PushDeps): express.Router {
     const fraction = n.alertThresholdExceeded ?? n.forecastThresholdExceeded;
     // One transaction (store): a redelivery, even concurrent, is a duplicate and raises nothing; a failing signal
     // rolls the event back and answers 500, so Pub/Sub redelivers.
-    await deps.store.recordBudgetNotification(
-      {
-        messageId,
-        projectId: policy?.projectId ?? null,
-        budgetId: n.budgetId,
-        costAmount: n.costAmount,
-        budgetAmount: n.budgetAmount,
-        thresholdPct:
-          fraction === undefined ? null : Math.round(fraction * 100),
-        kind,
-        receivedAt: now,
-      },
-      policy ? budgetNotificationToSignals(n, policy.projectId, now) : [],
-    );
+    let stored: 'inserted' | 'duplicate';
+    try {
+      stored = await deps.store.recordBudgetNotification(
+        {
+          messageId,
+          projectId: policy?.projectId ?? null,
+          budgetId: n.budgetId,
+          costAmount: n.costAmount,
+          budgetAmount: n.budgetAmount,
+          thresholdPct:
+            fraction === undefined ? null : Math.round(fraction * 100),
+          kind,
+          receivedAt: now,
+          suppressedBefore,
+        },
+        policy ? budgetNotificationToSignals(n, policy.projectId, now) : [],
+      );
+    } catch (e) {
+      // Not stored: Pub/Sub redelivers, and the redelivery must be recorded, not counted as a repeat.
+      undoAdmission();
+      throw e;
+    }
+    if (refusal) {
+      if (stored === 'duplicate') {
+        // A redelivery of a stored refusal: the window and the count it carried are given back.
+        undoAdmission();
+      } else {
+        // Logged only once the row is stored, so a refusal that cannot be stored (a store in an outage) is never logged
+        // again at each redelivery; the count of the repeats left out rides on this line and on the row.
+        refusal.log?.();
+        deps.logger.info(
+          `Budget notification for an unknown budget ${
+            n.budgetId
+          }: stored, no alert${
+            suppressedBefore > 0
+              ? ` (${suppressedBefore} similar refused notifications left out since the last one stored)`
+              : ''
+          }`,
+        );
+      }
+    }
     res.status(204).end();
   });
   return router;
