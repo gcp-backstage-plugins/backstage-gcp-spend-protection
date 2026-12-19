@@ -14,6 +14,7 @@ url-host  *  github.com/francoisgn  # the Belayline harness (harness workflows, 
 url-host  *  github.com/gcp-backstage-plugins  # the organization of the suite: this repository and its sibling plugins (transferred 2026-12-06)
 url-host  scripts/genericity-check.py  github.com/google-github-actions  # source of the project_id input format
 url-host  README.md  img.shields.io  # README technology badges (harness README standard)
+url-host  README.md  buymeacoffee.com  # suite README badge (SUITE.md §9)
 url-host  LICENSE  www.apache.org  # Apache License 2.0, verbatim text
 url-host  CODE_OF_CONDUCT.md  www.contributor-covenant.org  # Contributor Covenant, the code of conduct's source
 url-host  .coderabbit.yaml  docs.coderabbit.ai  # CodeRabbit configuration reference cited by its configuration file
