@@ -38,6 +38,6 @@
   },
   "devDependencies": {
     "@backstage/cli": "^0.36.8",
-    "eslint": "^8.57.1"
+    "eslint": "^10.17.0"
   }
 }
