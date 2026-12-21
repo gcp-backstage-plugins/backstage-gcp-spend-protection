@@ -51,7 +51,7 @@ jobs:
     uses: francoisgn/belayline-agentic-harness/.github/workflows/pr-hygiene.yml@b4e025a16419123fb398e2db23139d5e261e68ce # v0.10.0-dev
     with:
       # Model A (develop → beta → master). Model B (one integration branch): leave empty.
-      flow: "beta:develop beta:hotfix/* master:beta master:hotfix/*"
+      flow: ""
       # Ledger (CONVENTIONS.md §Ledger): "ledger" if the project keeps one, otherwise empty. The `### Ledger` section
       # is the entry; this label is never asked of the author (the steward writes `ledger: done`).
       ledger-label: ""
