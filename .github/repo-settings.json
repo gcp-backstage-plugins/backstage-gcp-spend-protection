@@ -2,7 +2,8 @@
   "$comment": "Repository settings, applied on merge by the `settings` job of harness.yml (secret REPO_ADMIN_TOKEN). Project file: adapt it, then change it by PR, never by hand in Settings. Add the required checks (job names) once the CI is stable: CI-BUDGET.md \u00a74.",
   "repository": {
     "description": "Backstage plugin for Google Cloud FinOps: self-service project budgets, pacing and fast-growth (anomaly) alerts from the BigQuery billing export, OIDC Pub/Sub budget notifications, and reversible spend caps (native spend caps, workload stop, quota override) with guardrails, audit and shadow mode.",
-    "delete_branch_on_merge": true
+    "delete_branch_on_merge": true,
+    "homepage": ""
   },
   "topics": [
     "backstage",
@@ -17,11 +18,8 @@
     "anomaly-detection",
     "billing-export",
     "bigquery",
-    "pubsub",
     "cloud-billing",
-    "guardrails",
     "platform-engineering",
-    "internal-developer-platform",
     "typescript"
   ],
   "rulesets": [

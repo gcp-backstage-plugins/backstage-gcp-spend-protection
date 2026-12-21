@@ -1,21 +1,31 @@
-# backstage-gcp-spend-protection
+<p align="center">
+  <img src="docs/assets/banner.png" width="100%" alt="Spend Protection, open-source plug-in for Backstage: catch a runaway project in hours, not at month end. Pacing alerts, growth detector, reversible caps; a project card shows 78 % of budget at 41 % of the month with a pacing warning">
+</p>
 
-![Spend Protection, open-source plug-in for Backstage: catch a runaway project in hours, not at month end. Pacing alerts, growth detector, reversible caps; a project card shows 78 % of budget at 41 % of the month with a pacing warning](docs/assets/banner.png)
+<h1 align="center">backstage-gcp-spend-protection</h1>
 
-[![CI](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/actions/workflows/ci.yml/badge.svg)](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/actions/workflows/ci.yml)
-![Backstage](https://img.shields.io/badge/Backstage-1.57.4-9BF0E1?logo=backstage&logoColor=black)
-![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)
-![Google Cloud](https://img.shields.io/badge/Google_Cloud-Billing_%C2%B7_BigQuery_%C2%B7_Pub%2FSub-4285F4?logo=googlecloud&logoColor=white)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
-![Status](https://img.shields.io/badge/status-pre--alpha-orange)
-![AGENTS.md](https://img.shields.io/badge/AGENTS.md-any_agent-111111)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-[![Contributions welcome](https://img.shields.io/badge/contributions-welcome-brightgreen)](CONTRIBUTING.md)
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-francoisgn-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/francoisgn)
+<p align="center">
+  <strong>A Backstage plugin that lets project owners govern their own Google Cloud spend, and catches runaway costs in hours, not at month end.</strong><br>
+  <sub>pacing alerts · growth detector · self-service budgets · reversible spend caps</sub>
+</p>
 
-> **A Backstage plugin that lets project owners govern their own Google Cloud spend, and catches runaway costs in
-> hours, not at month end.** Self-service budgets within FinOps guardrails, pacing and fast-growth alerts from the
-> billing export, and reversible spend caps that never unlink billing.
+<p align="center"><sub>license <a href="LICENSE">Apache-2.0</a></sub></p>
+
+<p align="center">
+  <a href="https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="backstage.json"><img alt="Backstage" src="https://img.shields.io/badge/Backstage-1.57.4-9BF0E1?logo=backstage&amp;logoColor=black"></a>
+  <a href="tsconfig.json"><img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&amp;logoColor=white"></a>
+  <a href="docs/iam-permissions.md"><img alt="Google Cloud" src="https://img.shields.io/badge/Google_Cloud-Billing_%C2%B7_BigQuery_%C2%B7_Pub%2FSub-4285F4?logo=googlecloud&amp;logoColor=white"></a>
+  <a href=".github/workflows/ci.yml"><img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&amp;logoColor=white"></a>
+  <a href="docs/LOTS.md"><img alt="Status" src="https://img.shields.io/badge/status-pre--alpha-orange"></a>
+  <a href="AGENTS.md"><img alt="AGENTS.md" src="https://img.shields.io/badge/AGENTS.md-any_agent-111111"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <a href="CONTRIBUTING.md"><img alt="Contributions welcome" src="https://img.shields.io/badge/contributions-welcome-brightgreen"></a>
+  <a href="https://buymeacoffee.com/francoisgn"><img alt="Buy Me a Coffee" src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-francoisgn-FFDD00?logo=buymeacoffee&amp;logoColor=black"></a>
+</p>
+
+> [!IMPORTANT]
+> Pre-alpha. See [Progress](#progress).
 
 **TL;DR**: Cloud Billing budgets alert once a monthly threshold is crossed; a leaked key or a runaway AI workload can
 burn thousands before that. This plugin compares month-to-date spend with the elapsed month (**pacing**), scores the
@@ -35,7 +45,15 @@ workload stop, quota override) with a safety margin. Shadow mode by default. Sta
 
 ![The /gcp-spend page in shadow mode, synthetic data: three projects with month-to-date spend, threshold or environment default, % of threshold, pacing (one WARNING with an open alert), cap mode, 30-day sparkline, top 3 services and budget sync state (a change request awaiting merge, a newer amount waiting for it with its reason, a shadow sync), then the user's pending exception request](docs/assets/gcp-spend-page.png)
 
-## Architecture
+The same facts as text, per row of the `/gcp-spend` page (synthetic data, shadow mode):
+
+- three projects, each with month-to-date spend, its threshold (or the environment default) and the percentage of it;
+- pacing: one project in WARNING, with an open alert;
+- cap mode and a 30-day sparkline, plus the top 3 services;
+- budget sync state: a change request awaiting merge, a newer amount waiting behind it with its reason, a shadow sync;
+- below the table, the user's pending exception request.
+
+## How it works
 
 ![Architecture: frontend and backend plugins on gcp-core, pure engines in -common, PostgreSQL, BigQuery billing export, Budgets API, OIDC Pub/Sub push, opt-in reversible caps](docs/diagrams/architecture.svg)
 
@@ -81,6 +99,36 @@ Every key is annotated in [templates/app-config.example.yaml](templates/app-conf
 `gcpSpendProtection`): `mode` (`shadow` by default), `mutationMode` (`api` or `gitops`), the billing export table, the
 Pub/Sub push audience and service account, per-environment policies, pacing and growth thresholds, the enforcement
 provider. IAM: [docs/iam-permissions.md](docs/iam-permissions.md).
+
+## Source map
+
+What is in the repository today (the plan is [docs/LOTS.md](docs/LOTS.md)).
+
+<!-- readme:begin sitemap -->
+```text
+README.md           — this page
+AGENTS.md           — rules for coding agents, including those integrating the plugin
+HOW_TO_INTEGRATE.md — the adopter playbook, for humans and agents: inspect, configure, wire, verify, report upstream
+CLAUDE.md           — entry point for Claude Code: imports AGENTS.md and the Belayline essentials
+CONTRIBUTING.md     — how to contribute: issue, branch, checks, draft PR, review
+CODE_OF_CONDUCT.md  — participation rules
+SECURITY.md         — how to report a vulnerability privately
+docs/               — spec, ADRs, operator decisions, lot plan, IAM permissions, diagrams
+plugins/            — the four packages: gcp-spend-protection (frontend), -backend, -common (contracts, pure engines), -node (enforcement and notification extension points)
+schemas/            — JSON Schema of the budget file
+templates/          — adopter kit: app-config example, wiring, Terraform IAM, CI jobs
+LICENSE             — Apache-2.0
+NOTICE              — attribution notice
+backstage.json      — the Backstage release the workspace is pinned to
+package.json        — yarn workspace root and its scripts
+tsconfig.json       — shared TypeScript configuration
+yarn.lock           — pinned dependency tree
+scripts/            — local-check.sh (the CI replay), genericity guard, generated-file and import-boundary checks
+.github/            — CI and harness workflows, issue and PR templates, labels, repository settings
+.harness/           — vendored Belayline harness (do not edit)
+.claude/            — agents and skills of the harness for Claude Code
+```
+<!-- readme:end sitemap -->
 
 ## Part of the suite
 
