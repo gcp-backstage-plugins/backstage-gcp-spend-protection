@@ -28,14 +28,28 @@ Why this mechanism (vendoring + plugin + reusable workflows) and its limits: [AD
 | `.harness/scripts/job-timeout.py` | copy | Harness: every job of `.github/workflows/` that runs steps has `timeout-minutes` (`docs-security.yml`, input `job-timeout`; exceptions and ceiling in `.harness/config.json` › `job_timeout`) |
 | `.harness/scripts/orch-state.py`, `.harness/templates/child-report.md` | copy | Harness: the orchestrator's State comment on its memory issue, and the report template a child posts on its PR ([ORCHESTRATION](ORCHESTRATION.md) §8); the script needs `decisions-check.py` and `flow-metrics.py` next to it |
 | `.harness/scripts/doc-steward.py` | copy | Harness: doc steward's "anything to fold?" decision, the one-fold-at-a-time guard (`fold-guard`), the `note` helper, docs PR body and weekly audit issues (`doc-steward.yml`) |
+| `.harness/scripts/compliance-plan.py` | copy | Harness: resolves the `compliance` key of `.harness/config.json` into the reviewers to run (`/compliance-review`, [COMPLIANCE](COMPLIANCE.md) §2) |
+| `.harness/scripts/readme-check.py`, `.harness/scripts/diagrams-render.py` | copy | Harness: the README against the standard (`readme` key, [README-STANDARD](README-STANDARD.md) §6), and the README diagrams rendered from their Excalidraw source (`scripts/diagrams/render.py` upstream, [README-STANDARD](README-STANDARD.md) §4) |
+| `.harness/scripts/doc-links.py`, `.harness/scripts/tests-ran.py` | copy | Harness: relative Markdown links and cross-file anchors resolve (`docs-security.yml`); a test command that ran zero tests fails (LESSONS L01, L72) |
+| `.harness/scripts/repo-settings.py` | copy | Harness: repository settings as code, the `settings` job of `harness.yml` ([below](#repository-settings-as-code)) |
 | `.harness/scripts/archive-artifact.py` | copy | Harness: binary delivery artefacts as a release asset plus off-git storage, and the end-of-lot check of `/lot-finish` ([BRANCHING-RELEASE](BRANCHING-RELEASE.md#binary-artefacts)) |
 | `.harness/lanes/` (`labels.json`, `drift.yml`, `ROADMAP.md`) | copy | Harness: lanes, drift brief, milestone gates; inert until the project opts in ([below](#optional-lanes-drift-brief-milestone-gates)) |
 | `.claude/settings.json` | merge | Project; the harness only **adds** its two hooks if they are missing |
 | `CLAUDE.md`, `AGENTS.md` | marked block | Project, except the block `<!-- harness:begin harness -->…<!-- harness:end harness -->` |
-| `.harness/config.json`, `.github/labels.local.json`, issue and PR templates, `docs/lots/TEMPLATE.md`, `docs/DECISIONS.md`, `.markdownlint-cli2.jsonc`, `.coderabbit.yaml`, `.github/workflows/harness.yml`, `.github/workflows/harness-sync.yml` | seed | Project: created if missing, never rewritten (except the `@vX.Y.Z` references of `harness.yml`) |
+| `.harness/config.json`, `.github/labels.local.json`, `.github/repo-settings.json`, `.github/pull_request_template.md`, `.github/ISSUE_TEMPLATE/config.yml`, `.github/ISSUE_TEMPLATE/feedback.yml`, `.github/ISSUE_TEMPLATE/bug.yml`, `.github/ISSUE_TEMPLATE/feature.yml`, `.github/ISSUE_TEMPLATE/task.yml`, `docs/lots/TEMPLATE.md`, `docs/compliance/TEMPLATE.md`, `docs/DECISIONS.md`, `.markdownlint-cli2.jsonc`, `.coderabbit.yaml`, `scripts/local-check.sh`, `README.md`, `CONTRIBUTING.md`, `docs/diagrams/architecture.json`, `docs/diagrams/architecture.svg`, `docs/diagrams/architecture.excalidraw`, `.github/workflows/harness.yml`, `.github/workflows/harness-sync.yml` | seed | Project: created if missing, never rewritten (except the `@vX.Y.Z` references of `harness.yml`) |
 | `.gitignore` | one line added | Project: the sync adds `**/.claude/settings.local.json` once at the end (created if missing); a tracked file or a `!` line is only reported |
 | `.harness/VERSION`, `.harness/lock` | generated | Version, harness commit, checksums of the copied files |
 | `.github/workflows/harness-relay.yml` | refbump only | Project, **on the default branch**, only when it is not the integration branch: never created by the sync, which only pins the references of a copy kept on the integration branch ([below](#integration-branch-that-is-not-the-default-branch)) |
+
+A vendored file that starts with `#!` is made executable; in a clone with `core.fileMode=false` (the Windows default)
+the sync also records the bit in git's index, for that file only (`--check` reports a script whose index mode is
+100644). These entries are staged, so review with `git status` and `git diff HEAD`, not plain `git diff`. The sync
+re-reads an entry just before writing it and leaves it alone if another git client changed it meanwhile (a window of
+one git command remains: git has no compare-and-swap on the index). If writing the index fails (a locked index), the
+conflict line gives the command to run once it is writable. An unmerged, skip-worktree, assume-unchanged or intent-to-add entry is left
+alone, and so is a script left untracked by an earlier run (after a `git reset`, say): the sync does not stage it,
+`--check` says "Up to date", and `git add` would record 100644, so run `git add --chmod=+x <file>` on it. A seed keeps
+the mode the project gives it: never rewritten, it is neither repaired nor reported.
 
 ## Adoption (once, from the Mac or a cloud session)
 
@@ -48,7 +62,7 @@ to the session; on the Mac: `gh auth login && gh auth setup-git`).
    ```
 2. **Fetch the harness** at a tag, next to the project:
    ```bash
-   git clone --depth 1 --branch v0.9.0 https://github.com/francoisgn/belayline-agentic-harness.git ../belayline
+   git clone --depth 1 --branch v1.0.0 https://github.com/francoisgn/belayline-agentic-harness.git ../belayline
    ```
 3. **Look before writing**, then apply:
    ```bash
@@ -77,17 +91,17 @@ to the session; on the Mac: `gh auth login && gh auth setup-git`).
      replace the template's description with one sentence and fill `topics` (5 to 15 keywords); a banner
      `docs/assets/banner.svg` at the top of `README.md` and a social preview `docs/assets/social-preview.png`
      (1280×640). Images missing: an issue, they can follow the adoption.
-5. **Verify**: `../belayline/scripts/harness-sync.sh --target . --check` exits with 0; `git diff --stat` shows
-   only what is expected; start a Claude session and see the "Belayline" message at startup.
+5. **Verify**: `../belayline/scripts/harness-sync.sh --target . --check` exits with 0; `git status` and
+   `git diff HEAD --stat` (staged entries included) show only what is expected; start a Claude session and see the "Belayline" message at startup.
    Secrets: check `/permissions` for approved commands that carry a key, and revoke any secret already pushed
    (`.claude/settings.local.json` in the history, [CI-BUDGET](CI-BUDGET.md#3-security-baseline) §3).
 6. **Single commit**, then draft PR:
-   `Belayline 0.3.0: adoption` (body: what was removed from `CLAUDE.md`, workflows replaced, labels
+   `Belayline: adopt <tag>` (body: what was removed from `CLAUDE.md`, workflows replaced, labels
    moved; no `### Ledger`: tooling).
 7. **After the merge** (operator): run the "Harness" workflow by hand (`workflow_dispatch`) to create the labels;
    upload the social preview (Settings → General → Social preview);
    create the secret `REPO_ADMIN_TOKEN` (fine-grained token, this repository only, "Administration: read and write",
-   [§Repository settings](#repository-settings-as-code)), or set `require_token: false` on the `settings` job: the first push
+   [§Repository settings](#repository-settings-as-code)), or set `require-token: false` on the `settings` job (harness 1.0.0 or later; on an older pin, `require_token: false`): the first push
    fails that job otherwise;
    if this harness repository is private, check Actions access ([ADR 0001](adr/0001-distribution-mechanism.md)).
 
@@ -107,8 +121,9 @@ code 4), names what would never run and gives two ways out; then run the sync ag
      them; pin its `@vX.Y.Z` references to that tag's commit (`@<sha> # vX.Y.Z`, as the sync does for `harness.yml`);
    - `git fetch origin`: the sync sees the relay on `origin/<default branch>` and goes on (one 🟢 line).
 
-   The relay runs, from the default branch, issue hygiene (`issues`), the daily dashboard (`schedule`) and, once the
-   harness ships it (#62), the label reconcile (`issue_comment`, disabled until then). One job checks out the
+   The relay runs, from the default branch, issue hygiene (`issues`), the daily dashboard (`schedule`) and, if you
+   enable its commented `reconcile` job, the status-label reconcile (`issue-reconcile.yml`: `schedule` and `workflow_dispatch`
+   only, no claim comment triggers it; the `issue_comment` trigger stays idle). One job checks out the
    integration branch without a token and runs nothing from it: it fails with a message and changes nothing if the
    branch was deleted or renamed, or if its `.harness/config.json` names another branch. It never checks out a PR,
    and a comment on a PR runs nothing. It needs a harness version whose `issue-hygiene.yml` and `flow-report.yml`
@@ -200,7 +215,8 @@ in `.claude/settings.local.json` (yours alone; `harness-sync.sh` normally gitign
   git switch -c chore/harness-vX.Y.Z origin/develop
   ../belayline/scripts/harness-sync.sh --ref vX.Y.Z --target .     # or --source <clone at that tag>
   ```
-  Read the harness's `CHANGELOG.md`, review `git diff`, one commit `Belayline: move to vX.Y.Z`, draft PR.
+  Read the harness's `CHANGELOG.md`, review `git status` and `git diff HEAD` (the sync may have staged scripts and
+  mode repairs, which plain `git diff` leaves out), one commit `Belayline: update to <tag>`, draft PR.
 - A modification of a harness file in the project is refused at the next sync: propose it to the harness (PR on
   `Belayline`), or keep it outside the harness (project file), never by editing the vendored copy.
 - `--check` in CI (optional): reports a vendored copy that is modified or behind `.harness/VERSION`, and, when the
@@ -238,12 +254,28 @@ Other keys, read by the hooks and the skills (missing: default values):
 | `labels.size_prefixes` | `[]` | Prefixes of the size labels when the project has a separate size axis (e.g. `["size:"]`); `[]` = no such axis |
 | `default_branch_check` | `true` | When `integration_branch` is not the repository's default branch (GitHub runs `issues`, `issue_comment`, `pull_request_target` and `schedule` workflows from the default branch only), a first adoption stops and later syncs, the session start and `pr-hygiene.yml` print a 🟠 warning ([above](#integration-branch-that-is-not-the-default-branch)); `false` does neither (the adoption says once what will not run) |
 | `merge_gate.required_labels`, `merge_gate.security_labels`, `merge_gate.body_lines` | `[]`, `["type: security"]`, `["issue", "claim", "docs", "models"]` | Merge gate (`merge-gate.py`, [CONVENTIONS](CONVENTIONS.md) §Pull requests): labels a PR needs before merge, labels that block until the operator decides, PR body lines checked (`models`: the `Author model: … · reviewer: …` line is present and the two models differ); `[]` leaves the line out |
+| `merge_gate.merge_method` | unset | Merge gate: the project's merge method (`merge`, `squash` or `rebase`), printed in the REST merge call of "may merge" (sessions without GraphQL); unset, the call shows `MERGE_METHOD` to replace. Not seeded in the template's `config.json`: the method is the repository's choice (the merge methods it allows), `""` is refused, and a seeded method the repository does not allow would print a call GitHub refuses; set it when you adopt |
+| `merge_gate.accept_base_merges`, `merge_gate.approval_survives_base_merges` | `true`, `false` | Merge gate ([REVIEW-ROUNDS](REVIEW-ROUNDS.md) §Convergence): a merge of the base branch keeps the approval when it brings no file of the approved diff; with the second key, any two-parent merge whose merged parent is on the base branch: nothing inside the merge commit is reviewed (a conflict resolution, a file added in it) |
+| `merge_gate.accept_nits`, `merge_gate.nit_max_files`, `merge_gate.nit_max_lines` | `true`, `3`, `20` | Merge gate: a `nits: <what>` commit after an approval keeps it, within these bounds ([REVIEW-ROUNDS](REVIEW-ROUNDS.md) §Convergence); `accept_nits: false` re-reviews every change |
+| `merge_gate.status_check` | `true` | The `merge-gate` commit status the gate's workflow sets (`merge-gate.yml`), the one the ruleset can require ([below](#repository-settings-as-code)); `false`: the job only prints a notice, and the ruleset must not require it |
+| `merge_gate.override_permission`, `merge_gate.verdict_permission` | `"admin"`, `"write"` | Merge gate, least repository permission (`none`, `read`, `triage`, `write`, `maintain`, `admin`) of the author of a `/merge-override` and of a verdict or report that counts ([CONVENTIONS](CONVENTIONS.md) §Pull requests); an unknown `verdict_permission` means `write` |
+| `merge_gate.bypass_label`, `merge_gate.no_review_paths`, `merge_gate.review_required_paths` | `"review: bypass"`, human docs (`README.md`, `docs/*.md`, images under `docs/`), agent and CI instruction files | Merge gate, human-docs-only PRs (#234, [CONVENTIONS](CONVENTIONS.md) §Pull requests): the label replaces the adversarial verdict when every changed file matches `no_review_paths` and none matches `review_required_paths` (fnmatch on the path, case-insensitive, `*` crosses `/`); `no_review_paths: []` switches it off |
+| `ci_health.long_job_minutes`, `ci_health.queued_no_job_minutes`, `ci_health.red_rate_percent`, `ci_health.max_job_requests` | `60`, `30`, `20`, `50` | CI health of the dashboard (`flow-metrics.py`, [FINOPS](FINOPS.md) §4): thresholds, whole numbers; an unknown key or a bad value is reported, not defaulted; the branch watched is `integration_branch`, else the default branch |
+| `readme.badges`, `readme.image`, `readme.architecture`, `readme.progress`, `readme.quickstart`, `readme.contributing` | `true`, `true`, `"excalidraw"`, `true`, `true`, `true` | README check (`readme-check.py`, [README-STANDARD](README-STANDARD.md) §6): `false` switches one point off, `"readme": false` all of them |
+| `compliance` | `[]` | Compliance reviewers to run, by framework id or by object ([COMPLIANCE](COMPLIANCE.md) §2, `compliance-plan.py`) |
 | `ledger.enabled`, `ledger.label`, `ledger.fold_command` | `false`, `"ledger"`, `""` | Ledger ([CONVENTIONS](CONVENTIONS.md) §Ledger): `### Ledger` section of the PRs (the entry), label the steward marks `<label>: done`, the steward's fold command |
 | `artifacts.items`, `artifacts.storage_root`, `artifacts.production_check` | `{}`, `""`, `""` | Binary delivery artefacts ([BRANCHING-RELEASE](BRANCHING-RELEASE.md#binary-artefacts)): each artefact `archive-artifact.py` may archive (`publishable`: may be attached in a public repository; `sensitive`: never in a release), the storage root (the variable `HARNESS_ARTIFACT_STORAGE` wins; keep a personal path out of the repository), the project's command that says whether the latest archived version matches production (`ARTIFACT_NAME` set; exit 0 yes, 1 no). `{}`: no artefact, the `/lot-finish` check is skipped |
 | `post_merge_verification.enabled`, `post_merge_verification.max_checks` | `false`, `3` | Off: the merge closes the issue. `true` (teams with SLOs and metrics an agent can read): the PR says `Refs #n`, the agent checks the issue's "Success in production" after the merge, at most `max_checks` times, posts the evidence and closes the issue once verified, else hands it to a human; needs an `Observability:` line in `AGENTS.md` ([METHODOLOGY](METHODOLOGY.md) §2 bis). To keep it off: leave the key out or `false` |
 | `pr_kpis.enabled` | `false` | Off: no `kpis` block is asked and `pr-kpis.py` does not report its absence (it still reports the KPIs it derives). `true` (projects whose merges are the bottleneck): `/lot-finish` writes one `kpis` block in each PR body (review rounds, agent relaunches, tokens and cost when the tool reports them); the orchestrator runs `pr-kpis.py` for the bottlenecks ([FINOPS](FINOPS.md) §4). No check fails on it. To keep it off: leave the key out or `false` |
 | `batches.enabled`, `batches.prefix` | `false`, `"batch/"` | Off: no batch rule. `true` (with `batch-prefix` in `harness.yml`): the merge gate accepts a slice (PR into `<prefix><key>`) with no adversarial verdict, the intent review being given once on the batch PR, and asks the batch PR for no open slice ([CONVENTIONS](CONVENTIONS.md#batches-by-intent-opt-in)). To keep it off: leave the key out or `false` |
 | `coderabbit.agent_requests_review` | `false` | `true`: `/review-round` posts `@coderabbitai review` itself, once per ready head the bot has not reviewed, never on a draft ([REVIEW-SERVICE](REVIEW-SERVICE.md#5-coderabbit-in-a-harness-project) §5); `false`: it asks the operator |
+
+`branch_model` and `language` are read by prose and agents only. `integration_branch` is also read by
+`harness-sync.sh`, the session-start hook, `flow-metrics.py` (the branch the CI-health report watches),
+`doc-steward.yml` and the relay's `config` job; the merge gate and the other scripts ignore it.
+The sections of the scripts that have their own settings are in their rows above or in their script's row of
+[What the project receives](#what-the-project-receives): `ghas` (`licensed`), `job_timeout` (`exceptions`, `ceiling`),
+`toolchain_parity` (`setup_script`, `tools`, `ignore`), `xcodebuild_signing` (`allow`); each script's docstring has the details.
 
 `.harness/config.json` is a project file (created once): a key added by a new version of the harness does not add
 itself to it; without it, the default applies.
@@ -299,11 +331,31 @@ script `.harness/scripts/repo-settings.py`) applies it at merge:
 - **Once, by the owner**: create a fine-grained token limited to the repository, "Administration: read and write",
   and store it as the repository secret `REPO_ADMIN_TOKEN`. Without it the job **fails** (on push, manual run and the Monday check) while
   `.github/repo-settings.json` exists, so the gap is visible; a project that applies settings by hand on purpose sets
-  `require_token: false` on the `settings` job (the job then only warns, when the settings file exists). Part of the adoption checklist.
+  `require-token: false` on the `settings` job (harness 1.0.0 or later; on an older pin, `require_token: false`; the job then only warns, when the settings file exists). Part of the adoption checklist.
 - **Drift**: every Monday the job compares the repository to the file and fails if a setting was changed by hand.
 - Required checks: the name of a direct job of a workflow triggered by `pull_request` (the check of a reusable
   workflow's job is called `caller / called`). A wrong name would block every PR: `check-framework.py` verifies it
   for the harness, not for a project's template (verify by hand before adding one).
+- **Merge gate as a required check** (opt-in, #236): once the `gate` job of `harness.yml` sets the status
+  `merge-gate` on your PRs ([CONVENTIONS](CONVENTIONS.md) §Pull requests, merge procedure), add this rule to the
+  `rules` of the ruleset of the integration branch, or the entry to the `required_status_checks` it already has:
+
+  ```json
+  {
+    "type": "required_status_checks",
+    "parameters": {
+      "strict_required_status_checks_policy": false,
+      "required_status_checks": [{ "context": "merge-gate" }]
+    }
+  }
+  ```
+
+  The script sends the entry with its source pinned to GitHub Actions (`"integration_id": 15368`), because anyone
+  with write access can post a status of that name; a ruleset where the pin was removed by hand is drift. An
+  `integration_id` written in the file is kept as it is. Add the entry only when the status shows on every PR (the
+  `gate` job in place, `merge_gate.status_check` not `false`): a required check nobody sets blocks every merge. The
+  pin does not cover a PR that edits its own `harness.yml`; the post-merge run of the gate records it. Off: leave
+  the entry out (nothing is sent for it).
 - No bypass (`bypass_actors`) is declared: in an emergency, an admin disables the ruleset in Settings, then
   restores it through the file.
 - Without `--apply` (local): `GH_TOKEN=… python3 .harness/scripts/repo-settings.py --repo owner/name` prints the plan.
@@ -319,7 +371,7 @@ The harness is a **framework**: every building block has an extension point, non
 | Skills | vendored `.claude/skills/<name>/` | Exclude and put your own | Project skills under other names |
 | Review service | `review` job (`ai-review.yml`) | CodeRabbit or another bot: do not enable `review` | `.harness/review-instructions.md` |
 | Doc steward | `steward` job (`doc-steward.yml`) | Your own docs bot: do not enable `steward` | `.harness/steward-instructions.md`; inputs (`branch`, `since-days`, `audit-label`) |
-| Security | `security.yml`, `docs-security.yml` | Company tools (GHAS, SonarQube, Snyk): do not enable these jobs | Inputs (`semgrep-configs`, `trivy-severity`) |
+| Security | `security.yml`, `docs-security.yml` | Company tools (GHAS, SonarQube, Snyk): do not enable these jobs | Inputs (`semgrep-configs`, `trivy-severity`, `trivy-ignorefile`) |
 | Repository settings | `settings` job + `.github/repo-settings.json` | Company Terraform / Safe-settings: delete `settings` | Sections of the file |
 | Dashboard | `flow` job | In-house steering tool: delete `flow` | Thresholds as inputs (`stall-hours`, `max-ci-runs`…) |
 | Labels | `.harness/labels.json` | Keep your own taxonomy (`apply-aliases: false`) | `.github/labels.local.json` |
