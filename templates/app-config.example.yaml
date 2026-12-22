@@ -4,6 +4,7 @@
 gcpSpendProtection:
   # shadow (default): nothing outside Backstage is changed; each write is logged and audited as shadow_skip.
   # active: budgets and caps are applied. Switching is a super-admin decision (gcp.spend.superadmin.enforcement).
+  # Budget writes also need gcpCore.shadowMode: false (true by default); switch both together (HOW_TO_INTEGRATE.md).
   mode: shadow
   # api: Cloud Billing Budgets API directly. gitops: a merge/pull request through gcp-core's GitOps provider.
   mutationMode: api

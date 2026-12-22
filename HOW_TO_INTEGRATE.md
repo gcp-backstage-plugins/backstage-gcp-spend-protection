@@ -265,6 +265,17 @@ writes), opens a new one.
   and resolves alerts of a past month or without a signal for `alerts.quietHoursToResolve` hours, with or without the
   billing export.
 
+### Going live, and upgrading to gcp-core 0.2.0
+
+Budget writes need both switches: `gcpSpendProtection.mode: active` and `gcpCore.shadowMode: false` (`true` by default,
+even without a `gcpCore` block). Set them together: with either one in shadow, `budget-sync` writes nothing and audits
+`shadow_skip`.
+
+Upgrading: move the gcp-core lines of your `resolutions` to the commit pinned by this repository. The plugin calls no
+gcp-core client write (Cloud Identity, Service Usage), so the 0.2.0 shadow boundary on those clients changes nothing
+for it. gcp-core also refuses ambiguous user resolution: an e-mail carried by more than one catalog `User` entity gets
+`UNAUTHENTICATED`.
+
 ## Phase 7. Report upstream
 
 **Upstream first** (SUITE.md §7): every problem, missing hook or hard-coded value found during these phases is
