@@ -47,7 +47,7 @@
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-node": "workspace:^",
     "express": "^4.22.1",
     "express-promise-router": "^4.1.0",
-    "google-auth-library": "^11.3.4",
+    "google-auth-library": "^11.4.1",
     "knex": "^3.0.0",
     "zod": "^4.6.7"
   },
