@@ -2935,19 +2935,19 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@gcp-backstage/backstage-plugin-gcp-core-common@git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=37865aae9cdc54b4a321abd028faa6ed2b315705":
-  version: 0.1.0
-  resolution: "@gcp-backstage/backstage-plugin-gcp-core-common@https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=%40gcp-backstage%2Fbackstage-plugin-gcp-core-common&commit=37865aae9cdc54b4a321abd028faa6ed2b315705"
+"@gcp-backstage/backstage-plugin-gcp-core-common@git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=4be78d5482e9d2a5581987c169142bd70a92b006":
+  version: 0.2.0
+  resolution: "@gcp-backstage/backstage-plugin-gcp-core-common@https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=%40gcp-backstage%2Fbackstage-plugin-gcp-core-common&commit=4be78d5482e9d2a5581987c169142bd70a92b006"
   dependencies:
     "@backstage/plugin-permission-common": "npm:^0.9.13"
     zod: "npm:^4.6.7"
-  checksum: 10c0/6aad00ded0811f30a2388531bba8ad1f1156370e44afd567f47a173272f4940a252b638df19f4bce1e12457cac1373790c95c68545ff81eda821203c67b95e09
+  checksum: 10c0/0d2abb02a65b265d0d615e131cd0d9024a8ec685182a3cc7b34bc57fa504f830b54961eff4074dfdfa79e23dbdb4d26ac3b66212b97478a3211d943011ea9dd3
   languageName: node
   linkType: hard
 
-"@gcp-backstage/backstage-plugin-gcp-core-node@git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=37865aae9cdc54b4a321abd028faa6ed2b315705":
-  version: 0.1.0
-  resolution: "@gcp-backstage/backstage-plugin-gcp-core-node@https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=%40gcp-backstage%2Fbackstage-plugin-gcp-core-node&commit=37865aae9cdc54b4a321abd028faa6ed2b315705"
+"@gcp-backstage/backstage-plugin-gcp-core-node@git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=4be78d5482e9d2a5581987c169142bd70a92b006":
+  version: 0.2.0
+  resolution: "@gcp-backstage/backstage-plugin-gcp-core-node@https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=%40gcp-backstage%2Fbackstage-plugin-gcp-core-node&commit=4be78d5482e9d2a5581987c169142bd70a92b006"
   dependencies:
     "@backstage/backend-plugin-api": "npm:^1.12.0"
     "@backstage/catalog-client": "npm:^1.16.4"
@@ -2956,26 +2956,26 @@ __metadata:
     "@backstage/errors": "npm:^1.4.0"
     "@backstage/plugin-catalog-node": "npm:^3.0.0"
     "@backstage/plugin-notifications-node": "npm:^0.2.32"
-    "@gcp-backstage/backstage-plugin-gcp-core-common": "npm:^0.1.0"
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "npm:^0.2.0"
     google-auth-library: "npm:^11.3.4"
     knex: "npm:^3.0.0"
     nodemailer: "npm:^10.6.1"
     zod: "npm:^4.6.7"
-  checksum: 10c0/0acf697d0efbd749cf9009bf07fc83ccef91469a5761203f93c1913c0093003292ed446685f7f019ff15a75ed6f76822044d5ae67bb3b892c1bcf7bef37ae4c5
+  checksum: 10c0/561aa7a1bdddfc6e7b6ab5d2ff132240791c3b579a5813292f79bde34fb5352c2336ecb71a70ae384218938820d729168e766e1d1463a88d27c497e0856ab638
   languageName: node
   linkType: hard
 
-"@gcp-backstage/backstage-plugin-gcp-core-react@git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=37865aae9cdc54b4a321abd028faa6ed2b315705":
-  version: 0.1.0
-  resolution: "@gcp-backstage/backstage-plugin-gcp-core-react@https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=%40gcp-backstage%2Fbackstage-plugin-gcp-core-react&commit=37865aae9cdc54b4a321abd028faa6ed2b315705"
+"@gcp-backstage/backstage-plugin-gcp-core-react@git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=4be78d5482e9d2a5581987c169142bd70a92b006":
+  version: 0.2.0
+  resolution: "@gcp-backstage/backstage-plugin-gcp-core-react@https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=%40gcp-backstage%2Fbackstage-plugin-gcp-core-react&commit=4be78d5482e9d2a5581987c169142bd70a92b006"
   dependencies:
     "@backstage/core-plugin-api": "npm:^1.13.0"
-    "@gcp-backstage/backstage-plugin-gcp-core-common": "npm:^0.1.0"
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "npm:^0.2.0"
   peerDependencies:
     react: ^18.0.0
     react-dom: ^18.0.0
     react-router-dom: ^6.30.2 || ^7.18.3
-  checksum: 10c0/9071d5c381df1d9345d6b9190294915cb9e4c2239b41a6a4a95221ddeb310c1ea96d86c0d9b2b814aff706682b72d548622dda60579fd8db782401a62907d897
+  checksum: 10c0/fd009727a2c4639e2e202b14c2cf7ee85b0e2e03e880e0d6a7f39122d3faf1663bae9c55bae6bf561d201b5aeb3a7632dc65d57865bff9a45d2cd3869e9c609e
   languageName: node
   linkType: hard
 
@@ -2989,8 +2989,8 @@ __metadata:
     "@backstage/errors": "npm:^1.4.0"
     "@backstage/plugin-catalog-node": "npm:^3.0.0"
     "@backstage/plugin-permission-common": "npm:^0.9.13"
-    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=37865aae9cdc54b4a321abd028faa6ed2b315705"
-    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=37865aae9cdc54b4a321abd028faa6ed2b315705"
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=4be78d5482e9d2a5581987c169142bd70a92b006"
+    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=4be78d5482e9d2a5581987c169142bd70a92b006"
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-common": "workspace:^"
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-node": "workspace:^"
     "@types/express": "npm:^4.17.25"
@@ -3012,7 +3012,7 @@ __metadata:
   dependencies:
     "@backstage/cli": "npm:^0.36.8"
     "@backstage/plugin-permission-common": "npm:^0.9.13"
-    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=37865aae9cdc54b4a321abd028faa6ed2b315705"
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=4be78d5482e9d2a5581987c169142bd70a92b006"
     eslint: "npm:^8.57.1"
     zod: "npm:^4.6.7"
   languageName: unknown
@@ -3038,8 +3038,8 @@ __metadata:
     "@backstage/frontend-plugin-api": "npm:^1.0.0"
     "@backstage/frontend-test-utils": "npm:^1.0.0"
     "@backstage/test-utils": "npm:^1.8.0"
-    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=37865aae9cdc54b4a321abd028faa6ed2b315705"
-    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=37865aae9cdc54b4a321abd028faa6ed2b315705"
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=4be78d5482e9d2a5581987c169142bd70a92b006"
+    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=4be78d5482e9d2a5581987c169142bd70a92b006"
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-common": "workspace:^"
     "@testing-library/dom": "npm:^10.0.0"
     "@testing-library/jest-dom": "npm:^6.0.0"
