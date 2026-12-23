@@ -23,13 +23,22 @@ import { runSpendScan, SPEND_SCAN_JOB } from './billing/spendScan';
 import { createLockedTask } from './jobs/lockedTask';
 import { createOidcVerifier } from './pubsub/oidcVerifier';
 import { createPushRouter } from './pubsub/pushRouter';
+import { createContactsStore } from './store/ContactsStore';
 import { applyMigrations, AUDIT_TABLE } from './store/migrations';
 import { createOutboxStore } from './store/OutboxStore';
 import {
   createGoogleBudgetsClient,
   createSimulatedBudgetsClient,
 } from './budgets/budgetsClient';
-import { BUDGET_SYNC_JOB, runBudgetSync } from './budgets/budgetSyncJob';
+import {
+  BUDGET_SYNC_JOB,
+  contactsProject,
+  runBudgetSync,
+} from './budgets/budgetSyncJob';
+import {
+  createGoogleNotificationChannelsClient,
+  createSimulatedNotificationChannelsClient,
+} from './budgets/notificationChannelsClient';
 import { assertBudgetWritersAreReal } from './budgets/writerGuard';
 import {
   runRequestNotifications,
@@ -94,6 +103,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
         const config = read.configured ? read.config : undefined;
         if (config) assertBudgetWritersAreReal(config, deps.gcpCore.settings);
         const outbox = createOutboxStore(knex);
+        const contacts = createContactsStore(knex);
         const audit = createDatabaseAuditLog({ knex, table: AUDIT_TABLE });
 
         deps.permissionsRegistry.addPermissions(gcpSpendPermissions);
@@ -160,6 +170,13 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             },
             environments: config?.environments ?? {},
             writes: createTransactionalWrites(knex),
+            contacts:
+              config && contactsProject(config)
+                ? {
+                    allowedDomains: config.alerts.contacts!.allowedDomains,
+                    store: contacts,
+                  }
+                : undefined,
           }),
         );
 
@@ -168,6 +185,12 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           deps.gcpCore.settings.clientsMode === 'google'
             ? createGoogleBudgetsClient({ http: deps.gcpCore.http })
             : createSimulatedBudgetsClient();
+        const channels =
+          deps.gcpCore.settings.clientsMode === 'google'
+            ? createGoogleNotificationChannelsClient({
+                http: deps.gcpCore.http,
+              })
+            : createSimulatedNotificationChannelsClient();
 
         const pubsub = config?.pubsub;
         if (pubsub?.enabled) {
@@ -236,6 +259,8 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                   store,
                   outbox,
                   budgets,
+                  contacts,
+                  channels,
                   gitops: gcpCore.gitops,
                   audit,
                   config,

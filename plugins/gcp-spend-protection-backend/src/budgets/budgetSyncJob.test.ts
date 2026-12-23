@@ -13,6 +13,7 @@ import {
 import { Knex } from 'knex';
 import { applyMigrations } from '../store/migrations';
 import { createOutboxStore, OutboxStore } from '../store/OutboxStore';
+import { createContactsStore } from '../store/ContactsStore';
 import { createSpendStore, SpendStore } from '../store/SpendStore';
 import {
   createTestDatabase,
@@ -20,6 +21,7 @@ import {
 } from '../store/testDatabase';
 import { createSimulatedBudgetsClient } from './budgetsClient';
 import { BUDGET_SYNC_JOB, runBudgetSync } from './budgetSyncJob';
+import { createSimulatedNotificationChannelsClient } from './notificationChannelsClient';
 
 const ACCOUNT = '000000-000000-000000';
 const TOPIC = 'projects/demo-project-001/topics/spend-budgets';
@@ -87,6 +89,8 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
         store,
         outbox,
         budgets,
+        contacts: createContactsStore(knex),
+        channels: createSimulatedNotificationChannelsClient(),
         gitops,
         audit,
         config: config(),

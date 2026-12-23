@@ -89,6 +89,12 @@ gcpSpendProtection:
 
   alerts:
     quietHoursToResolve: 48
+    # E-mail addresses project owners type to be warned about their budget (mutationMode: api). The plugin creates the
+    # Cloud Monitoring e-mail channels in channelProject. Off until both keys are set.
+    contacts:
+      channelProject: ${SPEND_ALERT_CHANNEL_PROJECT} # one per Backstage deployment
+      allowedDomains: # exact domains; a subdomain is its own entry; empty: nothing is accepted
+        - example.com
 
   enforcement:
     # gcp-native-spend-cap | reversible-workload-stop | webhook | dry-run (ADR 0003). Billing unlinking: never.

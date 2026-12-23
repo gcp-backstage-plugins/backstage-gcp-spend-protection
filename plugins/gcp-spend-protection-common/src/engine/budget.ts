@@ -55,8 +55,12 @@ export interface CloudBillingBudget {
     pubsubTopic?: string;
     schemaVersion?: string;
     disableDefaultIamRecipients?: boolean;
+    /** `projects/<project>/notificationChannels/<id>`, e-mail channels, at most 5. */
+    monitoringNotificationChannels?: string[];
     [other: string]: unknown;
   };
+  /** A spend cap budget accepts no notification channel and no topic ("must be empty", NotificationsRule). */
+  spendCap?: unknown;
 }
 
 /** @public */

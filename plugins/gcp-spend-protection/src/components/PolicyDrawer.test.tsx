@@ -400,3 +400,106 @@ describe('PolicyDrawer', () => {
     });
   });
 });
+
+describe('PolicyDrawer alert contacts', () => {
+  const withContacts: SpendSettings = {
+    ...settings,
+    alertContacts: {
+      enabled: true,
+      allowedDomains: ['example.com'],
+      max: 5,
+    },
+  };
+  const field = () => screen.getByLabelText(/alert contacts/i);
+  const save = () =>
+    userEvent.click(screen.getByRole('button', { name: /save/i }));
+
+  it('sends the typed addresses, one per line or comma separated', async () => {
+    const api = fakeApi();
+    renderDrawer(
+      api,
+      project({ alertContacts: [] }),
+      jest.fn(),
+      withContacts,
+    );
+    await userEvent.type(
+      field(),
+      'ana@example.com, bob@example.com{Enter}{Enter}',
+    );
+    await save();
+    expect(api.updatePolicy).toHaveBeenCalledWith(
+      'demo-project-001',
+      expect.objectContaining({
+        alertContacts: ['ana@example.com', 'bob@example.com'],
+      }),
+    );
+  });
+
+  it('leaves the contacts out of the change when they were not edited', async () => {
+    const api = fakeApi();
+    renderDrawer(
+      api,
+      project({
+        alertContacts: [{ email: 'ana@example.com', state: 'ACTIVE' }],
+      }),
+      jest.fn(),
+      withContacts,
+    );
+    expect(field()).toHaveValue('ana@example.com');
+    await save();
+    expect(api.updatePolicy.mock.calls[0][1]).not.toHaveProperty(
+      'alertContacts',
+    );
+  });
+
+  it('says which addresses receive nothing', () => {
+    renderDrawer(
+      fakeApi(),
+      project({
+        alertContacts: [
+          { email: 'ana@example.com', state: 'UNVERIFIED' },
+          { email: 'bob@example.com', state: 'DISABLED' },
+        ],
+      }),
+      jest.fn(),
+      withContacts,
+    );
+    expect(
+      screen.getByText(/ana@example.com.*not verified/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/bob@example.com.*disabled/i)).toBeInTheDocument();
+  });
+
+  it('shows the refusal of the backend at the field', async () => {
+    const api = fakeApi({
+      updatePolicy: jest.fn(async () => {
+        throw new GcpSpendApiError(
+          400,
+          'INVALID_REQUEST',
+          'alertContacts: address 1 is not of an accepted domain',
+          { field: 'alertContacts' },
+        );
+      }),
+    });
+    renderDrawer(
+      api,
+      project({ alertContacts: [] }),
+      jest.fn(),
+      withContacts,
+    );
+    await userEvent.type(field(), 'a@other.test');
+    await save();
+    expect(field()).toHaveAttribute('aria-invalid', 'true');
+    expect(
+      screen.getByText('address 1 is not of an accepted domain'),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ['the configuration offers none', settings, []],
+    ['the caller may not see them', withContacts, undefined],
+  ])('has no contact field when %s', (_, s, alertContacts) => {
+    renderDrawer(fakeApi(), project({ alertContacts }), jest.fn(), s);
+    expect(screen.queryByLabelText(/alert contacts/i)).not.toBeInTheDocument();
+  });
+});

@@ -111,3 +111,13 @@ its billing account, so a publisher could make the backend list budgets once per
   answering 5xx would let a publisher make Pub/Sub redeliver it at will.
 
 No configuration key is added.
+
+## Amendment 2026-12-23: notification channels of the alert contacts (#95)
+
+Operator decision `alerts.contacts` adds one write path: Cloud Monitoring `projects.notificationChannels` create and
+delete in one configured project, `mutationMode: api` only, from the `budget-sync` job only (locked, so the calls of a
+project are single-threaded, as the API asks), each through `shadowWrite()`. A channel is found by listing before any
+create; only those labelled `managed_by=gcp-spend-protection` are deleted, and only when no project lists the address,
+no link of the plugin and no budget of a known billing account names it. The budget's `notificationsRule` is merged
+with the one read, never replaced. The links the plugin makes are recorded before the budget write, so a lost answer
+neither orphans a link nor takes over someone else's.

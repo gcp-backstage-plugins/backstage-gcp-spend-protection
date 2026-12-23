@@ -42,6 +42,16 @@ variable "budget_reader_role" {
   type        = string
   default     = "roles/billing.viewer"
 }
+variable "alert_channel_project_id" {
+  description = "Same project as gcpSpendProtection.alerts.contacts.channelProject (mutationMode api); empty: no binding."
+  type        = string
+  default     = ""
+}
+variable "alert_channel_role" {
+  description = "Role on the channel project holding monitoring.notificationChannels create, delete, get and list (docs/iam-permissions.md). The default is a Beta predefined role; a custom role with those four permissions is narrower."
+  type        = string
+  default     = "roles/monitoring.notificationChannelEditor"
+}
 variable "budget_topic_iam_role" {
   description = "Role that grants pubsub.topics.setIamPolicy on the budget topic only. Empty (default): the one-permission custom role below. Otherwise a predefined role holding that permission (for example roles/pubsub.admin), where your organization refuses the custom role (docs/iam-permissions.md)."
   type        = string
@@ -66,6 +76,14 @@ resource "google_billing_account_iam_member" "budgets" {
   billing_account_id = var.billing_account_id
   role               = "roles/billing.costsManager"
   member             = "serviceAccount:${var.backstage_sa_email}"
+}
+
+# Alert contacts (mutationMode api): the backend creates and deletes e-mail notification channels in one project.
+resource "google_project_iam_member" "alert_channels" {
+  count   = var.mutation_mode_api && var.alert_channel_project_id != "" ? 1 : 0
+  project = var.alert_channel_project_id
+  role    = var.alert_channel_role
+  member  = "serviceAccount:${var.backstage_sa_email}"
 }
 
 # mutationMode gitops: the backend writes no budget, but with pubsub.verifyBudget (default true) it lists the notified
