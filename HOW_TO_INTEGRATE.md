@@ -101,6 +101,20 @@ it with `roles/billing.viewer` unless `verify_budget = false` (keep that variabl
    `1`, `1,5`, an empty string), and an unknown value of a fixed list (`mode`, `mutationMode`, `pacing.mode`,
    `allowedCapModes`, `enforcement.defaultProvider`), stops the backend at start with the key path, so a typo never
    switches a safeguard to a default. A well-typed value out of range is logged by path and replaced by its default.
+4. **Screens.** The frontend is built on [`@backstage/ui`](https://ui.backstage.io), a peer dependency (`^0.20.0`,
+   the version of Backstage 1.57.4): the app provides the one copy. An app created with `@backstage/create-app` for
+   that release already has the two lines below; an older or hand-made app adds them, otherwise the screens render
+   without colours or spacing:
+
+   ```jsonc
+   // packages/app/package.json
+   "dependencies": { "@backstage/ui": "^0.20.0" }
+   ```
+
+   ```ts
+   // packages/app/src/index.tsx: the design tokens and base styles, once, for the whole app
+   import '@backstage/ui/css/styles.css';
+   ```
 
 ## Phase 5. CI jobs (GitOps mode only)
 

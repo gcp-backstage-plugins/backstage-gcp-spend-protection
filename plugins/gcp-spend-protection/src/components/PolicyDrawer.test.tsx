@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TestApiProvider } from '@backstage/frontend-test-utils';
 import {
@@ -35,11 +35,61 @@ async function setThreshold(v: string) {
   await userEvent.type(input, v);
 }
 
+/** Picks an option of a library select. */
+function choose(label: string, option: string | RegExp) {
+  // fireEvent: a whole pointer sequence on each step takes the filter test past Jest's five seconds.
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(label) }));
+  fireEvent.click(screen.getByRole('option', { name: option }));
+}
+
+/** The options the cap mode offers. */
+async function openCapModes() {
+  await userEvent.click(screen.getByRole('button', { name: /Cap mode/ }));
+}
+
 describe('PolicyDrawer', () => {
+  it('closes on Escape', async () => {
+    const onClose = jest.fn();
+    render(
+      <TestApiProvider apis={[[gcpSpendApiRef, fakeApi()]]}>
+        <PolicyDrawer
+          project={project()}
+          settings={settings}
+          onClose={onClose}
+          onSaved={jest.fn()}
+        />
+      </TestApiProvider>,
+    );
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it.each(['0x10', '-5'])('does not save %s as an amount', async text => {
+    renderDrawer(fakeApi());
+    await setThreshold(text);
+    expect(screen.getByRole('button', { name: /save/i })).toBeDisabled();
+  });
+
+  it('says at the field that a hard-cap margin must be a whole number', async () => {
+    renderDrawer(fakeApi());
+    choose('Cap mode', /hard/i);
+    const margin = screen.getByLabelText(/margin \(%\)/i);
+    await userEvent.clear(margin);
+    await userEvent.type(margin, '2.5');
+    expect(screen.getByText('Enter a whole number.')).toBeInTheDocument();
+  });
+
+  it('says at the field that a threshold must be digits, and does not save it', async () => {
+    renderDrawer(fakeApi());
+    await setThreshold('1,000');
+    expect(screen.getByRole('alert')).toHaveTextContent(/amount in digits/);
+    expect(screen.getByRole('button', { name: /save/i })).toBeDisabled();
+  });
+
   it('is a dialog named after the project, prefilled with the current policy', () => {
     renderDrawer(fakeApi());
     expect(screen.getByRole('dialog', { name: /Demo A/ })).toBeInTheDocument();
-    expect(screen.getByLabelText(/monthly threshold/i)).toHaveValue(200);
+    expect(screen.getByLabelText(/monthly threshold/i)).toHaveValue('200');
     expect(screen.getByLabelText(/pacing alerts/i)).toBeChecked();
     expect(
       screen.getByText(/between €10\.00 and €500\.00/),
@@ -97,17 +147,19 @@ describe('PolicyDrawer', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(/FinOps/);
   });
 
-  it('offers the hard cap only where the environment allows it', () => {
+  it('offers the hard cap only where the environment allows it', async () => {
     renderDrawer(fakeApi(), project({ environment: 'prod' }));
+    await openCapModes();
+    expect(screen.getByRole('option', { name: /soft/i })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: /hard/i })).toBeNull();
   });
 
   it('shows the hard-cap impact with threshold x (1 + margin) and requires the confirmation', async () => {
     const api = fakeApi();
     renderDrawer(api);
-    await userEvent.selectOptions(screen.getByLabelText(/cap mode/i), 'HARD');
+    choose('Cap mode', /hard/i);
     const margin = screen.getByLabelText(/margin/i);
-    expect(margin).toHaveValue(10);
+    expect(margin).toHaveValue('10');
     await userEvent.clear(margin);
     await userEvent.type(margin, '25');
     expect(screen.getByRole('alert')).toHaveTextContent(/€250\.00/);
@@ -204,6 +256,7 @@ describe('PolicyDrawer', () => {
         jest.fn(),
         { ...adminOnly, canManage: true },
       );
+      await openCapModes();
       expect(hardOption()).not.toBeNull();
     });
 
@@ -212,6 +265,7 @@ describe('PolicyDrawer', () => {
         ...adminOnly,
         canManage: false,
       });
+      await openCapModes();
       expect(hardOption()).toBeNull();
     });
   });
