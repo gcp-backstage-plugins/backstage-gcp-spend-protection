@@ -45,11 +45,12 @@
   "dependencies": {
     "@backstage/core-plugin-api": "^1.13.0",
     "@backstage/frontend-plugin-api": "^1.0.0",
-    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=4be78d5482e9d2a5581987c169142bd70a92b006",
-    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=4be78d5482e9d2a5581987c169142bd70a92b006",
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=1c2392f817414ce90439ce665e1d963b814e9332",
+    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=1c2392f817414ce90439ce665e1d963b814e9332",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-common": "workspace:^"
   },
   "peerDependencies": {
+    "@backstage/ui": "^0.20.0",
     "react": "^18.0.0",
     "react-dom": "^18.0.0",
     "react-router-dom": "^6.30.2 || ^7.18.3"
@@ -58,6 +59,7 @@
     "@backstage/cli": "^0.36.8",
     "@backstage/frontend-test-utils": "^1.0.0",
     "@backstage/test-utils": "^1.8.0",
+    "@backstage/ui": "^0.20.0",
     "@testing-library/dom": "^10.0.0",
     "@testing-library/jest-dom": "^6.0.0",
     "@testing-library/react": "^16.0.0",
