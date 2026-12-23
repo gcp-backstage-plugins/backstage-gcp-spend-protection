@@ -7,7 +7,9 @@
   "main": "src/index.ts",
   "types": "src/index.ts",
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "main": "dist/index.cjs.js",
+    "types": "dist/index.d.ts"
   },
   "repository": {
     "type": "git",
@@ -28,13 +30,16 @@
     "build": "backstage-cli package build",
     "lint": "backstage-cli package lint",
     "test": "backstage-cli package test",
-    "clean": "backstage-cli package clean"
+    "clean": "backstage-cli package clean",
+    "prepack": "node ../../scripts/prepack-git.cjs",
+    "postpack": "backstage-cli package postpack"
   },
   "configSchema": "config.d.ts",
   "files": [
     "dist",
     "config.d.ts",
-    "migrations"
+    "migrations",
+    "NOTICE"
   ],
   "dependencies": {
     "@backstage/backend-plugin-api": "^1.12.0",

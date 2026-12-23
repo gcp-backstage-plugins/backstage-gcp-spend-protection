@@ -79,7 +79,10 @@ request is pending (ADR 0007, #40).
 
 ## Quick start
 
-Requirements: Node `^24.15.0 || ^26.13.0`, a PostgreSQL 16 for the database tests. Yarn is committed in
+To try the plugin in a Backstage app before it is on npm, install it from GitHub:
+[HOW_TO_INTEGRATE.md › Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github).
+
+To work on the plugin itself: Node `^24.15.0 || ^26.13.0`, a PostgreSQL 16 for the database tests. Yarn is committed in
 `.yarn/releases`.
 
 ```bash
