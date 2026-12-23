@@ -115,7 +115,8 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 
 1. In the **root** `package.json`, add these lines to `resolutions` (keep yours). The packages refer to each other by
    version numbers that no registry has; without these lines `yarn install` fails on the first missing one. The
-   gcp-core commit must be the one of the root `package.json` of this repository at `<sha>`:
+   gcp-core commit must be the one of the root `package.json` of this repository at `<sha>` (with several plugins of
+   the suite, install commits that pin the same one):
 
 ```json
   "resolutions": {
@@ -148,6 +149,7 @@ install (a commit of `master`, or the one of the pull request you were asked to 
    ```ts
    backend.add(import('@gcp-backstage/backstage-plugin-gcp-core-backend'));
    backend.add(import('@gcp-backstage/backstage-plugin-gcp-spend-protection-backend'));
+   // gcp-core-backend: once, also when another plugin of the suite already asked for it
    ```
 
    The frontend needs no code when `app.packages` is `all`, else see
@@ -164,7 +166,12 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 | `yarn install`: `Packing … failed`, and in the log file Yarn names, `Node … does not satisfy …` | Install and build with a Node of the range above |
 | `yarn install`: `Packing … failed`, and in that log, `prepack-git: the build of … failed` | The errors are above that line; check the commit you pinned passed CI |
 
-**To try it without cloud access**: TBD
+**To try it without cloud access**: use PostgreSQL (`backend.database.client: pg`; a new application comes with
+SQLite, which the plugin refuses) and copy `templates/app-config.example.yaml` as it is, with `mode: shadow`: no
+`gcpCore` block is needed, and the backend warns about the keys whose environment variables are unset. The page is at
+`/gcp-spend` and answers once the signed-in user's `User` entity has `spec.profile.email`; with guest sign-in, also set
+`auth.providers.guest.userEntityRef` to that entity (the guest of a new application is `user:default/guest` in
+`examples/org.yaml`, with no e-mail). It lists simulated projects, with no spend.
 
 **Outputs**: `yarn.lock` pins the commit. **Stop and ask the operator if**: the build machines cannot reach
 `github.com`, or company policy forbids dependencies built at install time.
