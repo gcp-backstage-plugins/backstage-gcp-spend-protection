@@ -54,6 +54,29 @@ describe('ProjectSpendPage', () => {
     expect(r.getByText(/Service B/)).toBeInTheDocument();
   });
 
+  // The secondary colour is under 4.5:1 on a hovered row, in both themes.
+  it('keeps the text of the table rows in the primary colour', async () => {
+    renderPage(
+      fakeApi({
+        listProjects: jest.fn(async () => ({
+          periodKey: '2026-12',
+          projects: [
+            project({ thresholdIsDefault: true }),
+            project({
+              projectId: 'demo-project-002',
+              displayName: 'Demo B',
+              dailySpend: [],
+            }),
+          ],
+        })),
+      }),
+    );
+    await screen.findByRole('row', { name: /Demo A/ });
+    const table = screen.getByRole('grid', { name: 'Project spend' });
+    expect(within(table).getByText('No data')).toBeInTheDocument();
+    expect(table.querySelector('[data-color="secondary"]')).toBeNull();
+  });
+
   it('marks a threshold that comes from the environment default', async () => {
     renderPage(
       fakeApi({

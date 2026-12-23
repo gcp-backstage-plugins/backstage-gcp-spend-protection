@@ -6,6 +6,10 @@ import {
   GcpSpendApiError,
   GcpSpendApi,
 } from '../api/GcpSpendClient';
+import {
+  pressKey,
+  pressWhilePending,
+} from '../__testUtils__/pressWhilePending';
 import type { ProjectSpend, SpendSettings } from '../api/types';
 import { PolicyDrawer } from './PolicyDrawer';
 import { fakeApi, project, settings } from './testData';
@@ -62,6 +66,132 @@ describe('PolicyDrawer', () => {
     );
     await userEvent.keyboard('{Escape}');
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['refused by a guardrail (422)', new GcpSpendApiError(422, 'X', 'refused')],
+    ['with a pending request (409)', new GcpSpendApiError(409, 'X', 'pending')],
+  ])(
+    'keeps the focus on Save while the call runs, %s: one save, and Escape closes',
+    async (_, failure) => {
+      const api = fakeApi();
+      const onClose = jest.fn();
+      render(
+        <TestApiProvider apis={[[gcpSpendApiRef, api]]}>
+          <PolicyDrawer
+            project={project()}
+            settings={settings}
+            onClose={onClose}
+            onSaved={jest.fn()}
+          />
+        </TestApiProvider>,
+      );
+      await pressWhilePending(
+        screen.getByRole('button', { name: /save/i }),
+        api.updatePolicy as jest.Mock,
+        failure,
+      );
+      expect(screen.getAllByRole('alert').length).toBeGreaterThan(0);
+      pressKey('Escape');
+      expect(onClose).toHaveBeenCalled();
+    },
+  );
+
+  it('stays open on a click outside', async () => {
+    const onClose = jest.fn();
+    render(
+      <TestApiProvider apis={[[gcpSpendApiRef, fakeApi()]]}>
+        <PolicyDrawer
+          project={project()}
+          settings={settings}
+          onClose={onClose}
+          onSaved={jest.fn()}
+        />
+      </TestApiProvider>,
+    );
+    await userEvent.click(document.querySelector('.bui-DialogOverlay')!);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it.each(['margin', 'mode'])(
+    'asks for the hard-cap confirmation again after a change of %s',
+    async change => {
+      renderDrawer(fakeApi());
+      choose('Cap mode', /hard/i);
+      const confirmation = () => screen.getByLabelText(/I understand/i);
+      await userEvent.click(confirmation());
+      expect(confirmation()).toBeChecked();
+      if (change === 'margin') {
+        await userEvent.type(screen.getByLabelText(/margin \(%\)/i), '5');
+      } else {
+        choose('Cap mode', /soft/i);
+        choose('Cap mode', /hard/i);
+      }
+      expect(confirmation()).not.toBeChecked();
+      expect(screen.getByRole('button', { name: /save/i })).toBeDisabled();
+    },
+  );
+
+  it('does not save a hard cap whose margin is not a whole number, even confirmed', async () => {
+    renderDrawer(fakeApi());
+    choose('Cap mode', /hard/i);
+    const margin = screen.getByLabelText(/margin \(%\)/i);
+    await userEvent.clear(margin);
+    await userEvent.type(margin, '2.');
+    expect(margin).toHaveAccessibleDescription(/whole number/);
+    await userEvent.click(screen.getByLabelText(/I understand/i));
+    expect(screen.getByRole('button', { name: /save/i })).toBeDisabled();
+  });
+
+  it('says why a margin too large to represent is not saved', () => {
+    renderDrawer(fakeApi());
+    choose('Cap mode', /hard/i);
+    const margin = screen.getByLabelText(/margin \(%\)/i);
+    fireEvent.change(margin, { target: { value: '9'.repeat(400) } });
+    expect(margin).toHaveAccessibleDescription(/margin is too large/);
+  });
+
+  it.each([
+    ['0', /amount above 0/],
+    ['9'.repeat(400), /too large/],
+    ['1,000', /amount in digits/],
+  ])('says at the field why %.6s is not saved', (text, message) => {
+    renderDrawer(fakeApi());
+    const field = screen.getByLabelText(/monthly threshold/i);
+    fireEvent.change(field, { target: { value: text } });
+    expect(screen.getByRole('alert')).toHaveTextContent(message);
+    expect(field).toHaveAccessibleDescription(message);
+    expect(field).toHaveAccessibleDescription(/Self-service between/);
+    expect(screen.getByRole('button', { name: /save/i })).toBeDisabled();
+  });
+
+  it('links a guardrail refusal to the threshold', async () => {
+    const api = fakeApi({
+      updatePolicy: jest.fn(async () => {
+        throw new GcpSpendApiError(422, 'POLICY_REJECTED', 'refused', {
+          reason: 'below_minimum',
+        });
+      }),
+    });
+    renderDrawer(api);
+    await userEvent.click(screen.getByRole('button', { name: /save/i }));
+    await screen.findByText(/below the minimum/i);
+    expect(
+      screen.getByLabelText(/monthly threshold/i),
+    ).toHaveAccessibleDescription(/below the minimum/i);
+  });
+
+  it('names a stored hard cap that is no longer offered', () => {
+    renderDrawer(
+      fakeApi(),
+      project({
+        environment: 'prod',
+        policy: { ...project().policy!, capMode: 'HARD' },
+      }),
+    );
+    expect(screen.getByRole('button', { name: /Cap mode/ })).toHaveTextContent(
+      'Hard (current mode, not offered here)',
+    );
   });
 
   it.each(['0x10', '-5'])('does not save %s as an amount', async text => {

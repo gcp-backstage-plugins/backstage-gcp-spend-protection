@@ -9,11 +9,7 @@ export function Sparkline(props: {
 }) {
   const { points, label, width = 120, height = 28 } = props;
   if (points.length === 0) {
-    return (
-      <Text variant="body-small" color="secondary">
-        No data
-      </Text>
-    );
+    return <Text variant="body-small">No data</Text>;
   }
   const max = Math.max(...points.map(p => p.netCost));
   const step = points.length > 1 ? width / (points.length - 1) : 0;

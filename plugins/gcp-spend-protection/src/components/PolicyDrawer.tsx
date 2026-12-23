@@ -73,19 +73,32 @@ export function PolicyDrawer(props: {
   const amount = Number(threshold);
   const notANumber = threshold.trim() !== '' && !AMOUNT.test(threshold);
   const marginPct = Number(margin);
+  // Why the typed amount cannot be saved, said at the field. A blank field says nothing.
+  let amountError: string | undefined;
+  if (notANumber)
+    amountError = 'Enter an amount in digits, for example 1500.50.';
+  else if (threshold.trim() !== '' && amount <= 0)
+    amountError = 'Enter an amount above 0.';
+  else if (!Number.isFinite(amount)) amountError = 'This amount is too large.';
+  const thresholdError = amountError ?? fieldError;
   const aboveCeiling =
-    !!env && !isFinOps && amount > env.maxSelfServiceThreshold;
+    !!env && !isFinOps && !amountError && amount > env.maxSelfServiceThreshold;
   const hard = capMode === 'HARD';
-  const marginNotWhole = margin.trim() !== '' && !WHOLE.test(margin);
+  let marginError: string | undefined;
+  if (margin.trim() !== '' && !WHOLE.test(margin))
+    marginError = 'Enter a whole number.';
+  else if (!Number.isFinite(marginPct))
+    marginError = 'This margin is too large.';
+  // A stored hard cap stays named where it is no longer offered; saving it still needs the confirmation.
+  const storedHardNotOffered =
+    !hardAllowed && project.policy?.capMode === 'HARD';
   const valid =
     !!env &&
     threshold.trim() !== '' &&
-    !notANumber &&
-    Number.isFinite(amount) &&
-    amount > 0 &&
+    !amountError &&
     (!hard ||
       (confirmed &&
-        !marginNotWhole &&
+        !marginError &&
         Number.isInteger(marginPct) &&
         marginPct >= 0)) &&
     (!aboveCeiling || justification.trim() !== '');
@@ -169,8 +182,12 @@ export function PolicyDrawer(props: {
                   inputMode="decimal"
                   value={threshold}
                   onChange={setThreshold}
-                  isInvalid={notANumber || !!fieldError}
-                  aria-describedby={`${titleId}-t`}
+                  isInvalid={!!thresholdError}
+                  aria-describedby={
+                    thresholdError
+                      ? `${titleId}-te ${titleId}-t`
+                      : `${titleId}-t`
+                  }
                 />
                 {/* Primary colour: the secondary one is under 4.5:1 on the dark dialog. */}
                 <Text as="p" id={`${titleId}-t`} variant="body-small">
@@ -178,14 +195,15 @@ export function PolicyDrawer(props: {
                   {money(env.maxSelfServiceThreshold)}.
                 </Text>
                 {/* Alerts, not red text: the danger text colour is under 4.5:1 on the dialog. */}
-                {notANumber && (
-                  <Alert
-                    role="alert"
-                    status="danger"
-                    title="Enter an amount in digits, for example 1500.50."
-                  />
+                {thresholdError && (
+                  <div id={`${titleId}-te`}>
+                    <Alert
+                      role="alert"
+                      status="danger"
+                      title={thresholdError}
+                    />
+                  </div>
                 )}
-                {fieldError && <Alert status="danger" title={fieldError} />}
               </Flex>
               {aboveCeiling && (
                 <>
@@ -208,6 +226,14 @@ export function PolicyDrawer(props: {
                   ...(hardAllowed
                     ? [{ value: 'HARD', label: 'Hard (stops spend)' }]
                     : []),
+                  ...(storedHardNotOffered
+                    ? [
+                        {
+                          value: 'HARD',
+                          label: 'Hard (current mode, not offered here)',
+                        },
+                      ]
+                    : []),
                 ]}
                 value={capMode}
                 onChange={key => {
@@ -225,14 +251,13 @@ export function PolicyDrawer(props: {
                       setMargin(v);
                       setConfirmed(false);
                     }}
-                    isInvalid={marginNotWhole}
+                    isInvalid={!!marginError}
+                    aria-describedby={marginError ? `${titleId}-me` : undefined}
                   />
-                  {marginNotWhole && (
-                    <Alert
-                      role="alert"
-                      status="danger"
-                      title="Enter a whole number."
-                    />
+                  {marginError && (
+                    <div id={`${titleId}-me`}>
+                      <Alert role="alert" status="danger" title={marginError} />
+                    </div>
                   )}
                   <Alert
                     role="alert"
@@ -267,7 +292,9 @@ export function PolicyDrawer(props: {
           Close
         </Button>
         <Button
-          isDisabled={!valid || busy}
+          isDisabled={!valid}
+          // Pending, not disabled: a disabled button loses the focus, and Escape would no longer close the drawer.
+          isPending={busy}
           onPress={() => {
             save();
           }}

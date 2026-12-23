@@ -268,7 +268,7 @@ export function ProjectSpendPage() {
 
 function Note(props: { children: React.ReactNode }) {
   return (
-    <Text as="div" variant="body-small" color="secondary">
+    <Text as="div" variant="body-small">
       {props.children}
     </Text>
   );
