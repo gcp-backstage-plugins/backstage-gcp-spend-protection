@@ -212,6 +212,25 @@ export function ProjectSpendPage() {
             Refresh
           </Button>
         </Flex>
+        {!!settings.budgetProblems?.length && (
+          <Alert
+            role="alert"
+            status="danger"
+            icon
+            title={`No budget is written until the configuration is corrected: ${settings.budgetProblems.join(
+              '; ',
+            )}`}
+          />
+        )}
+        {!!settings.budgetUnmatched?.length && (
+          <Alert
+            status="warning"
+            icon
+            title={`Entries of the budgets configuration that match no project with a saved threshold: ${settings.budgetUnmatched.join(
+              ', ',
+            )}`}
+          />
+        )}
         {projects.length === 0 ? (
           <EmptyState
             title="No project to show"

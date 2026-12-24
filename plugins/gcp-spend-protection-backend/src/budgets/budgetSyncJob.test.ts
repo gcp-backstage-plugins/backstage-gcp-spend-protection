@@ -98,6 +98,7 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
         audit,
         config: config(),
         coreShadowMode: false,
+        simulatedClients: false,
         lookupProject: async () => ({ projectNumber: undefined }),
         logger: mockServices.logger.mock(),
         now: () => at(1),
@@ -364,7 +365,10 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
         'a recorded budget of %s is never patched; the project gets its own budget, recorded',
         async (_c, name, projects) => {
           await savePolicy('demo-project-001', 500, T0);
-          const { base, budgets } = deps();
+          // The wider one also tracks the project: a second budget is the configured choice.
+          const { base, budgets } = deps({
+            config: config({ budgets: { allowSecond: true } }),
+          });
           foreign(budgets, name, projects);
           await record(name);
           const before = JSON.stringify(budgets.budgets.get(name));

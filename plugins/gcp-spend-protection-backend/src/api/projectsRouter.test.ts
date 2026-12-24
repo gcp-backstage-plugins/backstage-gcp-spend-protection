@@ -334,6 +334,8 @@ function setup(
       mutationMode: 'gitops',
       enforcementProvider: 'dry-run',
     },
+    budgetProblems: [],
+    unmatchedBudgetEntries: async () => [],
   };
   void DEFAULT_GROWTH_CONFIG;
   const app = express();

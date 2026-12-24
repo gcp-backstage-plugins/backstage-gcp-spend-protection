@@ -70,9 +70,11 @@ Rules for the agent, all phases:
 
 ### Budgets that already exist
 
-`mutationMode: api`. A budget is **the plugin's own** when this installation created it (it records which). Any other
-budget is never written unless `budgets.adopt` names it: its name, even `gcp-spend-protection <project-id>`, is never
-enough.
+`mutationMode: api`. A budget is written only when this installation can prove where it comes from: it created it, or
+`budgets.adopt` named it (both are recorded). Its name, even `gcp-spend-protection <project-id>`, is never enough. The
+installation is known by a secret of its database and by `backend.baseUrl`: a copy of the database served at another URL
+writes none of the original's budgets, and after a change of `backend.baseUrl` the budgets must be named in
+`budgets.adopt` once.
 
 ```yaml
 gcpSpendProtection:
@@ -82,14 +84,34 @@ gcpSpendProtection:
         budget: billingAccounts/<billing-account-id>/budgets/<budget-id>
 ```
 
-A mistyped entry stops the backend from starting: ignored, it would give the project a second budget.
+**A project that already has a budget** (any budget `budgets.list` returns for it, under whatever name) gets no second
+one from the plugin by itself: the sync says `FAILED` and names them. Choose, then restart:
+
+- take one over with `budgets.adopt` (only a budget that tracks this project alone), or
+- accept two budgets, each sending its own e-mails, with `budgets.allowSecond`:
+
+```yaml
+gcpSpendProtection:
+  budgets:
+    allowSecond: [<gcp-project-id>] # or true, for every project
+```
+
+**A mistake in `budgets`** (unknown key, bad value) does not stop Backstage: it stops every budget write of this plugin,
+with an error in the start log, in `GET /api/gcp-spend-protection/v1/health` (`status: degraded`), on the Project spend
+page and in each synced project's state, until it is corrected. An entry naming a project with no saved threshold (a
+typo, or nothing saved yet) is logged at start and shown to FinOps on the page. A restart looks again at once at what
+failed or was listed, and at the projects `adopt` names.
+
+**When gcp-core cannot say.** A budget filtered by project number, when gcp-core gives no number and the listing of the
+project does not confirm it, is neither written nor replaced: the sync says so and retries. When the gcp-core inventory
+fails, nothing is created (and in `gitops` mode no file is proposed).
 
 **Adoption is refused**, with the reason in the project's sync state and nothing written, when the budget does not
 exist, is not on the project's billing account, does not track exactly that project, has a spend cap, or would not
 measure what the plugin shows (the whole monthly spend of the project in the policy's currency): a filter on services,
 labels, subaccounts or folders, a custom, quarterly or yearly period, a credit treatment other than "include all
 credits", another currency, or another Pub/Sub topic. Fix the budget in the console (or keep it apart). It is also
-refused while the project already has a budget recorded: delete the one you do not want.
+refused while the project already has a budget of the plugin: delete the one you do not want.
 
 **What a write changes on an adopted budget**, with an update mask naming only that
 ([`budgets.patch`](https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets/patch)):
@@ -113,15 +135,26 @@ budget back: a budget once adopted stays recorded for the project and keeps rece
 
 **Before going live**, save the threshold of each project in `mode: shadow`. The project's sync state then says what
 the first live write would do (`go-live would adopt budget <id>: amount 42 EUR → 500 EUR; kept: …`), would create
-(naming the budgets that already track the project and stay untouched: two budgets then send two sets of e-mails), or
-why it refuses (`FAILED`). The same text is in the `budget.sync` audit row. The list is made again every 24 hours, and
+(naming the budgets that stay untouched next to it, when `allowSecond` covers the project), or why it refuses or asks for
+a choice (`FAILED`). With `gcpCore.clients.mode: simulated` the text starts with `SIMULATED`: it comes from an empty
+simulator and says nothing of your billing account. Set `gcpCore.clients.mode: google` (shadow mode stays: nothing is
+written). The same text is in the `budget.sync` audit row. The list is made again every 24 hours, and
 on each save. It reads Google, so shadow mode needs `billing.budgets.get` and `.list` too. A project with no saved
 threshold is not listed and nothing of its budgets is written.
 
-**Upgrading** from an earlier version: a budget recorded before this one has no proof of who created it, so it is
-treated as adopted (only the amount, a missing topic and the contacts are written); one that carries the plugin's name
-but was never recorded is refused until `budgets.adopt` names it. An older backend instance still rewrites whole
-budgets: upgrade all instances together.
+**Before going live, try one adoption.** Go live only if this holds on a test budget you made yourself in the Google
+console: with a test project, a budget with its own name, one threshold and one e-mail channel, named in `budgets.adopt`,
+the shadow list announces only the amount (and the topic), and after one live sync the console shows the new amount
+while name, scope (that project alone), period, credits, thresholds and channel are as you made them. Open the budget
+and read each of these; also check that no second budget appeared on the billing account. The masked patch and the
+fields the API returns are taken from its documentation and have not been tried against Google by this project.
+
+**Upgrading** from an earlier version: a budget recorded before this one has no proof of where it comes from, so it is
+not written until `budgets.adopt` names it (the sync says `FAILED` with its id at the next save). Once named it is an
+adopted budget: only the amount, a missing topic and the contacts are written, so one the plugin had made itself no
+longer follows a change of `pubsub.topic` (change it in the console) or gets its name and thresholds back. The same
+applies to a budget recorded from a GitOps notification before a switch to `mutationMode: api`. An older backend
+instance still rewrites whole budgets: upgrade all instances together.
 
 In `mutationMode: gitops` the plugin writes no budget and `budgets.adopt` is ignored: `templates/terraform/budgets.tf`
 creates one per budget file, next to any existing one. To manage an existing one through the file, import it first

@@ -33,6 +33,11 @@ export interface Config {
         /** `billingAccounts/<id>/budgets/<id>`. */
         budget: string;
       }[];
+      /**
+       * A project that already has a budget gets no second one from the plugin unless it is named here (or `true`:
+       * every project). An unknown key or a bad value in `budgets` stops every budget write.
+       */
+      allowSecond?: boolean | string[];
     };
     budgetSync?: {
       /** Cron of the budget-sync job. Default every 10 minutes. */

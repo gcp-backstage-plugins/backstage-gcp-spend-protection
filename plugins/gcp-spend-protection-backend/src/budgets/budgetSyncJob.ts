@@ -108,7 +108,9 @@ export interface BudgetSyncDeps {
   config: SpendProtectionConfig;
   /** `gcpCore.settings.shadowMode`. */
   coreShadowMode: boolean;
-  /** Project number and billing account from gcp-core, when it knows them. */
+  /** `gcpCore.clients.mode: simulated`: what is read comes from the simulator, and the shadow list says so. */
+  simulatedClients: boolean;
+  /** Project number and billing account from gcp-core, when it knows them; throws when it cannot be asked. */
   lookupProject(
     projectId: string,
   ): Promise<{ projectNumber?: string; billingAccountId?: string } | undefined>;
@@ -180,7 +182,7 @@ export async function runBudgetSync(
           status: 'FAILED',
           error:
             e instanceof BudgetRefusal
-              ? refusalText(e.message)
+              ? refusalText(e.message, e.code)
               : errorSummary(e),
         };
       }
@@ -482,7 +484,25 @@ async function syncOne(
       error: 'CONFIG_INVALID: no currency (gcpSpendProtection.currency)',
     };
   }
-  const project = await deps.lookupProject(row.projectId);
+  const problems = deps.config.budgets.problems;
+  if (problems.length) {
+    return {
+      status: 'FAILED',
+      error: refusalText(
+        `gcpSpendProtection.budgets cannot be read, no budget is written until it is corrected: ${problems.join(
+          '; ',
+        )}`,
+        'CONFIG_INVALID',
+      ),
+    };
+  }
+  let project: Awaited<ReturnType<BudgetSyncDeps['lookupProject']>>;
+  let lookupFailed = false;
+  try {
+    project = await deps.lookupProject(row.projectId);
+  } catch {
+    lookupFailed = true;
+  }
   const target: BudgetTarget = {
     projectId: row.projectId,
     projectNumber: project?.projectNumber,
@@ -491,19 +511,27 @@ async function syncOne(
     topic: deps.config.pubsub.topic,
   };
   return deps.config.mutationMode === 'gitops'
-    ? syncGitOps(deps, row, policy, target, shadow)
-    : syncApi(deps, policy, target, project?.billingAccountId, shadow);
+    ? syncGitOps(deps, row, policy, target, shadow, lookupFailed)
+    : syncApi(deps, policy, target, project, shadow, lookupFailed);
 }
 
 async function syncApi(
   deps: RunDeps,
   policy: ProjectPolicy,
   target: BudgetTarget,
-  projectBillingAccount: string | undefined,
+  project: { billingAccountId?: string } | undefined,
   shadow: boolean,
+  lookupFailed: boolean,
 ): Promise<BudgetSyncOutcome> {
   const billingAccountId =
-    deps.config.billingAccountId ?? projectBillingAccount;
+    deps.config.billingAccountId ?? project?.billingAccountId;
+  if (!billingAccountId && lookupFailed) {
+    return {
+      status: 'FAILED',
+      error:
+        "UPSTREAM_UNAVAILABLE: gcp-core could not give the project's billing account; checked again at the next sync",
+    };
+  }
   if (!billingAccountId) {
     return {
       status: 'FAILED',
@@ -522,18 +550,45 @@ async function syncApi(
     projectId: target.projectId,
     projectNumber: target.projectNumber,
   };
+  const installation = installationOf(
+    await deps.channelRecords.installationSecret(),
+    deps.installationUrl,
+  ).label;
   const decide = () =>
     decideBudget(deps, {
       policy,
       desired,
       currency: target.currency,
       owner,
+      installation,
+      lookupFailed,
       details,
     });
   // Shadow mode reads, and lists what the first live write would change (#117).
   let plan: string | undefined;
   if (shadow) {
-    plan = await previewWrite(deps, target, desired, await decide());
+    const source = deps.simulatedClients
+      ? 'SIMULATED Google clients (gcpCore.clients.mode: simulated): read from the simulator, not from your billing account. '
+      : '';
+    try {
+      plan = `${source}${await previewWrite(
+        deps,
+        target,
+        desired,
+        await decide(),
+      )}`;
+    } catch (e) {
+      if (!(e instanceof BudgetRefusal)) throw e;
+      const why = `${source}${e.message}`;
+      await deps.audit.append({
+        actor: ACTOR,
+        action: 'budget.sync',
+        target: target.projectId,
+        dryRun: true,
+        details: { ...details, outcome: 'refused', plan: why },
+      });
+      return { status: 'FAILED', error: refusalText(why, e.code) };
+    }
     details.plan = plan;
     deps.logger.info(`${BUDGET_SYNC_JOB}: ${target.projectId}: ${plan}`);
   }
@@ -573,15 +628,16 @@ async function syncApi(
         await channels.before();
         const body = withContacts(desired, channels);
         // Recorded before and after: the proof that this budget is the plugin's own, even with a lost answer.
+        const proof = { body, installation, adopted: false };
         await deps.store.saveBudgetCreation(
           target.projectId,
-          { name: null, body },
+          { ...proof, name: null },
           deps.now(),
         );
         current = await deps.budgets.create(billingAccountId, body);
         await deps.store.saveBudgetCreation(
           target.projectId,
-          { name: current.name!, body },
+          { ...proof, name: current.name! },
           deps.now(),
         );
         await channels.after();
@@ -592,14 +648,17 @@ async function syncApi(
       current = decision.current;
       if (decision.link) {
         details.adopted = true;
-        if (created) {
-          // Found again after a lost answer: its name completes the proof that it is the plugin's own.
-          await deps.store.saveBudgetCreation(
-            target.projectId,
-            { name: current.name!, body: desired },
-            deps.now(),
-          );
-        }
+        // The proof of where it comes from: found again after a lost answer, or named by budgets.adopt.
+        await deps.store.saveBudgetCreation(
+          target.projectId,
+          {
+            name: current.name!,
+            body: desired,
+            installation,
+            adopted: !created,
+          },
+          deps.now(),
+        );
         await record(current.name!);
       }
       const name = current.name!;
@@ -833,6 +892,7 @@ async function syncGitOps(
   policy: ProjectPolicy,
   target: BudgetTarget,
   shadow: boolean,
+  lookupFailed: boolean,
 ): Promise<BudgetSyncOutcome> {
   const { repository, pathTemplate, baseBranch } = deps.config.gitops;
   if (!repository) {
@@ -869,6 +929,14 @@ async function syncGitOps(
         };
       }
       // The request of an older save was merged or closed: propose the newer save below.
+    }
+    if (lookupFailed) {
+      // A file written without the number would change the filter Terraform applies.
+      return {
+        status: 'PENDING',
+        error:
+          "UPSTREAM_UNAVAILABLE: gcp-core could not give the project's number; proposed once it does",
+      };
     }
     const path = budgetPath(pathTemplate, target.projectId);
     const content = stableJson(buildBudgetFile(target));

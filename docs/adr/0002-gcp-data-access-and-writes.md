@@ -24,7 +24,7 @@ Facts (official documentation, read 2026-12-06):
   `budgetId` to the project through the budget it created (`spend_project_policies.budget_resource_name`)
   ([Programmatic notifications](https://docs.cloud.google.com/billing/docs/how-to/budgets-programmatic-notifications)).
   The notification is an input, never an authority over writes: in `mutationMode: api` only the budget-sync job
-  records a budget (one it created, proven by `spend_budget_creations`, or one the operator names in
+  records a budget (one it created or adopted, proven by `spend_budget_creations` for this installation, or one the operator names in
   `budgets.adopt`, never one found by its display name alone, #117), and it updates a budget only when the budget is on
   the resolved billing account and its `budgetFilter.projects` is exactly the project (`budgetIsOwnedBy`, `-common`);
   a patch names the changed fields in `updateMask`, never the filter; in `mutationMode: gitops` a notification ties an unknown

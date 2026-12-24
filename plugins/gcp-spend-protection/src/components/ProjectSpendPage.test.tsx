@@ -114,6 +114,24 @@ describe('ProjectSpendPage', () => {
     expect(screen.getByText('Hard +20% (shadow)')).toBeInTheDocument();
   });
 
+  it('says that budgets are not written, and which configured entries match nothing', async () => {
+    renderPage(
+      fakeApi({
+        getSettings: jest.fn(async () => ({
+          ...settings,
+          budgetProblems: ['gcpSpendProtection.budgets unknown key: adpot'],
+          budgetUnmatched: ['demo-projcet-001'],
+        })),
+      }),
+    );
+    expect(await screen.findByText(/No budget is written/)).toHaveTextContent(
+      'adpot',
+    );
+    expect(screen.getByText(/match no project/)).toHaveTextContent(
+      'demo-projcet-001',
+    );
+  });
+
   it('filters by environment, pacing and alert level', async () => {
     const api = fakeApi({
       listProjects: jest.fn(async () => ({

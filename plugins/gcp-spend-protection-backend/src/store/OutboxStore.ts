@@ -98,6 +98,8 @@ export interface OutboxStore {
     now: Date,
   ): Promise<boolean>;
   budgetSyncStates(projectIds: string[]): Promise<BudgetSyncState[]>;
+  /** At start: what failed or was listed is due now, the configuration may have changed (#117). */
+  wakeBudgetSyncs(now: Date): Promise<void>;
   pendingRequestNotifications(
     now: Date,
     limit: number,
@@ -262,6 +264,11 @@ export function createOutboxStore(knex: Knex): OutboxStore {
         projectIds,
       );
       return rows.map(toState);
+    },
+    async wakeBudgetSyncs(now) {
+      await knex('spend_budget_sync')
+        .whereIn('status', ['PENDING', 'FAILED', 'SHADOW'])
+        .update({ status: 'PENDING', next_attempt_at: now });
     },
     async pendingRequestNotifications(now, limit) {
       const rows = await knex('spend_threshold_requests')

@@ -158,15 +158,18 @@ export function billingAccountIdOf(
   return ACCOUNT_ID.test(id) ? id : undefined;
 }
 
+/** `unknown`: it filters on one project number, and the project's own number is not known. @public */
+export type BudgetOwnership = 'yes' | 'no' | 'unknown';
+
 /**
- * Whether the plugin may write `budget` as the budget of a project: it belongs to the project's billing account and
- * tracks exactly that project (`projects/<id>` or `projects/<number>`). A budget recorded or found for a project is
- * checked with this before any update, so a budget of another account or another scope is never rewritten.
- * `scopeListed`: the budget came from `budgets.list` with the project's `scope`, which vouches for the project when
- * its number is unknown (the API may report the filter by number); never for the account or for a wider filter.
+ * Whether `budget` tracks exactly the project, on the project's billing account (`projects/<id>` or
+ * `projects/<number>`). A budget recorded or found for a project is checked with this before any update, so a budget of
+ * another account or another scope is never rewritten. `scopeListed`: the budget came from `budgets.list` with the
+ * project's `scope`, which vouches for the project when its number is unknown (the API may report the filter by
+ * number); never for the account or for a wider filter. Without either, a filter by number is `unknown`, never `no`.
  * @public
  */
-export function budgetIsOwnedBy(
+export function budgetOwnership(
   budget: CloudBillingBudget,
   owner: {
     billingAccountId: string;
@@ -174,17 +177,28 @@ export function budgetIsOwnedBy(
     projectNumber?: string;
   },
   options: { scopeListed?: boolean } = {},
-): boolean {
+): BudgetOwnership {
   const name = budget.name ? BUDGET_NAME.exec(budget.name) : null;
   if (!name || name[1] !== billingAccountIdOf(owner.billingAccountId)) {
-    return false;
+    return 'no';
   }
   const projects = budget.budgetFilter?.projects ?? [];
-  if (projects.length !== 1) return false;
+  if (projects.length !== 1) return 'no';
   const scopes = [`projects/${owner.projectId}`];
   if (owner.projectNumber) scopes.push(`projects/${owner.projectNumber}`);
-  if (scopes.includes(projects[0])) return true;
-  return Boolean(options.scopeListed && !owner.projectNumber);
+  if (scopes.includes(projects[0])) return 'yes';
+  if (owner.projectNumber) return 'no';
+  if (options.scopeListed) return 'yes';
+  return /^projects\/\d+$/.test(projects[0]) ? 'unknown' : 'no';
+}
+
+/** {@link budgetOwnership} is `yes`. @public */
+export function budgetIsOwnedBy(
+  budget: CloudBillingBudget,
+  owner: Parameters<typeof budgetOwnership>[1],
+  options: { scopeListed?: boolean } = {},
+): boolean {
+  return budgetOwnership(budget, owner, options) === 'yes';
 }
 
 const sameMoney = (a?: Money, b?: Money) =>

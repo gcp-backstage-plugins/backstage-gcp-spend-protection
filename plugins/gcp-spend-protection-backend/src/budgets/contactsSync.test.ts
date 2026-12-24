@@ -136,6 +136,7 @@ describeWithPostgres('alert contacts in the budget-sync job', () => {
       audit,
       config: read.config,
       coreShadowMode: false,
+      simulatedClients: false,
       lookupProject: async () => undefined,
       logger,
       now: () => at,

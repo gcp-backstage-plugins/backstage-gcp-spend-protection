@@ -82,19 +82,31 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
     await outbox.queueBudgetSync(P, at(clock));
   }
 
-  async function run(
-    over: { mode?: string; adopt?: string; later?: number } = {},
-  ) {
+  interface RunOptions {
+    mode?: string;
+    adopt?: string;
+    later?: number;
+    /** `gcpSpendProtection.budgets`, over `adopt`. */
+    budgetsConfig?: Record<string, unknown>;
+    lookup?: () => Promise<{ projectNumber?: string } | undefined>;
+    url?: string;
+    simulated?: boolean;
+  }
+
+  async function run(over: RunOptions = {}) {
     const read = readSpendProtectionConfig({
       mode: over.mode ?? 'active',
       currency: 'EUR',
       billingAccountId: ACCOUNT,
       pubsub: { topic: TOPIC },
-      ...(over.adopt
-        ? { budgets: { adopt: [{ projectId: P, budget: over.adopt }] } }
-        : {}),
+      budgets: {
+        ...(over.adopt
+          ? { adopt: [{ projectId: P, budget: over.adopt }] }
+          : {}),
+        ...over.budgetsConfig,
+      },
     });
-    if (!read.configured || read.issues.length) {
+    if (!read.configured || read.issues.some(i => i.fatal)) {
       throw new Error(JSON.stringify(read));
     }
     clock += over.later ?? 1;
@@ -106,12 +118,13 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
       contacts: createContactsStore(knex),
       channels: createSimulatedNotificationChannelsClient(),
       channelRecords: createChannelStore(knex),
-      installationUrl: 'https://portal.example.com',
+      installationUrl: over.url ?? 'https://portal.example.com',
+      simulatedClients: over.simulated ?? false,
       gitops: createSimulatedGitOpsProvider(),
       audit,
       config: read.config,
       coreShadowMode: false,
-      lookupProject: async () => undefined,
+      lookupProject: over.lookup ?? (async () => undefined),
       logger: mockServices.logger.mock(),
       now: () => now,
     });
@@ -287,6 +300,7 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
     await run({ adopt: nameOf('no') });
     expect(writes()).toEqual([]);
     expect(read('no')).toEqual(before);
+    expect(await recorded()).toBeNull();
     expect((await state()).lastError).toContain(word);
   });
 
@@ -423,7 +437,7 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
     it('a creation, naming the budgets of the project that stay untouched', async () => {
       hand('other');
       await save(500);
-      await run({ mode: 'shadow' });
+      await run({ mode: 'shadow', budgetsConfig: { allowSecond: [P] } });
       expect((await state()).lastError).toMatch(/create.*other/);
       expect(writes()).toEqual([]);
     });
@@ -436,12 +450,215 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
     });
 
     it('is listed again a day later, with the budgets and configuration of that day', async () => {
-      hand('theirs');
       await save(500);
       await run({ mode: 'shadow' });
       expect((await state()).lastError).toContain('create');
+      hand('theirs');
       await run({ mode: 'shadow', adopt: nameOf('theirs'), later: 25 * 60 });
       expect((await state()).lastError).toContain('42 EUR → 500 EUR');
+    });
+  });
+
+  const NUMBER = '123456789012';
+  const numbered = async () => ({ projectNumber: NUMBER });
+  const inventoryDown = async (): Promise<undefined> => {
+    throw new Error('inventory unavailable');
+  };
+  /** The API reports the filter by project number. */
+  function byNumber() {
+    budgets.projectNumbers.set(P, NUMBER);
+  }
+  const creations = () => budgets.calls.filter(c => c.startsWith('create'));
+
+  describe('a project number gcp-core cannot give is unknown, never "not ours"', () => {
+    it.each<[string, () => Promise<undefined>]>([
+      ['a project the inventory does not list', async () => undefined],
+      ['an inventory that fails', inventoryDown],
+    ])('%s: the recorded budget stays the one written', async (_, lookup) => {
+      byNumber();
+      await save(500);
+      await run({ lookup: numbered });
+      const own = await recorded();
+      await save(600);
+      expect(await run({ lookup })).toMatchObject({ synced: 1 });
+      expect(creations()).toHaveLength(1);
+      expect(await recorded()).toBe(own);
+      expect(budgets.budgets.get(own!)!.amount).toEqual(eur('600'));
+    });
+
+    it('a number-filtered budget the listing does not confirm: nothing created or written, said, and repaired once the number is there', async () => {
+      // No project number mapping in the listing: nothing vouches for the filter.
+      await save(500);
+      await run({ lookup: numbered });
+      const own = await recorded();
+      await save(600);
+      expect(await run()).toMatchObject({ failed: 1 });
+      expect(writes()).toHaveLength(1);
+      expect(await recorded()).toBe(own);
+      expect((await state()).lastError).toContain('project number');
+      expect((await state()).lastError).toContain('cannot tell yet');
+      expect(await run({ lookup: numbered, later: 24 * 60 })).toMatchObject({
+        synced: 1,
+      });
+      expect(budgets.budgets.get(own!)!.amount).toEqual(eur('600'));
+    });
+
+    it('an adopted budget keeps being written once its entry is gone and the number unknown', async () => {
+      byNumber();
+      hand('theirs', {
+        budgetFilter: {
+          projects: [`projects/${NUMBER}`],
+          calendarPeriod: 'MONTH',
+        },
+      });
+      await save(500);
+      await run({ adopt: nameOf('theirs'), lookup: numbered });
+      await save(600);
+      expect(await run()).toMatchObject({ synced: 1 });
+      expect(creations()).toEqual([]);
+      expect(read('theirs').amount).toEqual(eur('600'));
+    });
+
+    it('a failed inventory: no budget is created until it answers', async () => {
+      await save(500);
+      expect(await run({ lookup: inventoryDown })).toMatchObject({ failed: 1 });
+      expect(writes()).toEqual([]);
+      expect((await state()).lastError).toContain('gcp-core');
+      expect(await run({ lookup: numbered, later: 24 * 60 })).toMatchObject({
+        synced: 1,
+      });
+      expect(creations()).toHaveLength(1);
+    });
+  });
+
+  describe('a project that already has a budget under another name', () => {
+    it.each(['active', 'shadow'])(
+      '%s: no second budget without a choice in configuration',
+      async mode => {
+        hand('other');
+        await save(500);
+        expect(await run({ mode })).toMatchObject({ failed: 1 });
+        expect(writes()).toEqual([]);
+        for (const part of ['other', 'budgets.adopt', 'budgets.allowSecond']) {
+          expect((await state()).lastError).toContain(part);
+        }
+      },
+    );
+
+    it.each<[string, Record<string, unknown>]>([
+      ['for the project', { allowSecond: [P] }],
+      ['for all', { allowSecond: 'true' }],
+    ])('allowSecond %s: the plugin makes its own', async (_, budgetsConfig) => {
+      const before = hand('other');
+      await save(500);
+      expect(await run({ budgetsConfig })).toMatchObject({ synced: 1 });
+      expect(creations()).toHaveLength(1);
+      expect(read('other')).toEqual(before);
+    });
+  });
+
+  it('a bad budgets configuration stops every budget write, and says where', async () => {
+    await save(500);
+    expect(
+      await run({ budgetsConfig: { adpot: [], allowSecond: [P] } }),
+    ).toMatchObject({ failed: 1 });
+    expect(budgets.calls).toEqual([]);
+    expect((await state()).lastError).toContain('CONFIG_INVALID');
+    expect((await state()).lastError).toContain('adpot');
+  });
+
+  it('with simulated Google clients the shadow list, and a refusal, say they come from the simulator', async () => {
+    await save(500);
+    await run({ mode: 'shadow', simulated: true });
+    expect((await state()).lastError).toMatch(
+      /simulator.*go-live would create/,
+    );
+    hand('other');
+    await save(500);
+    await run({ mode: 'shadow', simulated: true });
+    expect((await state()).lastError).toMatch(/simulator.*already has/);
+  });
+
+  it('a shadow refusal has its audit row', async () => {
+    hand('theirs', { displayName: OWN_NAME });
+    await save(500);
+    await run({ mode: 'shadow' });
+    expect(audit.entries).toContainEqual(
+      expect.objectContaining({
+        action: 'budget.sync',
+        dryRun: true,
+        details: expect.objectContaining({ outcome: 'refused' }),
+      }),
+    );
+  });
+
+  describe('a recorded budget is written only with proof of where it comes from', () => {
+    async function refusedForLackOfProof(over: RunOptions = {}) {
+      const before = budgets.calls.filter(c =>
+        /^(create|patch)/.test(c),
+      ).length;
+      await save(600);
+      expect(await run(over)).toMatchObject({ failed: 1 });
+      expect(writes()).toHaveLength(before);
+      expect((await state()).lastError).toContain('budgets.adopt');
+    }
+
+    it('a copy of the database served elsewhere writes nothing of the original', async () => {
+      await save(500);
+      await run();
+      await refusedForLackOfProof({ url: 'https://copy.example.com' });
+    });
+
+    it('a budget recorded from a gitops notification, then mutationMode api', async () => {
+      hand('tied', { displayName: OWN_NAME });
+      await save(500);
+      await store.setBudgetResource(P, nameOf('tied'), null);
+      await refusedForLackOfProof();
+    });
+
+    it('naming it in budgets.adopt is the proof: kept once the entry is gone', async () => {
+      hand('tied');
+      await save(500);
+      await store.setBudgetResource(P, nameOf('tied'), null);
+      expect(await run({ adopt: nameOf('tied') })).toMatchObject({ synced: 1 });
+      await save(700);
+      expect(await run()).toMatchObject({ synced: 1 });
+      expect(read('tied').amount).toEqual(eur('700'));
+      expect(read('tied').displayName).toBe('Team budget tied');
+    });
+  });
+
+  describe('refusals before anything is recorded', () => {
+    it('a configured budget of another billing account', async () => {
+      await save(500);
+      await run({ adopt: 'billingAccounts/111111-111111-111111/budgets/far' });
+      expect((await state()).lastError).toContain('billing account');
+      expect(writes()).toEqual([]);
+      expect(await recorded()).toBeNull();
+    });
+
+    it('the recorded budget named by budgets.adopt and now tracking more than the project', async () => {
+      hand('theirs');
+      await save(500);
+      await run({ adopt: nameOf('theirs') });
+      read('theirs').budgetFilter.projects.push('projects/demo-project-003');
+      await save(600);
+      expect(await run({ adopt: nameOf('theirs') })).toMatchObject({
+        failed: 1,
+      });
+      expect((await state()).lastError).toContain('exactly this project');
+      expect(writes()).toHaveLength(1);
+    });
+
+    it('adopting a number-filtered budget without the number: the listing of the project vouches', async () => {
+      byNumber();
+      hand('theirs', {
+        budgetFilter: { projects: [`projects/${NUMBER}`] },
+      });
+      await save(500);
+      expect(await run({ adopt: nameOf('theirs') })).toMatchObject({
+        synced: 1,
+      });
     });
   });
 });

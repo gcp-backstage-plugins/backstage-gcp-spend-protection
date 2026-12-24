@@ -6,6 +6,7 @@ import {
   budgetReadingProblems,
   budgetPath,
   budgetIsOwnedBy,
+  budgetOwnership,
   billingAccountIdOf,
   generateContractSchemas,
   buildBudget,
@@ -358,4 +359,30 @@ describe('billingAccountIdOf', () => {
       expect(billingAccountIdOf(value)).toBeUndefined();
     },
   );
+});
+
+describe('budgetOwnership: without the project number, a filter by number is unknown, never "no"', () => {
+  const account = '000000-000000-000000';
+  const owner = { billingAccountId: account, projectId: 'demo-project-001' };
+  const of = (...projects: string[]) =>
+    ({
+      name: `billingAccounts/${account}/budgets/b`,
+      budgetFilter: { projects },
+    } as any);
+
+  it.each<[string, string[], string]>([
+    ['the project id', ['projects/demo-project-001'], 'yes'],
+    ['a project number', ['projects/123456789012'], 'unknown'],
+    ['another project id', ['projects/demo-project-002'], 'no'],
+    ['two projects', ['projects/1', 'projects/2'], 'no'],
+    ['no project', [], 'no'],
+  ])('%s', (_, projects, expected) => {
+    expect(budgetOwnership(of(...projects), owner)).toBe(expected);
+  });
+
+  it('is certain once the number is known', () => {
+    const numbered = { ...owner, projectNumber: '1' };
+    expect(budgetOwnership(of('projects/2'), numbered)).toBe('no');
+    expect(budgetOwnership(of('projects/1'), numbered)).toBe('yes');
+  });
 });

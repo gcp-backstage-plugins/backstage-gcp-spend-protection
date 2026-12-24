@@ -136,11 +136,82 @@ describeWithPostgres('existing budgets of the plugin on PostgreSQL 16', () => {
     await live.stop();
   });
 
-  it('refuses to start on a mistyped entry, rather than make a second budget', async () => {
-    await expect(
-      start({
-        budgets: { adopt: [{ projectId: 'demo-project-001', budget: 'x' }] },
-      }),
-    ).rejects.toThrow();
+  it('a mistyped budgets key: the backend starts, writes no budget, and says so in health, settings and the status', async () => {
+    mockBudgets.client?.budgets.clear();
+    const backend = await start({ mode: 'active', budgets: { adpot: [] } });
+    const projectId = (await projects(backend.server))[0].projectId;
+    await request(backend.server)
+      .put(`${BASE}/projects/${projectId}/policy`)
+      .set(...AUTH)
+      .send({ monthlyThreshold: 120, capMode: 'SOFT' })
+      .expect(200);
+    await backend.sync();
+    expect(mockBudgets.client!.budgets.size).toBe(0);
+    const health = await request(backend.server).get(`${BASE}/health`);
+    expect(health.body).toMatchObject({
+      status: 'degraded',
+      errors: [expect.stringContaining('adpot')],
+    });
+    const settings = await request(backend.server)
+      .get(`${BASE}/settings`)
+      .set(...AUTH);
+    expect(settings.body.budgetProblems[0]).toContain('adpot');
+    const summary = (await projects(backend.server)).find(
+      (p: any) => p.projectId === projectId,
+    ).budgetSync;
+    expect(summary.lastError).toContain('CONFIG_INVALID');
+    await backend.stop();
+
+    // Corrected: the failed sync runs at the next job, not after its back-off.
+    const fixed = await start({ mode: 'active' });
+    await fixed.sync();
+    expect(mockBudgets.client!.budgets.size).toBe(1);
+    await fixed.stop();
+  });
+
+  it('tells FinOps of an entry that matches nothing, and applies a new one at the next run', async () => {
+    const budget = `billingAccounts/${ACCOUNT}/budgets/late`;
+    const before = await start({ mode: 'active' });
+    const projectId = (await projects(before.server))[1].projectId;
+    mockBudgets.client!.budgets.clear();
+    await request(before.server)
+      .put(`${BASE}/projects/${projectId}/policy`)
+      .set(...AUTH)
+      .send({ monthlyThreshold: 100, capMode: 'SOFT' })
+      .expect(200);
+    await before.sync();
+    const [own] = [...mockBudgets.client!.budgets.keys()];
+    mockBudgets.client!.budgets.delete(own);
+    mockBudgets.client!.budgets.set(budget, {
+      name: budget,
+      etag: 'e',
+      displayName: 'Team budget',
+      budgetFilter: { projects: [`projects/${projectId}`] },
+      amount: {
+        specifiedAmount: { currencyCode: 'EUR', units: '42', nanos: 0 },
+      },
+      thresholdRules: [],
+    });
+    await before.stop();
+
+    // The project is SYNCED: the entry added now is applied by the next run all the same.
+    const after = await start({
+      mode: 'active',
+      budgets: {
+        adopt: [
+          { projectId, budget },
+          { projectId: 'demo-projcet-001', budget: `${budget}2` },
+        ],
+      },
+    });
+    const settings = await request(after.server)
+      .get(`${BASE}/settings`)
+      .set(...AUTH);
+    expect(settings.body.budgetUnmatched).toEqual(['demo-projcet-001']);
+    await after.sync();
+    expect(mockBudgets.client!.budgets.get(budget)!.amount).toMatchObject({
+      specifiedAmount: { units: '100' },
+    });
+    await after.stop();
   });
 });

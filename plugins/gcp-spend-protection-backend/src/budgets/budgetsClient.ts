@@ -185,12 +185,21 @@ export function createSimulatedBudgetsClient(): BudgetsClient & {
   touch(name: string): void;
   remove(name: string): void;
   calls: string[];
+  /** Project id → number: as the API, a `scope` of the id also lists the budgets that filter on the number. */
+  projectNumbers: Map<string, string>;
   /** The update mask of each patch, in order. */
   masks: string[][];
 } {
   const budgets = new Map<string, CloudBillingBudget>();
   const calls: string[] = [];
   const masks: string[][] = [];
+  const projectNumbers = new Map<string, string>();
+  const tracks = (b: CloudBillingBudget, scope: string) => {
+    const number = projectNumbers.get(scope.slice('projects/'.length));
+    return b.budgetFilter.projects.some(
+      p => p === scope || p === `projects/${number}`,
+    );
+  };
   let seq = 0;
   let etags = 0;
   const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v));
@@ -198,6 +207,7 @@ export function createSimulatedBudgetsClient(): BudgetsClient & {
     budgets,
     calls,
     masks,
+    projectNumbers,
     touch(name) {
       const b = budgets.get(name);
       if (b) b.etag = `sim-etag-${++etags}`;
@@ -221,11 +231,7 @@ export function createSimulatedBudgetsClient(): BudgetsClient & {
       calls.push(`list ${billingAccountId}`);
       const prefix = `billingAccounts/${checkAccount(billingAccountId)}/`;
       return [...budgets.values()]
-        .filter(
-          b =>
-            b.name!.startsWith(prefix) &&
-            b.budgetFilter.projects.includes(scope),
-        )
+        .filter(b => b.name!.startsWith(prefix) && tracks(b, scope))
         .map(copy);
     },
     async listByDisplayName(billingAccountId, displayName, scope) {
@@ -236,7 +242,7 @@ export function createSimulatedBudgetsClient(): BudgetsClient & {
           b =>
             b.name!.startsWith(prefix) &&
             b.displayName === displayName &&
-            b.budgetFilter.projects.includes(scope),
+            tracks(b, scope),
         )
         .map(copy);
     },

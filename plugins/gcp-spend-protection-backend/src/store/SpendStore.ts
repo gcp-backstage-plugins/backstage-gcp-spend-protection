@@ -33,6 +33,17 @@ export interface ProjectPolicy {
   updatedAt: Date;
 }
 
+/**
+ * A budget this installation created (`name` null: about to create, the answer not recorded) or adopted from
+ * `budgets.adopt`; `installation` as in #95, so a copy of the database served elsewhere proves nothing.
+ */
+export interface BudgetProof {
+  name: string | null;
+  body: CloudBillingBudget;
+  installation: string;
+  adopted: boolean;
+}
+
 export interface BudgetEventRecord {
   messageId: string;
   projectId: string | null;
@@ -120,13 +131,11 @@ export interface SpendStore {
    * project's record held it and was then replaced (#41).
    */
   budgetWasTiedTo(projectId: string, budgetId: string): Promise<boolean>;
-  /** The latest budget the plugin created, or was about to create (`name` null), for the project (#117). */
-  budgetCreation(
-    projectId: string,
-  ): Promise<{ name: string | null; body: CloudBillingBudget } | undefined>;
+  /** The proof of where the project's latest budget comes from (#117). */
+  budgetCreation(projectId: string): Promise<BudgetProof | undefined>;
   saveBudgetCreation(
     projectId: string,
-    creation: { name: string | null; body: CloudBillingBudget },
+    proof: BudgetProof,
     at: Date,
   ): Promise<void>;
   findPolicyByBudgetId(budgetId: string): Promise<ProjectPolicy | undefined>;
@@ -504,18 +513,33 @@ export function createSpendStore(knex: Knex): SpendStore {
       const row = await knex('spend_budget_creations')
         .where({ project_id: projectId })
         .first();
-      return row ? { name: row.budget_name, body: row.body } : undefined;
+      return row
+        ? {
+            name: row.budget_name,
+            body: row.body,
+            installation: row.installation,
+            adopted: row.adopted,
+          }
+        : undefined;
     },
-    async saveBudgetCreation(projectId, creation, at) {
+    async saveBudgetCreation(projectId, proof, at) {
       await knex('spend_budget_creations')
         .insert({
           project_id: projectId,
-          budget_name: creation.name,
-          body: JSON.stringify(creation.body),
+          budget_name: proof.name,
+          body: JSON.stringify(proof.body),
+          installation: proof.installation,
+          adopted: proof.adopted,
           updated_at: at,
         })
         .onConflict('project_id')
-        .merge(['budget_name', 'body', 'updated_at']);
+        .merge([
+          'budget_name',
+          'body',
+          'installation',
+          'adopted',
+          'updated_at',
+        ]);
     },
     async budgetWasTiedTo(projectId, budgetId) {
       const replaced = await knex('spend_budget_replaced')
