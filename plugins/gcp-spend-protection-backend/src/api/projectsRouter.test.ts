@@ -106,6 +106,14 @@ function setup(
   const saved: ProjectPolicy[] = [];
   const requests: any[] = [];
   const queued: string[] = [];
+  const contacts = new Map<string, string[]>();
+  const contactsOf = (projectId: string) => ({
+    projectId,
+    emails: contacts.get(projectId)!,
+    linkedChannels: [],
+    channelStates: {},
+    foreignChannels: 0,
+  });
   const deps: ProjectsRouterDeps = {
     // A fake transaction: writes are staged and only kept when the whole unit succeeds (audit included).
     async writes(fn) {
@@ -113,6 +121,7 @@ function setup(
         saved: [] as ProjectPolicy[],
         requests: [] as any[],
         queued: [] as string[],
+        contacts: [] as Array<[string, string[]]>,
         audit: [] as any[],
       };
       const result = await fn({
@@ -135,6 +144,11 @@ function setup(
             throw new Error('not used by the router');
           },
         },
+        contacts: {
+          async setEmails(projectId: string, emails: string[]) {
+            staged.contacts.push([projectId, emails]);
+          },
+        },
         audit: {
           async append(entry: any) {
             if (opts.auditDown) throw new Error('audit table unavailable');
@@ -145,8 +159,22 @@ function setup(
       saved.push(...staged.saved);
       requests.push(...staged.requests);
       queued.push(...staged.queued);
+      for (const [id, emails] of staged.contacts) contacts.set(id, emails);
       for (const e of staged.audit) await audit.append(e);
       return result;
+    },
+    contacts: {
+      allowedDomains: ['example.com'],
+      store: {
+        async get(projectId: string) {
+          return contacts.has(projectId) ? contactsOf(projectId) : undefined;
+        },
+        async list(ids?: string[]) {
+          return [...contacts.keys()]
+            .filter(id => !ids || ids.includes(id))
+            .map(contactsOf);
+        },
+      },
     },
     environments: {
       'env-a': {
@@ -305,7 +333,7 @@ function setup(
   void DEFAULT_GROWTH_CONFIG;
   const app = express();
   app.use(createProjectsRouter(deps));
-  return { app, deps, audit, saved, requests, queued };
+  return { app, deps, audit, saved, requests, queued, contacts };
 }
 
 const CONFIGURE = [
@@ -626,6 +654,11 @@ describe('GET /v1/settings', () => {
       currency: 'EUR',
       enforcementProvider: 'dry-run',
       canManage: false,
+      alertContacts: {
+        enabled: true,
+        allowedDomains: ['example.com'],
+        max: 5,
+      },
       environments: {
         'env-a': {
           defaultThreshold: 500,
@@ -674,4 +707,70 @@ describe('GET /v1/requests', () => {
     const { app } = setup({ allowed: [] });
     expect((await request(app).get('/v1/requests')).status).toBe(403);
   });
+});
+
+describe('alert contacts', () => {
+  const body = {
+    monthlyThreshold: 9000,
+    capMode: 'SOFT',
+    justification: 'launch month',
+    alertContacts: ['ana@example.com'],
+  };
+
+  it('keeps the contacts typed with a change that becomes an exception request, and queues the sync', async () => {
+    const { app, contacts, queued, audit } = setup({ allowed: CONFIGURE });
+    const res = await request(app)
+      .put('/v1/projects/demo-project-001/policy')
+      .send(body);
+    expect(res.status).toBe(202);
+    expect(contacts.get('demo-project-001')).toEqual(['ana@example.com']);
+    expect(queued).toEqual(['demo-project-001']);
+    const [entry] = (await audit.list()).items;
+    expect(entry.details).toMatchObject({
+      alertContacts: { before: 0, after: 1 },
+    });
+    expect(JSON.stringify(entry)).not.toContain('ana@');
+  });
+
+  it('writes no contact when the request of someone else is pending (409)', async () => {
+    const { app, contacts } = setup({
+      allowed: CONFIGURE,
+      pendingOfAnother: true,
+    });
+    const res = await request(app)
+      .put('/v1/projects/demo-project-001/policy')
+      .send(body);
+    expect(res.status).toBe(409);
+    expect(contacts.size).toBe(0);
+  });
+
+  const READ = [gcpSpendProjectReadPermission.name];
+  const ADMIN = [...READ, gcpSpendAdminManagePermission.name];
+  it.each([
+    ['the read permission only', READ, []],
+    ['the configure permission', CONFIGURE, ['demo-project-001']],
+    ['the admin permission without configure', ADMIN, []],
+    [
+      'the admin and configure permissions',
+      [...CONFIGURE, gcpSpendAdminManagePermission.name],
+      ['demo-project-001', 'demo-project-002'],
+    ],
+  ])(
+    'shows the addresses, with %s, only where the policy may be saved',
+    async (_, allowed, shown) => {
+      const { app, contacts } = setup({ allowed });
+      contacts.set('demo-project-001', ['ana@example.com']);
+      contacts.set('demo-project-002', ['bob@example.com']);
+      const list = await request(app).get('/v1/projects');
+      expect(
+        list.body.projects
+          .filter((p: any) => p.alertContacts?.length)
+          .map((p: any) => p.projectId),
+      ).toEqual(shown);
+      for (const id of ['demo-project-001', 'demo-project-002']) {
+        const detail = await request(app).get(`/v1/projects/${id}`);
+        expect(!!detail.body.project?.alertContacts).toBe(shown.includes(id));
+      }
+    },
+  );
 });

@@ -43,6 +43,11 @@ export interface ProjectSpend {
     lastError: string | null;
     changeRequestUrl: string | null;
   } | null;
+  /** Present when the caller may configure the project and contacts are offered. */
+  alertContacts?: Array<{
+    email: string;
+    state: 'ACTIVE' | 'VERIFIED' | 'UNVERIFIED' | 'DISABLED' | null;
+  }>;
   pendingRequest: {
     id: number;
     requestedThreshold: number;
@@ -70,6 +75,12 @@ export interface SpendSettings {
   enforcementProvider: string;
   /** The caller holds `gcp.spend.admin.manage` (FinOps); absent from an older backend, read as false. */
   canManage?: boolean;
+  /** Absent from an older backend: no contacts. */
+  alertContacts?: {
+    enabled: boolean;
+    allowedDomains: string[];
+    max: number;
+  };
   environments: Record<string, EnvironmentSettings>;
 }
 
@@ -81,6 +92,8 @@ export interface PolicyChange {
   hardCapConfirmed?: boolean;
   justification?: string;
   pacingEnabled?: boolean;
+  /** Omitted: unchanged; empty: no contact. */
+  alertContacts?: string[];
 }
 
 /** @public */

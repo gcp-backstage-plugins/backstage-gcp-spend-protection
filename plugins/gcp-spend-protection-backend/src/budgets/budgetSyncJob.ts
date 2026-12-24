@@ -32,8 +32,15 @@ import {
   budgetPath,
   buildBudget,
   buildBudgetFile,
+  checkAlertContacts,
+  CloudBillingBudget,
+  MAX_ALERT_CHANNELS,
+  mergeBudgetChannels,
+  notificationChannelId,
   SpendProtectionConfig,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import type { ChannelStore } from '../store/ChannelStore';
+import type { ContactsStore } from '../store/ContactsStore';
 import type {
   BudgetSyncOutcome,
   BudgetSyncState,
@@ -43,6 +50,13 @@ import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
 import { errorSummary } from '../util/errorSummary';
 import { shadowWriteKeepingWrites } from '../util/shadowWriteKeepingWrites';
 import type { BudgetsClient } from './budgetsClient';
+import {
+  ChannelWriteContext,
+  ensureContactChannels,
+  installationOf,
+  removeUnusedChannels,
+} from './contactChannels';
+import type { NotificationChannelsClient } from './notificationChannelsClient';
 
 export const BUDGET_SYNC_JOB = 'budget-sync';
 /** Projects handled per run; the rest wait for the next run. */
@@ -59,6 +73,13 @@ export interface BudgetSyncDeps {
     'dueBudgetSyncs' | 'claimBudgetSync' | 'finishBudgetSync'
   >;
   budgets: BudgetsClient;
+  /** Alert contacts (#95), `mutationMode: api` only. */
+  contacts: ContactsStore;
+  channels: NotificationChannelsClient;
+  /** The channels this installation created: only those are deleted. */
+  channelRecords: ChannelStore;
+  /** `backend.baseUrl`: with the database's secret, it identifies this installation. */
+  installationUrl: string;
   gitops: GcpGitOpsProvider;
   audit: AuditLog;
   config: SpendProtectionConfig;
@@ -84,6 +105,10 @@ export type BudgetSyncSummary =
       failedProjects: string[];
       /** Writes that succeeded but whose audit row could not be written (logged; never retried as a write). */
       auditFailures: number;
+      /** Notification channels of the plugin deleted because nothing used them any more. */
+      channelsRemoved: number;
+      /** Channels kept because this installation cannot prove it created them (their names are logged). */
+      channelsKept: number;
     }
   | { status: 'failed'; error: string };
 
@@ -149,6 +174,8 @@ export async function runBudgetSync(
         );
       } else counts.waiting++;
     }
+    const { removed: channelsRemoved, kept: channelsKept } =
+      await cleanUpChannels(run, shadow);
     const status: 'succeeded' | 'failed' =
       counts.failed > 0 ? 'failed' : 'succeeded';
     const summary = {
@@ -156,6 +183,8 @@ export async function runBudgetSync(
       ...counts,
       failedProjects,
       auditFailures: run.auditFailures.n,
+      channelsRemoved,
+      channelsKept,
     };
     await deps.store.finishJobRun(runId, status, deps.now(), summary);
     return summary;
@@ -166,6 +195,202 @@ export async function runBudgetSync(
     return { status: 'failed', error };
   }
 }
+
+/** The channel project when the contacts are on: `mutationMode: api`, a project and accepted domains configured. */
+export function contactsProject(
+  config: SpendProtectionConfig,
+): string | undefined {
+  const contacts = config.alerts.contacts;
+  return config.mutationMode === 'api' && contacts?.allowedDomains.length
+    ? contacts.channelProject
+    : undefined;
+}
+
+const channelContext = async (
+  deps: RunDeps,
+  project: string,
+  shadow: boolean,
+): Promise<ChannelWriteContext> => ({
+  channels: deps.channels,
+  records: deps.channelRecords,
+  installation: installationOf(
+    await deps.channelRecords.installationSecret(),
+    deps.installationUrl,
+  ),
+  now: deps.now,
+  project,
+  shadow,
+  logger: deps.logger,
+  audit: deps.audit,
+  actor: ACTOR,
+  onAuditFailure: () => {
+    deps.auditFailures.n++;
+  },
+});
+
+/** After the budgets are written: the plugin's channels that no project and no budget uses any more are deleted. */
+async function cleanUpChannels(
+  deps: RunDeps,
+  shadow: boolean,
+): Promise<{ removed: number; kept: number }> {
+  const none = { removed: 0, kept: 0 };
+  const project = contactsProject(deps.config);
+  if (!project || shadow) return none;
+  try {
+    const contacts = await deps.contacts.list();
+    if (contacts.length === 0) return none; // the plugin never had a contact to create a channel for
+    const accounts = new Set<string>();
+    const configured = billingAccountIdOf(deps.config.billingAccountId);
+    if (configured) accounts.add(configured);
+    for (const c of contacts) {
+      const policy = await deps.store.getPolicy(c.projectId);
+      const account = billingAccountIdOf(
+        policy?.budgetResourceName ?? undefined,
+      );
+      if (account) accounts.add(account);
+    }
+    const domains = deps.config.alerts.contacts!.allowedDomains;
+    const context = await channelContext(deps, project, shadow);
+    return await removeUnusedChannels(context, {
+      // An address of a domain no longer accepted wants no channel.
+      contacts: contacts.map(c => ({
+        ...c,
+        emails: c.emails.filter(e => checkAlertContacts([e], domains).ok),
+      })),
+      budgets: deps.budgets,
+      billingAccountIds: [...accounts],
+    });
+  } catch (e) {
+    deps.logger.warn(
+      `${BUDGET_SYNC_JOB}: unused notification channels not cleaned up, retried next run: ${errorSummary(
+        e,
+      )}`,
+    );
+    return none;
+  }
+}
+
+/**
+ * The channels to write on a budget: those read from it, plus the contacts', minus those the plugin had added for a
+ * contact that is gone. A problem with the contacts leaves the channels as they are and is returned, so the amount is
+ * still written.
+ */
+async function planChannels(
+  deps: RunDeps,
+  projectId: string,
+  current: CloudBillingBudget | undefined,
+): Promise<{
+  channels: string[];
+  /** Records the links as about to be written, before the budget write. */
+  before(): Promise<void>;
+  /** Records what the written budget carries. */
+  after(): Promise<void>;
+  error?: GcpCoreError;
+}> {
+  const asRead =
+    current?.notificationsRule?.monitoringNotificationChannels ?? [];
+  const unchanged = {
+    channels: asRead,
+    before: async () => {},
+    after: async () => {},
+  };
+  const project = contactsProject(deps.config);
+  if (!project) return unchanged;
+  const contacts = await deps.contacts.get(projectId);
+  if (!contacts) return unchanged; // never set: the budget's channels are not the plugin's business
+  if (current?.spendCap) {
+    return {
+      ...unchanged,
+      error: contacts.emails.length
+        ? new GcpCoreError(
+            'CONFLICT',
+            'the budget has a spend cap: it accepts no notification channel, the alert contacts are not applied',
+          )
+        : undefined,
+    };
+  }
+  try {
+    const domains = deps.config.alerts.contacts!.allowedDomains;
+    // Checked again here: a domain removed from the configuration stops receiving at the next sync.
+    const accepted = contacts.emails.filter(
+      e => checkAlertContacts([e], domains).ok,
+    );
+    const ensured = await ensureContactChannels(
+      await channelContext(deps, project, false),
+      accepted,
+    );
+    const merge = mergeBudgetChannels({
+      current: asRead,
+      linked: contacts.linkedChannels,
+      desired: ensured.names,
+    });
+    if (
+      ensured.names.length > 0 &&
+      merge.channels.length > MAX_ALERT_CHANNELS
+    ) {
+      await deps.contacts.recordSync(projectId, {
+        foreignChannels: merge.foreign,
+      });
+      return {
+        ...unchanged,
+        error: new GcpCoreError(
+          'CONFLICT',
+          `the budget would carry ${merge.channels.length} notification channels (${merge.foreign} not added by the plugin), it takes at most ${MAX_ALERT_CHANNELS}`,
+        ),
+      };
+    }
+    return {
+      channels: merge.channels,
+      before: () =>
+        deps.contacts.recordSync(projectId, {
+          linkedChannels: merge.linkedAhead,
+        }),
+      after: () =>
+        deps.contacts.recordSync(projectId, {
+          linkedChannels: merge.linkedAfter,
+          channelStates: ensured.states,
+          foreignChannels: merge.foreign,
+        }),
+    };
+  } catch (e) {
+    if (!(e instanceof GcpCoreError)) throw e;
+    return { ...unchanged, error: e };
+  }
+}
+
+/**
+ * The body to write: the rule read from the budget, with the plugin's topic and the planned channels, so what someone
+ * else set on it stays (`disableDefaultIamRecipients`, their channels).
+ */
+function withNotifications(
+  desired: CloudBillingBudget,
+  current: CloudBillingBudget | undefined,
+  channels: string[],
+): CloudBillingBudget {
+  const { monitoringNotificationChannels: _channels, ...others } =
+    current?.notificationsRule ?? {};
+  const { pubsubTopic: _topic, schemaVersion: _version, ...noTopic } = others;
+  // Without a topic of its own, the plugin leaves the one that is there.
+  const kept = desired.notificationsRule?.pubsubTopic ? noTopic : others;
+  const rule = current?.spendCap
+    ? current.notificationsRule ?? {}
+    : {
+        ...kept,
+        ...desired.notificationsRule,
+        ...(channels.length
+          ? { monitoringNotificationChannels: channels }
+          : {}),
+      };
+  const { notificationsRule: _rule, ...rest } = desired;
+  return Object.keys(rule).length ? { ...rest, notificationsRule: rule } : rest;
+}
+
+const sameChannels = (a: string[], b: string[]) => {
+  const ids = new Set(b.map(notificationChannelId));
+  return (
+    a.length === b.length && a.every(c => ids.has(notificationChannelId(c)))
+  );
+};
 
 async function syncOne(
   deps: RunDeps,
@@ -216,6 +441,7 @@ async function syncApi(
     currency: target.currency,
     budget: policy.budgetResourceName,
   };
+  let contactsError: GcpCoreError | undefined;
   const result = await shadowWriteKeepingWrites({
     onAuditFailure: () => {
       deps.auditFailures.n++;
@@ -257,7 +483,14 @@ async function syncApi(
           current = listed;
           details.adopted = true;
         } else {
-          current = await deps.budgets.create(billingAccountId, desired);
+          const plan = await planChannels(deps, target.projectId, undefined);
+          contactsError = plan.error;
+          await plan.before();
+          current = await deps.budgets.create(
+            billingAccountId,
+            withNotifications(desired, undefined, plan.channels),
+          );
+          await plan.after();
         }
         details.budget = current.name;
         const recorded = await deps.store.setBudgetResource(
@@ -274,24 +507,33 @@ async function syncApi(
         if (!details.adopted) return current.name;
       }
       const name = current.name ?? known!;
-      if (!budgetNeedsUpdate(desired, current)) return current.name;
+      const apply = async (read: CloudBillingBudget) => {
+        const plan = await planChannels(deps, target.projectId, read);
+        contactsError = plan.error;
+        const channels =
+          read.notificationsRule?.monitoringNotificationChannels ?? [];
+        await plan.before();
+        if (
+          budgetNeedsUpdate(desired, read) ||
+          !sameChannels(channels, plan.channels)
+        ) {
+          await deps.budgets.patch({
+            ...withNotifications(desired, read, plan.channels),
+            name,
+            etag: read.etag,
+          });
+        }
+        await plan.after();
+      };
       try {
-        await deps.budgets.patch({
-          ...desired,
-          name,
-          etag: current.etag,
-        });
+        await apply(current);
       } catch (e) {
         if (!(e instanceof GcpCoreError && e.code === 'CONFLICT')) throw e;
         // Changed between our read and our write: read again, retry once.
         const fresh = await deps.budgets.get(name);
         if (!fresh) throw e;
         try {
-          await deps.budgets.patch({
-            ...desired,
-            name,
-            etag: fresh.etag,
-          });
+          await apply(fresh);
         } catch (again) {
           if (again instanceof GcpCoreError && again.code === 'CONFLICT') {
             throw new GcpCoreError(
@@ -305,7 +547,11 @@ async function syncApi(
       return name;
     },
   });
-  return { status: result.executed ? 'SYNCED' : 'SHADOW' };
+  if (!result.executed) return { status: 'SHADOW' };
+  // The budget is written; the contacts are not: retried with the usual delay, the previous ones stay meanwhile.
+  return contactsError
+    ? { status: 'FAILED', error: errorSummary(contactsError) }
+    : { status: 'SYNCED' };
 }
 
 async function syncGitOps(

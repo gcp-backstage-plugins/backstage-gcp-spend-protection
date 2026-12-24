@@ -48,6 +48,11 @@ export interface BudgetsClient {
     displayName: string,
     scope: string,
   ): Promise<CloudBillingBudget[]>;
+  /**
+   * Every budget of the billing account (`budgets.list` without `scope`): a notification channel one of them still
+   * names is never deleted (#95).
+   */
+  listAll(billingAccountId: string): Promise<CloudBillingBudget[]>;
 }
 
 const BASE = 'https://billingbudgets.googleapis.com/v1';
@@ -85,8 +90,8 @@ export function createGoogleBudgetsClient(options: {
   /** `budgets.list` of the scope, page by page; stops at the first match when `first`. */
   const walk = async (
     billingAccountId: string,
-    displayName: string,
-    scope: string,
+    displayName: string | undefined,
+    scope: string | undefined,
     first: boolean,
   ): Promise<CloudBillingBudget[]> => {
     const url = `${BASE}/billingAccounts/${checkAccount(
@@ -107,7 +112,9 @@ export function createGoogleBudgetsClient(options: {
         origin: 'JOB',
       });
       for (const b of res?.budgets ?? []) {
-        if (b.displayName !== displayName) continue;
+        if (displayName !== undefined && b.displayName !== displayName) {
+          continue;
+        }
         matches.push(b);
         if (first) return matches;
       }
@@ -116,7 +123,7 @@ export function createGoogleBudgetsClient(options: {
     }
     throw new GcpCoreError(
       'UPSTREAM_UNAVAILABLE',
-      `more than ${LIST_MAX_PAGES * LIST_PAGE_SIZE} budgets track ${scope}`,
+      `more than ${LIST_MAX_PAGES * LIST_PAGE_SIZE} budgets to list${scope ? ` for ${scope}` : ''}`,
     );
   };
   return {
@@ -165,6 +172,9 @@ export function createGoogleBudgetsClient(options: {
     },
     async listByDisplayName(billingAccountId, displayName, scope) {
       return walk(billingAccountId, displayName, scope, false);
+    },
+    async listAll(billingAccountId) {
+      return walk(billingAccountId, undefined, undefined, false);
     },
   };
 }
@@ -221,6 +231,13 @@ export function createSimulatedBudgetsClient(): BudgetsClient & {
             b.displayName === displayName &&
             b.budgetFilter.projects.includes(scope),
         )
+        .map(copy);
+    },
+    async listAll(billingAccountId) {
+      calls.push(`listAll ${billingAccountId}`);
+      const prefix = `billingAccounts/${checkAccount(billingAccountId)}/`;
+      return [...budgets.values()]
+        .filter(b => b.name!.startsWith(prefix))
         .map(copy);
     },
     async patch(budget) {

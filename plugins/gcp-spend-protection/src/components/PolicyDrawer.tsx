@@ -60,6 +60,13 @@ export function PolicyDrawer(props: {
   const [confirmed, setConfirmed] = useState(false);
   const [pacing, setPacing] = useState(project.policy?.pacingEnabled ?? true);
   const [justification, setJustification] = useState('');
+  // Offered only when the backend sent the project's contacts: the caller may see and change them.
+  const offered = settings.alertContacts?.enabled
+    ? project.alertContacts
+    : undefined;
+  const storedContacts = (offered ?? []).map(c => c.email).join('\n');
+  const [contacts, setContacts] = useState(storedContacts);
+  const [contactsError, setContactsError] = useState<string>();
   const [fieldError, setFieldError] = useState<string>();
   const [result, setResult] = useState<Result>();
   const [busy, setBusy] = useState(false);
@@ -106,6 +113,7 @@ export function PolicyDrawer(props: {
   async function save() {
     setBusy(true);
     setFieldError(undefined);
+    setContactsError(undefined);
     setResult(undefined);
     const change: PolicyChange = {
       monthlyThreshold: amount,
@@ -113,6 +121,10 @@ export function PolicyDrawer(props: {
       ...(hard ? { hardCapMarginPct: marginPct, hardCapConfirmed: true } : {}),
       ...(aboveCeiling ? { justification: justification.trim() } : {}),
       pacingEnabled: pacing,
+      // Sent only when edited: an untouched field never overwrites what someone else saved meanwhile.
+      ...(offered && contacts !== storedContacts
+        ? { alertContacts: contacts.split(/[\s,;]+/).filter(Boolean) }
+        : {}),
     };
     try {
       const r = await api.updatePolicy(project.projectId, change);
@@ -135,6 +147,11 @@ export function PolicyDrawer(props: {
     } catch (e) {
       if (e instanceof GcpSpendApiError && e.status === 422) {
         setFieldError(guardrailMessage(String(e.details?.reason ?? e.code)));
+      } else if (
+        e instanceof GcpSpendApiError &&
+        e.details?.field === 'alertContacts'
+      ) {
+        setContactsError(e.message.replace(/^alertContacts: /, ''));
       } else if (e instanceof GcpSpendApiError) {
         setResult({ kind: 'error', text: e.message });
       } else {
@@ -275,6 +292,50 @@ export function PolicyDrawer(props: {
               <Checkbox isSelected={pacing} onChange={setPacing}>
                 Pacing alerts
               </Checkbox>
+              {offered && settings.alertContacts && (
+                <Flex direction="column" gap="1">
+                  <TextAreaField
+                    label="Alert contacts (e-mail addresses)"
+                    value={contacts}
+                    onChange={setContacts}
+                    isInvalid={!!contactsError}
+                    aria-describedby={
+                      contactsError
+                        ? `${titleId}-ce ${titleId}-c`
+                        : `${titleId}-c`
+                    }
+                  />
+                  <Text as="p" id={`${titleId}-c`} variant="body-small">
+                    One per line, at most {settings.alertContacts.max} on a
+                    budget, of {settings.alertContacts.allowedDomains.join(', ')}
+                    . Each receives the budget's alert e-mails: add only people
+                    who expect them. The default billing recipients keep
+                    receiving them too.
+                  </Text>
+                  {contactsError && (
+                    <div id={`${titleId}-ce`}>
+                      <Alert
+                        role="alert"
+                        status="danger"
+                        title={contactsError}
+                      />
+                    </div>
+                  )}
+                  {offered
+                    .filter(
+                      c => c.state === 'UNVERIFIED' || c.state === 'DISABLED',
+                    )
+                    .map(c => (
+                      <Alert
+                        key={c.email}
+                        status="warning"
+                        title={`${c.email} receives nothing: its notification channel is ${
+                          c.state === 'DISABLED' ? 'disabled' : 'not verified'
+                        }.`}
+                      />
+                    ))}
+                </Flex>
+              )}
             </>
           )}
           {result && (

@@ -30,6 +30,20 @@ read through a web search on 2026-12-09); granted on the topic, it adds no trust
 whoever may set the topic's IAM policy can already grant themselves any role on it. Never grant it on the project.
 Report the refusal upstream.
 
+## Alert contacts (`mutationMode: api`, `alerts.contacts` set)
+
+| Permission or role | Resource | Why | Source |
+|---|---|---|---|
+| `monitoring.notificationChannels.create`, `.delete`, `.get`, `.list` (template: `roles/monitoring.notificationChannelEditor`, Beta) | The channel project (`alerts.contacts.channelProject`) | List the e-mail channels (one channel per address, found again before any create), create the missing ones, delete the channels this installation created that nothing uses, link channels to budgets | [Monitoring roles and permissions](https://docs.cloud.google.com/iam/docs/roles-permissions/monitoring), [`projects.notificationChannels`](https://docs.cloud.google.com/monitoring/api/ref_v3/rest/v3/projects.notificationChannels), read 2026-12-23 |
+| `billing.budgets.list`, `billing.budgets.update` (already granted above) | The billing account | Set `notificationsRule.monitoringNotificationChannels`; list every budget before a channel is deleted | [Customize budget alert email recipients](https://docs.cloud.google.com/billing/docs/how-to/budgets-notification-recipients) |
+
+`roles/monitoring.notificationChannelEditor` also holds `update`, `verify`, `sendVerificationCode` and the
+descriptor reads, which the plugin does not use; a custom role with the four permissions above is narrower. The Cloud
+Billing page names `roles/monitoring.editor` for creating channels and `roles/monitoring.viewer` for linking existing
+ones: the narrower role holds the channel permissions of both, but **this was not verified against a live
+organization**. If the budget update is refused for the channels, grant `roles/monitoring.viewer` on the channel
+project too, and report it upstream.
+
 ## Budgets (`mutationMode: gitops`): the adopter's IaC pipeline
 
 None of the rows above is needed by the plugin: the adopter's IaC pipeline applies the budget files
