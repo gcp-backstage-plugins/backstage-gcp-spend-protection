@@ -64,3 +64,8 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   amount wins over a hand change. A project that already has a budget gets no second one unless `budgets.allowSecond`
   says so. A mistake in `budgets` stops every budget write, not the backend. A project number or inventory answer that
   cannot be read is unknown: nothing is created on it. Source: Agent proposal from #117, 2026-12-24. Status: proposed.
+- 2026-12-24 · `alerts.defaults-off-by-others` · Default recipients the plugin turned off come back when the channels
+  it relied on stop working. Turned off by someone else, they are never turned back on for an adopted budget, and for
+  the plugin's own budget only when no channel is on it or every one is seen and none works (a channel of another project
+  is unknown, not absent); otherwise the sync says `FAILED` and asks. Source: Agent proposal from #114's review, 2026-12-24.
+  Status: proposed.

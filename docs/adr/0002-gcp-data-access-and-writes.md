@@ -135,4 +135,5 @@ discovery document revision 20261214, read 2026-12-24), and a channel or a budge
 `budget-sync` run compares each budget with recipients (`budgets.list`) with the channels Monitoring shows, and queues
 the project when they differ, when either cannot be read, or when no one is left to alert, so the links are made again
 and the defaults come back (#112). Whether a channel delivers is what Monitoring says (`enabled`,
-`verificationStatus`).
+`verificationStatus`). Defaults turned off by someone else are left off on an adopted budget, and on the plugin's own
+when a channel it cannot list may work (#117; `HOW_TO_INTEGRATE.md`).

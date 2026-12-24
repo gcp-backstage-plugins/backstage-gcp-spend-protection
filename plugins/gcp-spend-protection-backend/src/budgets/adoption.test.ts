@@ -9,6 +9,7 @@ import {
   CloudBillingBudget,
   readSpendProtectionConfig,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { Knex } from 'knex';
 import { createChannelStore } from '../store/ChannelStore';
 import { createContactsStore } from '../store/ContactsStore';
@@ -732,5 +733,152 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
         read('theirs').notificationsRule?.monitoringNotificationChannels,
       ).toHaveLength(1);
     });
+  });
+
+  describe('default recipients turned off by someone else (#112, #117)', () => {
+    const HOST = 'projects/demo-project-006/notificationChannels';
+    const TEAM = `${HOST}/team`;
+    /** A channel of a project the plugin does not list: it may well work. */
+    const ELSEWHERE = 'projects/demo-project-005/notificationChannels/77';
+    let channels: ReturnType<typeof createSimulatedNotificationChannelsClient>;
+
+    beforeEach(async () => {
+      await knex('spend_alert_channels').del();
+      channels = createSimulatedNotificationChannelsClient();
+    });
+    const team = (enabled: boolean) =>
+      channels.channels.set(TEAM, {
+        name: TEAM,
+        type: 'email',
+        labels: { email_address: 'team@example.com' },
+        enabled,
+      });
+    const recipients = (emails: string[], disableDefaults = false) =>
+      createContactsStore(knex).setEmails(
+        P,
+        emails,
+        'owner@example.com',
+        at(clock),
+        { disableDefaults },
+      );
+    const rule = (id: string) => read(id).notificationsRule!;
+    const sync = (adopt?: string) => run({ channels, adopt, later: 24 * 60 });
+
+    /** An adopted budget, synced once; then someone turns its defaults off and leaves `left` on it. */
+    async function adoptedThenTurnedOff(left: string[]) {
+      hand('theirs');
+      await save(500);
+      await recipients([]);
+      await sync(nameOf('theirs'));
+      read('theirs').notificationsRule = {
+        pubsubTopic: TOPIC,
+        disableDefaultIamRecipients: true,
+        monitoringNotificationChannels: left,
+      };
+      await save(500);
+    }
+
+    it.each<[string, string[]]>([
+      ['a channel of another project', [ELSEWHERE]],
+      ['a disabled channel', [TEAM]],
+      ['no channel', []],
+    ])(
+      'on an adopted budget with %s they stay off: the state says it and asks',
+      async (_, left) => {
+        team(false);
+        await adoptedThenTurnedOff(left);
+        expect(await sync(nameOf('theirs'))).toMatchObject({ failed: 1 });
+        await sync(nameOf('theirs'));
+        expect(rule('theirs').disableDefaultIamRecipients).toBe(true);
+        expect((await state()).lastError).toContain('turned off outside');
+        expect((await state()).lastError).toContain('console');
+      },
+    );
+
+    it('turned off by others and asked off here too: still not the plugin\u2019s to turn back on', async () => {
+      team(true);
+      await adoptedThenTurnedOff([TEAM]);
+      await recipients(['ana@example.com'], true);
+      await save(500);
+      await sync(nameOf('theirs'));
+      channels.channels.clear();
+      channels.create = async () => {
+        throw new GcpCoreError('UPSTREAM_UNAVAILABLE', 'quota');
+      };
+      await sync(nameOf('theirs'));
+      expect(rule('theirs').disableDefaultIamRecipients).toBe(true);
+    });
+
+    it('found by the check of every run, it is said once and then backs off, never turned back on', async () => {
+      hand('theirs');
+      await save(500);
+      await recipients(['ana@example.com']);
+      await sync(nameOf('theirs'));
+      rule('theirs').disableDefaultIamRecipients = true;
+      rule('theirs').enableProjectLevelRecipients = false;
+      for (const c of channels.channels.values()) c.enabled = false;
+      await run({ channels, adopt: nameOf('theirs') });
+      expect((await state()).lastError).toContain('turned off outside');
+      const patches = writes().length;
+      // Not queued anew while it is waiting for its retry.
+      expect(await run({ channels, adopt: nameOf('theirs') })).toMatchObject({
+        synced: 0,
+        failed: 0,
+      });
+      expect(writes()).toHaveLength(patches);
+      expect(rule('theirs').disableDefaultIamRecipients).toBe(true);
+    });
+
+    it('turned off by the plugin on an adopted budget, they come back when nothing works', async () => {
+      hand('theirs');
+      await save(500);
+      await recipients(['ana@example.com'], true);
+      await sync(nameOf('theirs'));
+      expect(rule('theirs').disableDefaultIamRecipients).toBe(true);
+      for (const c of channels.channels.values()) c.enabled = false;
+      await sync(nameOf('theirs'));
+      expect(rule('theirs').disableDefaultIamRecipients).toBe(false);
+    });
+
+    async function ownTurnedOff(left: string[]) {
+      await save(500);
+      await recipients([]);
+      await sync();
+      const [own] = [...budgets.budgets.values()];
+      own.notificationsRule = {
+        ...own.notificationsRule,
+        disableDefaultIamRecipients: true,
+        monitoringNotificationChannels: left,
+      };
+      await save(500);
+      return own;
+    }
+
+    it('on the plugin\u2019s own budget, a channel it cannot see is unknown, not none: left off, and said', async () => {
+      const own = await ownTurnedOff([ELSEWHERE]);
+      await sync();
+      await sync();
+      expect(
+        budgets.budgets.get(own.name!)!.notificationsRule!
+          .disableDefaultIamRecipients,
+      ).toBe(true);
+      expect((await state()).lastError).toContain('turned off outside');
+    });
+
+    it.each<[string, string[]]>([
+      ['every channel seen and none working', [TEAM]],
+      ['no channel', []],
+    ])(
+      'on the plugin\u2019s own budget with %s, they come back',
+      async (_, left) => {
+        team(false);
+        const own = await ownTurnedOff(left);
+        await sync();
+        expect(
+          budgets.budgets.get(own.name!)!.notificationsRule!
+            .disableDefaultIamRecipients,
+        ).toBe(false);
+      },
+    );
   });
 });

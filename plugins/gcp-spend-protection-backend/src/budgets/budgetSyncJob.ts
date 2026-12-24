@@ -390,10 +390,24 @@ async function checkRecipients(deps: RunDeps, shadow: boolean): Promise<void> {
           );
           const wanted = view.wanted(emails, channelRefs);
           differs = wanted.absent || wanted.ids.some(id => !linked.has(id));
+          const turnedOff =
+            !!rule?.disableDefaultIamRecipients &&
+            !rule.enableProjectLevelRecipients &&
+            ![...linked].some(id => view.working.has(id));
+          // Queued whatever its state only when the sync would turn them back on (`planChannels`); what is
+          // someone else's to decide is said once, then retried with the usual delay.
+          let restorable = turnedOff && !!defaultsOffChannels;
+          if (turnedOff && !defaultsOffChannels) {
+            const proof = await deps.store.budgetCreation(projectId);
+            restorable =
+              !!proof &&
+              proof.name === name &&
+              !proof.adopted &&
+              [...linked].every(id => view.all.has(id));
+          }
+          differs ||= turnedOff;
           silent =
-            (!!rule?.disableDefaultIamRecipients &&
-              !rule.enableProjectLevelRecipients &&
-              ![...linked].some(id => view.working.has(id))) ||
+            restorable ||
             (!!defaultsOffChannels &&
               !defaultsOffChannels.some(n =>
                 view.working.has(notificationChannelId(n)),
@@ -442,6 +456,8 @@ async function planChannels(
   deps: RunDeps,
   projectId: string,
   current: CloudBillingBudget | undefined,
+  /** The budget was not created by the plugin. */
+  adopted: boolean,
 ): Promise<ChannelPlan> {
   const rule = current?.notificationsRule;
   const asRead = rule?.monitoringNotificationChannels ?? [];
@@ -503,32 +519,45 @@ async function planChannels(
     }
     const working = [...ensured.working, ...referred.working];
     const off = contacts.disableDefaults && working.length > 0;
-    // Given back when the plugin had disabled them, and never left off on a budget with no one else known to work.
-    const offByOthers =
-      !off &&
-      !contacts.defaultsOffChannels &&
-      !!rule?.disableDefaultIamRecipients &&
-      !rule.enableProjectLevelRecipients;
+    // Turned off by someone else (not recorded as the plugin's doing).
+    const theirs =
+      !!rule?.disableDefaultIamRecipients && !contacts.defaultsOffChannels;
+    const offByOthers = !off && theirs && !rule!.enableProjectLevelRecipients;
     const heard = new Set(working.map(notificationChannelId));
+    const seen = new Set(desired.map(notificationChannelId));
     if (offByOthers && merge.foreign > 0) {
       for (const c of await deps.channels.listEmail(project)) {
+        seen.add(notificationChannelId(c.name!));
         if (isWorkingState(channelStateOf(c))) {
           heard.add(notificationChannelId(c.name!));
         }
       }
     }
+    const noneHeard =
+      offByOthers &&
+      !merge.channels.some(n => heard.has(notificationChannelId(n)));
+    // Theirs to decide: on an adopted budget always; on the plugin's own when a channel it cannot see may work.
+    const leftToThem =
+      noneHeard &&
+      (adopted ||
+        merge.channels.some(n => !seen.has(notificationChannelId(n))));
+    // Given back when the plugin had disabled them, or when surely no one is left to alert.
     const giveBack =
-      !off &&
-      (!!contacts.defaultsOffChannels ||
-        (offByOthers &&
-          !merge.channels.some(n => heard.has(notificationChannelId(n)))));
+      !off && (!!contacts.defaultsOffChannels || (noneHeard && !leftToThem));
+    // What someone else turned off on an adopted budget never becomes the plugin's to turn back on.
+    const claim = off && !(adopted && theirs);
     const problems = [
       ...(referred.unusable
         ? [
             `${referred.unusable} referred notification channel(s) not linked: not found, or not allowed`,
           ]
         : []),
-      ...(contacts.disableDefaults && !off
+      ...(leftToThem
+        ? [
+            'the default billing recipients were turned off outside the plugin, which leaves them off: turn them back on in the console, or add a contact or channel that works (none is known to; a channel of another project cannot be seen)',
+          ]
+        : []),
+      ...(contacts.disableDefaults && !off && !theirs
         ? [
             'the default billing recipients are kept: no alert recipient of this budget works',
           ]
@@ -541,14 +570,14 @@ async function planChannels(
       before: () =>
         deps.contacts.recordSync(projectId, {
           linkedChannels: merge.linkedAhead,
-          ...(off ? { defaultsOffChannels: working } : {}),
+          ...(claim ? { defaultsOffChannels: working } : {}),
         }),
       after: () =>
         deps.contacts.recordSync(projectId, {
           linkedChannels: merge.linkedAfter,
           channelStates: { ...ensured.states, ...referred.states },
           ...foreign,
-          ...(off ? {} : { defaultsOffChannels: null }),
+          ...(claim ? {} : { defaultsOffChannels: null }),
         }),
       error: problems.length
         ? new GcpCoreError('CONFLICT', problems.join('; '))
@@ -731,7 +760,12 @@ async function syncApi(
         }
       };
       if (!decision.current) {
-        const channels = await planChannels(deps, target.projectId, undefined);
+        const channels = await planChannels(
+          deps,
+          target.projectId,
+          undefined,
+          false,
+        );
         problem = channels.error && errorSummary(channels.error);
         await channels.before();
         const body = withContacts(desired, channels);
@@ -782,7 +816,12 @@ async function syncApi(
           }
           refuse(`budget ${budgetId(read)}: ${SPEND_CAP}`);
         }
-        const channels = await planChannels(deps, target.projectId, read);
+        const channels = await planChannels(
+          deps,
+          target.projectId,
+          read,
+          !created,
+        );
         const blocked = budgetReadingProblems(read, target.currency);
         const fields: string[] = blocked.length
           ? []

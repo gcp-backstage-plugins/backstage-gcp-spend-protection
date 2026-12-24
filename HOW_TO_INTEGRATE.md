@@ -271,9 +271,20 @@ Who may use them is the plugin's proposal, not yet an operator decision (`docs/D
   It is refused without a contact or channel that can work, and the same reference asks that a budget with thresholds
   keeps at least one e-mail option. The plugin writes it only while one of the project's channels exists, is enabled and
   is not `UNVERIFIED`. Removing the last contact and channel removes the wish too.
-- **It never stays off with nobody else to alert.** Each `budget-sync` run compares, saved or not, what the budget of
+- **Turned off by someone else** (in the console, by another tool): the plugin did not do it and does not take it over,
+  even if FinOps asks for the same later on an adopted budget. When it knows no alert recipient of that budget that
+  works:
+  - on an **adopted** budget (`budgets.adopt`) it never turns them back on;
+  - on a budget **it created**, it turns them back on only when it is sure no one is left: the budget has no channel, or
+    every channel on it is an e-mail channel of the channel project and none works. A channel it cannot see (another
+    project) is unknown, not absent: it leaves them off.
+
+  Where it leaves them off, the sync says `FAILED` and asks you to choose: turn them back on in the console, or add a
+  contact or channel that works. A budget with no contact and no channel set in the plugin is only looked at when its
+  project is synced (a save, a restart that names it). This rule is the plugin's proposal.
+- **What the plugin turned off never stays off with nobody else to alert.** Each `budget-sync` run compares, saved or not, what the budget of
   each project with contacts or channels really carries with what is wanted: a channel unlinked in the console, or
-  dropped by an instance of an older version, is linked again. When no channel works (deleted, disabled, not verified),
+  dropped by an instance of an older version, is linked again. When none of the channels the plugin relied on works (deleted, disabled, not verified),
   when Monitoring cannot be read, or once `alerts.contacts` is removed, the defaults come back, the sync says `FAILED`
   with the reason, and they are disabled again at a retry once a channel works. A budget or a Monitoring that cannot be
   read is `FAILED`, never `SYNCED`. Between a change made outside the plugin and the next run
