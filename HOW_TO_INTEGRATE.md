@@ -79,12 +79,18 @@ topic receives its own copy of every message, so what already consumes the topic
 2. In `templates/terraform/`, set `existing_topic_name` to the topic's name and `pubsub_project_id` to its project: no
    topic is created, and the OIDC push subscription, its dead-letter topic and the binding below are made for the
    existing one.
-3. Grant: whoever applies that Terraform needs `pubsub.subscriptions.create` on the subscription's project,
-   `pubsub.topics.attachSubscription` on the existing topic, and publish on the dead-letter topic
-   ([access control](https://docs.cloud.google.com/pubsub/docs/access-control)). Whoever writes a budget with that
-   topic needs `pubsub.topics.setIamPolicy` on it (the Budgets API requires it,
-   [docs/iam-permissions.md](docs/iam-permissions.md)): the Backstage backend's service account in
-   `mutationMode: api`, your IaC pipeline's identity in `gitops`.
+3. Grant: whoever applies that Terraform needs more than a subscription right. On the **existing topic** alone:
+   `pubsub.topics.attachSubscription`, and `pubsub.topics.getIamPolicy` and `setIamPolicy` for the binding of
+   `main.tf`. In the topic's **project**, where the template also creates the subscriptions, the dead-letter topic and
+   a custom role: the rest of
+   [docs/iam-permissions.md](docs/iam-permissions.md#applying-the-terraform), which lists every permission, its
+   resource and its source. A custom role with `attachSubscription` only is refused at apply. Whoever writes a budget
+   with that topic also needs `pubsub.topics.setIamPolicy` on it (the Budgets API requires it): the Backstage
+   backend's service account in `mutationMode: api`, your IaC pipeline's identity in `gitops`.
+
+If the state already created a topic with this template, setting `existing_topic_name` plans the **deletion** of that
+topic. To keep it (it is the one you name, or something else uses it), first run
+`terraform state rm 'google_pubsub_topic.budget[0]'`, and read the plan before you apply.
 
 **Stop and ask** the topic's owner first, because of what sharing it means:
 
@@ -113,7 +119,10 @@ In `mutationMode: api`, `mode: active`, the plugin writes a project's budget onl
 So, before the first save of a project that already has a budget, choose: let it be adopted (rename it to
 `gcp-spend-protection <project-id>`, only if it tracks that project alone and you accept the rewrite above), or keep it
 apart and delete it once the plugin's budget exists. Never give two budgets that name, and never give it to a spend cap
-budget: its amount, which is the cap, would be overwritten.
+budget: the plugin would try to rewrite its amount, which is the cap. Its update does not name `spendCap` in the update
+mask, which the Budgets API requires on a spend cap budget
+(`UpdateBudget` in the Budget API discovery document, `billingBudgets.billingAccounts.budgets.patch`),
+so expect a refused write (`FAILED`); do not count on the refusal.
 
 In `mutationMode: gitops` the plugin writes no budget and `templates/terraform/budgets.tf` creates one for each budget
 file: an existing budget stays next to it. To manage it through the file instead, import it before the first apply

@@ -63,6 +63,7 @@ needs:
 |---|---|---|---|
 | `billing.budgets.get`, `billing.budgets.list`, `billing.budgets.create`, `billing.budgets.update` (e.g. `roles/billing.costsManager`) | The billing account | Create and update the `google_billing_budget` of each file | [Cloud Billing access control](https://docs.cloud.google.com/billing/docs/how-to/billing-access) |
 | `pubsub.topics.setIamPolicy` (template: the same custom role, bound when `pipeline_sa_email` is set) | The budget notification topic | The files carry `pubsubTopic`, applied as the budget's `all_updates_rule.pubsub_topic`: the same Budgets API rule as above | [Budget REST reference](https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets) |
+| `billing.budgets.delete` (`roles/billing.costsManager` holds it) | The billing account | Only when a budget file is removed: Terraform then deletes its budget | [Budget API access control](https://docs.cloud.google.com/billing/docs/how-to/budget-api-access-control) |
 | `resourcemanager.projects.get` (e.g. `roles/browser`) | Each project whose budget file has no `projectNumber` | `data "google_project"` resolves the project number of the budget filter: "The caller must have `resourcemanager.projects.get` permission for this project" (`projects.get`, Resource Manager v3 discovery document revision 20261115, read 2026-12-06) | [projects.get](https://docs.cloud.google.com/resource-manager/reference/rest/v3/projects/get) |
 
 The plugin itself writes no budget in gitops mode. With `pubsub.enabled` and `gcpSpendProtection.pubsub.verifyBudget`
@@ -99,6 +100,38 @@ or pull requests through gcp-core's GitOps provider, and exception requests reac
 notifications (and its ITSM hook when `notifications.itsm` is true): grant what gcp-core's `docs/iam-permissions.md`
 lists for the provider you configure (a token scoped to the budgets repository only, able to push branches and open
 merge requests, never to merge).
+
+## Applying the Terraform
+
+What the identity that runs `terraform apply` on `templates/terraform/` needs, apart from the plugin's own rights above.
+It covers `pubsub.tf` and `main.tf`; `budgets.tf` is in the gitops section above. Access to your Terraform state is not
+listed. Grant each permission on the narrowest resource shown. "Topic project" is `pubsub_project_id`: with
+`existing_topic_name`, the project of your topic, where both subscriptions, the dead-letter topic and the custom role
+are created too. `get` reads are needed at every plan; `delete` when a resource is replaced or destroyed.
+
+| Permission | Resource | For | Source |
+|---|---|---|---|
+| `resourcemanager.projects.get` | Topic project | `data "google_project"` (project number of the Pub/Sub service agent; its billing information is read with the same permission) | [projects.get](https://docs.cloud.google.com/resource-manager/reference/rest/v3/projects/get), [getBillingInfo](https://docs.cloud.google.com/billing/docs/reference/rest/v1/projects/getBillingInfo) |
+| `pubsub.topics.create`, `.get`, `.delete`, `.update` | Topic project | The dead-letter topic, and the budget topic when `existing_topic_name` is empty (`update` only when a later change modifies a topic) | [Pub/Sub access control](https://docs.cloud.google.com/pubsub/docs/access-control) |
+| `pubsub.topics.getIamPolicy`, `.setIamPolicy` | The dead-letter topic | Publisher binding of the Pub/Sub service agent | same |
+| `pubsub.topics.getIamPolicy`, `.setIamPolicy` | The budget topic | Binding of the custom role for the budget writers: only when `mutation_mode_api` is `true` or `pipeline_sa_email` is set | same |
+| `pubsub.subscriptions.create`, `.get`, `.update`, `.delete` | Topic project | The push subscription and the dead-letter pull subscription | same |
+| `pubsub.topics.attachSubscription` | The budget topic and the dead-letter topic | One subscription on each | same |
+| `pubsub.topics.publish` | The dead-letter topic | Required of whoever sets a dead-letter topic on a subscription | [Dead-letter topics](https://docs.cloud.google.com/pubsub/docs/handling-failures) |
+| `pubsub.subscriptions.getIamPolicy`, `.setIamPolicy` | The push subscription | Subscriber binding of the Pub/Sub service agent | [Pub/Sub access control](https://docs.cloud.google.com/pubsub/docs/access-control) |
+| `iam.serviceAccounts.actAs` | The push service account (`push_sa_email`) | A push subscription that signs as it | [Create push subscriptions](https://docs.cloud.google.com/pubsub/docs/create-push-subscription) |
+| `iam.roles.get`, `.create`, `.delete`, `.update`, `.undelete` | Topic project | The custom role `gcpSpendBudgetTopicIam`, unless `budget_topic_iam_role` is set or there is no budget writer (`update` for a change of it; `undelete` and `update` to create it again after a destroy) | [`projects.roles`](https://docs.cloud.google.com/iam/docs/reference/rest/v1/projects.roles) methods |
+| `resourcemanager.projects.getIamPolicy`, `.setIamPolicy` | `query_project_id`; `alert_channel_project_id` when set and `mutation_mode_api` is `true` | `roles/bigquery.jobUser`; the channel role | [Project access control](https://docs.cloud.google.com/resource-manager/docs/access-control-proj) |
+| `bigquery.datasets.get`, `.update` | The billing export dataset | The dataset binding (the provider reads and patches the dataset's access list) | [Control access to resources](https://docs.cloud.google.com/bigquery/docs/control-access-to-resources-iam) |
+| `billing.accounts.getIamPolicy`, `.setIamPolicy` | The billing account | The budget role of the backend: `mutation_mode_api` `true`, or `false` with `verify_budget` `true` | [getIamPolicy](https://docs.cloud.google.com/billing/docs/reference/rest/v1/billingAccounts/getIamPolicy), [setIamPolicy](https://docs.cloud.google.com/billing/docs/reference/rest/v1/billingAccounts/setIamPolicy) |
+
+Read from the documentation and the Google provider's source; **no apply on a real project has verified the list**. If
+an apply is refused, the error names the permission: add that one, and report it upstream.
+
+A holder of `setIamPolicy` on a project, the billing account or a topic can grant any role there, to themselves too.
+Run this apply with an identity your platform administrators control, not with the backend's or the budget pipeline's,
+and remove the grants you no longer need. To share an existing topic, its owner can grant the three topic permissions
+on that topic alone (a custom role); the template has no switch to leave its binding to them.
 
 ## Push endpoint
 

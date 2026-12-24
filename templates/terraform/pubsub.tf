@@ -23,7 +23,7 @@ variable "push_sa_email" {
 }
 
 variable "existing_topic_name" {
-  description = "Name (not the full path) of a budget notification topic that already exists in pubsub_project_id: no topic is created, the plugin gets a push subscription of its own on it. Empty: one is created."
+  description = "Name (not the full path) of a budget notification topic that already exists in pubsub_project_id: no topic is created, the plugin gets a push subscription of its own on it. Empty: one is created. Setting it on a state that created its topic deletes that topic: `terraform state rm` it first to keep it."
   type        = string
   default     = ""
 }
