@@ -151,3 +151,8 @@ jobs:
       - name: Generated files up to date
         if: ${{ !cancelled() }}
         run: yarn check:generated
+
+      # Every package still installs as a git dependency (HOW_TO_INTEGRATE.md › Install from GitHub).
+      - name: Packages installable from git
+        if: ${{ !cancelled() }}
+        run: yarn check:pack

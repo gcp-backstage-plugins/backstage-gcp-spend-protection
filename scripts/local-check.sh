@@ -204,6 +204,7 @@ yarn lint || rc=1
 yarn test --coverage || rc=1
 yarn build || rc=1
 yarn check:generated || rc=1
+yarn check:pack || rc=1
 exit "$rc"
 CMD
 

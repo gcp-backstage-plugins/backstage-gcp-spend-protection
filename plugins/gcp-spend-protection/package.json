@@ -7,7 +7,10 @@
   "main": "src/index.ts",
   "types": "src/index.ts",
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "main": "dist/index.esm.js",
+    "module": "dist/index.esm.js",
+    "types": "dist/index.d.ts"
   },
   "repository": {
     "type": "git",
@@ -28,7 +31,9 @@
     "build": "backstage-cli package build",
     "lint": "backstage-cli package lint",
     "test": "backstage-cli package test",
-    "clean": "backstage-cli package clean"
+    "clean": "backstage-cli package clean",
+    "prepack": "node ../../scripts/prepack-git.cjs",
+    "postpack": "backstage-cli package postpack"
   },
   "sideEffects": false,
   "exports": {
@@ -70,5 +75,9 @@
     "react": "^18.0.2",
     "react-dom": "^18.0.2",
     "react-router-dom": "^7.18.6"
-  }
+  },
+  "files": [
+    "dist",
+    "NOTICE"
+  ]
 }
