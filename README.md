@@ -64,10 +64,11 @@ What a project owner sees, and what a budget change goes through:
 
 - **Watch.** The `spend-scan` job reads the billing export in BigQuery on a schedule, and compares the spend with the
   month (pacing) and the last hours with the usual level (growth). Cloud Billing budget notifications arrive over
-  Pub/Sub: the push endpoint checks the Google-signed token, and raises an alert only for a budget it knows.
-- **See.** Costs and alerts are kept in PostgreSQL, one alert per project, signal and period. The `/gcp-spend` page shows
-  the projects the user can access, with their spend, pacing, alert level and budget sync, and the user's own exception
-  requests. Alerts are shown there only: none is mailed.
+  Pub/Sub: the push endpoint checks the Google-signed token, and raises an alert only for a budget it knows. Both sources
+  are switched on in the configuration.
+- **See.** Costs and alerts are kept in PostgreSQL; a repeated signal adds to its open alert instead of opening another.
+  The `/gcp-spend` page shows the projects the user can access, with their spend, pacing, alert level and budget sync,
+  and the user's own exception requests. Alerts are shown there only: none is mailed.
 - **Change.** A new monthly threshold goes through the guardrails of the project's environment (minimum, self-service
   ceiling, allowed cap mode and margin). Outside them, it is refused and the reason shown.
 - **Within the ceiling**, it is saved and audited, then the `budget-sync` job writes the Cloud Billing budget through the

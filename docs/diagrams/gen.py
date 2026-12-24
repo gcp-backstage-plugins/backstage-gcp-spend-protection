@@ -173,7 +173,7 @@ def functional(dark):
     push = s.box(right, 110, w, 84, "Budget notification\nfrom Cloud Billing, over Pub/Sub", fill="green", dashed=True)
     scan = s.box(left, 260, w, 110, "spend-scan job\npacing: spend against the month\ngrowth: last hours against usual", fill="violet")
     endpoint = s.box(right, 260, w, 110, "Push endpoint\nchecks the Google-signed token,\nthen that the budget is known", fill="red")
-    stored = s.box(left, 430, 900, 84, "Costs and alerts, kept in PostgreSQL\none alert per project, signal and period", fill="teal")
+    stored = s.box(left, 430, 900, 84, "Costs and alerts, kept in PostgreSQL\na repeated signal adds to its open alert", fill="teal")
     s.arrow([(255, 194), (255, 260)], start=export, end=scan)
     s.text(270, 214, "read on a schedule", size=18)
     s.arrow([(725, 194), (725, 260)], start=push, end=endpoint)
