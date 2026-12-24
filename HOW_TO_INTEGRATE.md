@@ -169,6 +169,38 @@ Yarn clones the repository, installs it and builds each package, once per commit
 `git`, and access to `github.com` from the machines that install; `<sha>`, the full commit of this repository you
 install (a commit of `master`, or the one of the pull request you were asked to try).
 
+**Before you install**, in the adopter's application:
+
+- **Backstage release.** `npx @backstage/create-app@0.9.5` (Backstage 1.58) makes an application that builds as it is.
+  On Backstage 1.57, new (`create-app@0.9.4`) or existing, add one line to the root `resolutions`:
+
+  ```json
+      "@backstage/cli": "0.37.0",
+  ```
+
+  Without it, `yarn build:all` or `yarn start` can stop, with or without this plugin, with `TypeError: Cannot read
+  properties of undefined (reading 'join')` at `cmd.path.join` in `CliInitializer`: the application resolved
+  `@backstage/cli-module-*` releases that the 0.36 CLI cannot load. Remove the line when you move to 1.58.
+- **`git`** is needed wherever `yarn install` runs, the image build included: in `packages/backend/Dockerfile` of a new
+  application, add `git ca-certificates` to the `apt-get install` line, else the image build stops (`spawn git ENOENT`).
+- **First install.** Yarn builds each package from its repository and prints nothing meanwhile: allow several minutes.
+- **PostgreSQL** as the database (a new 1.57 application comes with SQLite, which the plugin does not support; a new
+  1.58 one with `embedded-postgres`). In `app-config.yaml`, for your own server:
+
+  ```yaml
+  backend:
+    database:
+      client: pg
+      connection:
+        host: ${POSTGRES_HOST}
+        port: ${POSTGRES_PORT}
+        user: ${POSTGRES_USER}
+        password: ${POSTGRES_PASSWORD}
+  ```
+- **`ldapts` 9.3.11** (a dependency of gcp-core) was published on 2026-12-22. A Yarn that holds back young releases
+  (`npmMinimalAgeGate`; `create-app` sets `3d`) refuses it until that delay has passed (2026-12-25 with 3 days,
+  2026-12-29 with 7). Until then, add `'ldapts@9.3.11'` to `npmPreapprovedPackages` in `.yarnrc.yml`.
+
 1. In the **root** `package.json`, add these lines to `resolutions` (keep yours). The packages refer to each other by
    version numbers that no registry has; without these lines `yarn install` fails on the first missing one. The
    gcp-core commit must be the one of the root `package.json` of this repository at `<sha>` (with several plugins of
@@ -176,10 +208,10 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 
 ```json
   "resolutions": {
-    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=4be78d5482e9d2a5581987c169142bd70a92b006",
-    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=4be78d5482e9d2a5581987c169142bd70a92b006",
-    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=4be78d5482e9d2a5581987c169142bd70a92b006",
-    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=4be78d5482e9d2a5581987c169142bd70a92b006",
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=1c2392f817414ce90439ce665e1d963b814e9332",
+    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=1c2392f817414ce90439ce665e1d963b814e9332",
+    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=1c2392f817414ce90439ce665e1d963b814e9332",
+    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=1c2392f817414ce90439ce665e1d963b814e9332",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection&commit=<sha>",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection-backend&commit=<sha>",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection-common&commit=<sha>",
@@ -190,7 +222,7 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 2. In `packages/backend/package.json`, add to `dependencies`:
 
 ```json
-    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=4be78d5482e9d2a5581987c169142bd70a92b006",
+    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=1c2392f817414ce90439ce665e1d963b814e9332",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection-backend&commit=<sha>"
 ```
 
@@ -222,8 +254,7 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 | `yarn install`: `Packing … failed`, and in the log file Yarn names, `Node … does not satisfy …` | Install and build with a Node of the range above |
 | `yarn install`: `Packing … failed`, and in that log, `prepack-git: the build of … failed` | The errors are above that line; check the commit you pinned passed CI |
 
-**To try it without cloud access**: use PostgreSQL (`backend.database.client: pg`; a new application comes with
-SQLite, which the plugin refuses) and copy `templates/app-config.example.yaml` as it is, with `mode: shadow`: no
+**To try it without cloud access**: configure PostgreSQL (above) and copy `templates/app-config.example.yaml` as it is, with `mode: shadow`: no
 `gcpCore` block is needed, and the backend warns about the keys whose environment variables are unset. The page is at
 `/gcp-spend` and answers once the signed-in user's `User` entity has `spec.profile.email`; with guest sign-in, also set
 `auth.providers.guest.userEntityRef` to that entity (the guest of a new application is `user:default/guest` in
