@@ -68,6 +68,7 @@ import {
   isWorkingState,
   readReferencedChannels,
   removeUnusedChannels,
+  viewRecipientChannels,
 } from './contactChannels';
 import type { NotificationChannelsClient } from './notificationChannelsClient';
 
@@ -94,6 +95,7 @@ export interface BudgetSyncDeps {
     | 'claimBudgetSync'
     | 'finishBudgetSync'
     | 'queueBudgetSync'
+    | 'budgetSyncStates'
   >;
   budgets: BudgetsClient;
   /** Alert contacts (#95), `mutationMode: api` only. */
@@ -143,7 +145,8 @@ export async function runBudgetSync(
   const runId = await deps.store.startJobRun(BUDGET_SYNC_JOB, deps.now());
   try {
     const shadow = deps.config.mode !== 'active' || deps.coreShadowMode;
-    if (!shadow) await queueSilencedBudgets(deps);
+    const run: RunDeps = { ...deps, auditFailures: { n: 0 } };
+    await checkRecipients(run, shadow);
     const due = await deps.outbox.dueBudgetSyncs(
       deps.now(),
       BUDGET_SYNC_BATCH,
@@ -156,7 +159,6 @@ export async function runBudgetSync(
       },
     );
     const counts = { synced: 0, shadow: 0, waiting: 0, failed: 0 };
-    const run: RunDeps = { ...deps, auditFailures: { n: 0 } };
     const failedProjects: string[] = [];
     for (const row of due) {
       // Claimed before any write: if the result below cannot be recorded, the row still backs off.
@@ -309,32 +311,110 @@ async function cleanUpChannels(
 }
 
 /**
- * The defaults the plugin disabled must not outlive the channels that replaced them, and nothing saves a project when a
- * channel is disabled, deleted or stops being verified: each run reads those channels, and queues the projects none of
- * them works for (all of them once the contacts are switched off), so their budget gets its defaults back.
+ * Nothing saves a project when its budget or a channel changes under the plugin (deleted, disabled, no longer verified,
+ * unlinked by hand, rewritten by an instance of an older version): each run compares what the budget of each project
+ * with alert recipients really has with what is wanted, and queues the project when they differ, or when Monitoring or
+ * the budget cannot be read (not known is not healthy; the sync then says `FAILED` and brings the default recipients
+ * back). A budget with no one left to alert is queued whatever its sync state, another difference unless a sync is
+ * already waiting to be retried. Shadow mode only reports.
  */
-async function queueSilencedBudgets(deps: BudgetSyncDeps): Promise<void> {
+async function checkRecipients(deps: RunDeps, shadow: boolean): Promise<void> {
   if (deps.config.mutationMode !== 'api') return;
-  try {
-    const off = (await deps.contacts.list()).filter(c => c.defaultsOffChannels);
-    if (off.length === 0) return;
-    const project = contactsProject(deps.config);
-    const working = new Set(
-      (project ? await deps.channels.listEmail(project) : [])
-        .filter(c => isWorkingState(channelStateOf(c)))
-        .map(c => notificationChannelId(c.name!)),
+  const unread = (what: string) => (e: unknown) => {
+    deps.logger.warn(
+      `${BUDGET_SYNC_JOB}: ${what} not read, alert recipients not verified: ${errorSummary(
+        e,
+      )}`,
     );
-    for (const c of off) {
-      if (
-        !c.defaultsOffChannels!.some(n => working.has(notificationChannelId(n)))
-      ) {
-        await deps.outbox.queueBudgetSync(c.projectId, deps.now());
+    return undefined;
+  };
+  try {
+    const candidates = [];
+    for (const contacts of await deps.contacts.list()) {
+      const { emails, channelRefs, defaultsOffChannels } = contacts;
+      if (!emails.length && !channelRefs.length && !defaultsOffChannels) {
+        continue;
+      }
+      const policy = await deps.store.getPolicy(contacts.projectId);
+      const budget = policy?.budgetResourceName ?? undefined;
+      // Without a recorded budget there is nothing to compare: the save that asked is still queued.
+      if (policy && (budget || defaultsOffChannels)) {
+        candidates.push({ contacts, budget });
+      }
+    }
+    if (candidates.length === 0) return;
+    const project = contactsProject(deps.config);
+    const view = project
+      ? await viewRecipientChannels(
+          await channelContext(deps, project, shadow),
+          deps.config.alerts.contacts!.allowedDomains,
+        ).catch(unread('notification channels'))
+      : undefined;
+    const listings = new Map<
+      string,
+      Map<string, CloudBillingBudget> | undefined
+    >();
+    const budgetNamed = async (name: string) => {
+      const account = billingAccountIdOf(name)!;
+      if (!listings.has(account)) {
+        const listed = await deps.budgets
+          .listAll(account)
+          .catch(unread('budgets'));
+        listings.set(account, listed && new Map(listed.map(b => [b.name!, b])));
+      }
+      const listing = listings.get(account);
+      return { read: !!listing, budget: listing?.get(name) };
+    };
+    const states = new Map(
+      (
+        await deps.outbox.budgetSyncStates(
+          candidates.map(c => c.contacts.projectId),
+        )
+      ).map(s => [s.projectId, s.status]),
+    );
+    for (const { contacts, budget: name } of candidates) {
+      const { projectId, emails, channelRefs, defaultsOffChannels } = contacts;
+      // Switched off: only the default recipients are left to give back.
+      let differs = !!defaultsOffChannels;
+      let silent = differs;
+      if (project) {
+        const found = name && view ? await budgetNamed(name) : undefined;
+        if (!view || !found?.read || !found.budget) {
+          differs = true;
+        } else {
+          const rule = found.budget.notificationsRule;
+          const linked = new Set(
+            (rule?.monitoringNotificationChannels ?? []).map(
+              notificationChannelId,
+            ),
+          );
+          const wanted = view.wanted(emails, channelRefs);
+          differs = wanted.absent || wanted.ids.some(id => !linked.has(id));
+          silent =
+            (!!rule?.disableDefaultIamRecipients &&
+              !rule.enableProjectLevelRecipients &&
+              ![...linked].some(id => view.working.has(id))) ||
+            (!!defaultsOffChannels &&
+              !defaultsOffChannels.some(n =>
+                view.working.has(notificationChannelId(n)),
+              ));
+        }
+      }
+      if (!differs && !silent) continue;
+      if (shadow) {
+        deps.logger.warn(
+          `${BUDGET_SYNC_JOB}: ${projectId}: the budget could not be verified to carry the alert recipients wanted (shadow mode: nothing written)`,
+        );
+        continue;
+      }
+      const status = states.get(projectId);
+      if (silent || (status !== 'PENDING' && status !== 'FAILED')) {
+        await deps.outbox.queueBudgetSync(projectId, deps.now());
       }
     }
   } catch (e) {
-    // Not known either way: the budgets stay as they are until the channels can be read.
     deps.logger.warn(
-      `${BUDGET_SYNC_JOB}: channels of the budgets without default recipients not checked, retried next run: ${errorSummary(
+      `${BUDGET_SYNC_JOB}: alert recipients of the budgets not checked, retried next run: ${errorSummary(
         e,
       )}`,
     );
@@ -405,10 +485,15 @@ async function planChannels(
       linked: contacts.linkedChannels,
       desired,
     });
+    const asked = new Set(desired.map(notificationChannelId));
+    const foreign = {
+      foreignChannels: merge.foreign,
+      foreignChannelIds: merge.channels
+        .map(notificationChannelId)
+        .filter(id => !asked.has(id)),
+    };
     if (desired.length > 0 && merge.channels.length > MAX_ALERT_CHANNELS) {
-      await deps.contacts.recordSync(projectId, {
-        foreignChannels: merge.foreign,
-      });
+      await deps.contacts.recordSync(projectId, foreign);
       return released(
         new GcpCoreError(
           'CONFLICT',
@@ -418,13 +503,25 @@ async function planChannels(
     }
     const working = [...ensured.working, ...referred.working];
     const off = contacts.disableDefaults && working.length > 0;
-    // Given back when the plugin had disabled them, and never left off on a budget with no one else to alert.
+    // Given back when the plugin had disabled them, and never left off on a budget with no one else known to work.
+    const offByOthers =
+      !off &&
+      !contacts.defaultsOffChannels &&
+      !!rule?.disableDefaultIamRecipients &&
+      !rule.enableProjectLevelRecipients;
+    const heard = new Set(working.map(notificationChannelId));
+    if (offByOthers && merge.foreign > 0) {
+      for (const c of await deps.channels.listEmail(project)) {
+        if (isWorkingState(channelStateOf(c))) {
+          heard.add(notificationChannelId(c.name!));
+        }
+      }
+    }
     const giveBack =
       !off &&
       (!!contacts.defaultsOffChannels ||
-        (!!rule?.disableDefaultIamRecipients &&
-          merge.channels.length === 0 &&
-          !rule.enableProjectLevelRecipients));
+        (offByOthers &&
+          !merge.channels.some(n => heard.has(notificationChannelId(n)))));
     const problems = [
       ...(referred.unusable
         ? [
@@ -450,7 +547,7 @@ async function planChannels(
         deps.contacts.recordSync(projectId, {
           linkedChannels: merge.linkedAfter,
           channelStates: { ...ensured.states, ...referred.states },
-          foreignChannels: merge.foreign,
+          ...foreign,
           ...(off ? {} : { defaultsOffChannels: null }),
         }),
       error: problems.length
@@ -687,6 +784,8 @@ async function syncApi(
           !!topic &&
           topic !== read.notificationsRule?.pubsubTopic;
         const rule = notificationsToWrite(read, channels, writesTopic && topic);
+        if (recipientsDiffer(read, channels))
+          details.recipientsRewritten = true;
         const written = describeWrite(desired, read, fields, writesTopic);
         details.changes = written.changes;
         const notes = [
@@ -784,6 +883,17 @@ function withContacts(
     : desired;
 }
 
+const defaultsDiffer = (read: CloudBillingBudget, plan: ChannelPlan) =>
+  plan.defaults !== undefined &&
+  plan.defaults !== !!read.notificationsRule?.disableDefaultIamRecipients;
+
+/** Whether the channels or the default recipients of the budget are not those planned. */
+const recipientsDiffer = (read: CloudBillingBudget, plan: ChannelPlan) =>
+  !sameChannels(
+    read.notificationsRule?.monitoringNotificationChannels ?? [],
+    plan.channels,
+  ) || defaultsDiffer(read, plan);
+
 /**
  * The notification rule to write on an existing budget, or undefined when it stays: everything read from it, with the
  * topic to add and the planned channels, so what someone else set on it stays.
@@ -794,14 +904,8 @@ function notificationsToWrite(
   topic: string | false | undefined,
 ): CloudBillingBudget['notificationsRule'] {
   const current = read.notificationsRule ?? {};
-  const channels = !sameChannels(
-    current.monitoringNotificationChannels ?? [],
-    plan.channels,
-  );
-  const defaults =
-    plan.defaults !== undefined &&
-    plan.defaults !== !!current.disableDefaultIamRecipients;
-  if (!topic && !channels && !defaults) return undefined;
+  const defaults = defaultsDiffer(read, plan);
+  if (!topic && !recipientsDiffer(read, plan)) return undefined;
   const { monitoringNotificationChannels: _channels, ...others } = current;
   return {
     ...others,

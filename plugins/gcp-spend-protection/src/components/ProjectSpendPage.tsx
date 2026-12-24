@@ -276,9 +276,7 @@ export function ProjectSpendPage() {
           project={editingProject}
           settings={settings}
           onClose={() => setEditing(undefined)}
-          onSaved={() => {
-            load(true);
-          }}
+          onSaved={() => load(true)}
         />
       )}
     </Box>

@@ -199,9 +199,8 @@ const RECIPIENT_REFUSALS = {
   domain_not_accepted: 'is not of an accepted domain',
   too_many: `a budget takes at most ${MAX_ALERT_CHANNELS} e-mail channels, those not added here included`,
   not_offered: 'alert contacts are not offered by this configuration',
-  unknown_channel:
-    'is not an e-mail notification channel of the channel project',
-  managed_channel: 'is a channel of this plugin: add its address instead',
+  unusable_channel:
+    'cannot be used: give the name of an e-mail channel of the channel project that may be linked',
   no_recipient:
     'the default recipients are disabled only with an alert contact or channel',
   no_working_recipient:
@@ -218,6 +217,8 @@ interface Refusal {
   field: RecipientField;
   reason: keyof typeof RECIPIENT_REFUSALS;
   index?: number;
+  /** For the backend log only. */
+  cause?: string;
 }
 
 function refuseRecipients(res: express.Response, refusal: Refusal) {
@@ -285,21 +286,22 @@ async function checkRecipients(
     );
     const next = new Map<string, string>();
     for (const [index, value] of body.alertChannels.entries()) {
-      const refused = (reason: Refusal['reason']): Refusal => ({
+      const refused = (cause: string): Refusal => ({
         ok: false,
         field: 'alertChannels',
-        reason,
+        reason: 'unusable_channel',
         index,
+        cause,
       });
       const id = referencedChannelId(value, contacts.channelProject);
-      if (!id) return refused('unknown_channel');
+      if (!id) return refused('not a channel name of the channel project');
       // A channel already referred to is not asked again: one deleted since never blocks another change.
       let name = kept.get(id);
       if (!name) {
         const channel = (await channelsById()).get(id);
-        if (!channel) return refused('unknown_channel');
-        const reason = referenceRefusal(channel, domains);
-        if (reason) return refused(reason);
+        if (!channel) return refused('no such e-mail channel');
+        const cause = referenceRefusal(channel, domains);
+        if (cause) return refused(cause);
         name = channel.name!;
       }
       next.set(id, name);
@@ -308,7 +310,11 @@ async function checkRecipients(
   }
 
   let emails = before.emails;
-  const others = (stored?.foreignChannels ?? 0) + channelRefs.length;
+  // A referred channel that is already on the budget counts once.
+  const onBudget = new Set(stored?.foreignChannelIds ?? []);
+  const others =
+    (stored?.foreignChannels ?? 0) +
+    channelRefs.filter(n => !onBudget.has(notificationChannelId(n))).length;
   if (body.alertContacts) {
     const check = checkAlertContacts(body.alertContacts, domains, others);
     if (!check.ok) {
@@ -769,7 +775,14 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
               'FORBIDDEN',
               'gcp.spend.admin.manage is required to change the default recipients',
             );
-          } else refuseRecipients(res, check);
+          } else {
+            if (check.cause) {
+              deps.logger.info(
+                `${projectId}: notification channel refused: ${check.cause}`,
+              );
+            }
+            refuseRecipients(res, check);
+          }
           return;
         }
         if (check.changed) {

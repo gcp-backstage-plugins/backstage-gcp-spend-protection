@@ -91,6 +91,8 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
     lookup?: () => Promise<{ projectNumber?: string } | undefined>;
     url?: string;
     simulated?: boolean;
+    /** Alert contacts on, with these channels kept from one run to the next. */
+    channels?: ReturnType<typeof createSimulatedNotificationChannelsClient>;
   }
 
   async function run(over: RunOptions = {}) {
@@ -99,6 +101,16 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
       currency: 'EUR',
       billingAccountId: ACCOUNT,
       pubsub: { topic: TOPIC },
+      ...(over.channels
+        ? {
+            alerts: {
+              contacts: {
+                channelProject: 'demo-project-009',
+                allowedDomains: ['example.com'],
+              },
+            },
+          }
+        : {}),
       budgets: {
         ...(over.adopt
           ? { adopt: [{ projectId: P, budget: over.adopt }] }
@@ -116,7 +128,7 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
       outbox,
       budgets,
       contacts: createContactsStore(knex),
-      channels: createSimulatedNotificationChannelsClient(),
+      channels: over.channels ?? createSimulatedNotificationChannelsClient(),
       channelRecords: createChannelStore(knex),
       installationUrl: over.url ?? 'https://portal.example.com',
       simulatedClients: over.simulated ?? false,
@@ -659,6 +671,66 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
       expect(await run({ adopt: nameOf('theirs') })).toMatchObject({
         synced: 1,
       });
+    });
+  });
+
+  describe('the every-run repair of the alert recipients (#112) never writes on a budget not the plugin\u2019s', () => {
+    const contacts = () =>
+      createContactsStore(knex).setEmails(
+        P,
+        ['ana@example.com'],
+        'owner@example.com',
+        at(clock),
+      );
+
+    it.each<[string, () => Promise<void>]>([
+      [
+        'recorded without proof',
+        async () => {
+          hand('theirs');
+          await store.setBudgetResource(P, nameOf('theirs'), null);
+        },
+      ],
+      [
+        'recorded, and tracking more than the project',
+        async () => {
+          hand('theirs', {
+            budgetFilter: {
+              projects: [`projects/${P}`, 'projects/demo-project-003'],
+            },
+          });
+          await store.setBudgetResource(P, nameOf('theirs'), null);
+        },
+      ],
+    ])('%s', async (_, given) => {
+      await knex('spend_alert_channels').del();
+      const channels = createSimulatedNotificationChannelsClient();
+      await save(500);
+      await given();
+      await contacts();
+      const before = JSON.stringify(read('theirs'));
+      await run({ channels });
+      await run({ channels, later: 24 * 60 });
+      expect(writes()).toEqual([]);
+      expect(JSON.stringify(read('theirs'))).toBe(before);
+      expect(channels.calls.filter(c => !c.startsWith('list'))).toEqual([]);
+      expect((await state()).status).toBe('FAILED');
+    });
+
+    it('a budget the configuration adopts gets its link back after a console change', async () => {
+      await knex('spend_alert_channels').del();
+      const channels = createSimulatedNotificationChannelsClient();
+      hand('theirs');
+      await save(500);
+      await contacts();
+      await run({ channels, adopt: nameOf('theirs') });
+      read('theirs').notificationsRule!.monitoringNotificationChannels = [];
+      expect(await run({ channels, adopt: nameOf('theirs') })).toMatchObject({
+        synced: 1,
+      });
+      expect(
+        read('theirs').notificationsRule?.monitoringNotificationChannels,
+      ).toHaveLength(1);
     });
   });
 });

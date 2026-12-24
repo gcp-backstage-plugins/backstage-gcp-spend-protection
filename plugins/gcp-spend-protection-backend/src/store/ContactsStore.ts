@@ -23,6 +23,8 @@ export interface AlertContacts {
   channelStates: Record<string, ContactState>;
   /** Channels of the budget that no contact asked for, as of the latest sync. */
   foreignChannels: number;
+  /** Their ids: one that is then referred to counts once. */
+  foreignChannelIds: string[];
   /** Existing channels the project refers to (#100), by full name: linked, never changed nor deleted. */
   channelRefs: string[];
   /** FinOps asked to disable the budget's default billing recipients. */
@@ -50,6 +52,7 @@ export interface ContactsStore {
         | 'linkedChannels'
         | 'channelStates'
         | 'foreignChannels'
+        | 'foreignChannelIds'
         | 'defaultsOffChannels'
       >
     >,
@@ -62,6 +65,7 @@ const toContacts = (r: any): AlertContacts => ({
   linkedChannels: r.linked_channels,
   channelStates: r.channel_states,
   foreignChannels: Number(r.foreign_channels),
+  foreignChannelIds: r.foreign_channel_ids,
   channelRefs: r.channel_refs,
   disableDefaults: r.disable_defaults,
   defaultsOffChannels: r.defaults_off_channels,
@@ -123,6 +127,9 @@ export function createContactsStore(knex: Knex): ContactsStore {
           : {}),
         ...(result.foreignChannels !== undefined
           ? { foreign_channels: result.foreignChannels }
+          : {}),
+        ...(result.foreignChannelIds
+          ? { foreign_channel_ids: JSON.stringify(result.foreignChannelIds) }
           : {}),
         ...(result.defaultsOffChannels !== undefined
           ? {

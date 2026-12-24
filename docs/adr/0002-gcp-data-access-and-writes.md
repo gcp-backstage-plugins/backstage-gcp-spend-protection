@@ -131,7 +131,8 @@ neither orphans a link nor takes over someone else's.
 No write path is added: the same budget `notificationsRule` patch carries referred channels of the channel project (read,
 linked and unlinked, never changed nor deleted) and `disableDefaultIamRecipients`. The API reference asks a budget with
 threshold rules to keep at least one e-mail option ([NotificationsRule](https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets#NotificationsRule),
-discovery document revision 20261214, read 2026-12-24), and a channel can stop working with no save: the plugin records
-the working channels for which it disabled the defaults, reads them at every `budget-sync` run, and queues the project
-when none works, so the defaults come back. Whether a channel delivers is what Monitoring says (`enabled`,
+discovery document revision 20261214, read 2026-12-24), and a channel or a budget can change with no save: every
+`budget-sync` run compares each budget with recipients (`budgets.list`) with the channels Monitoring shows, and queues
+the project when they differ, when either cannot be read, or when no one is left to alert, so the links are made again
+and the defaults come back (#112). Whether a channel delivers is what Monitoring says (`enabled`,
 `verificationStatus`).
