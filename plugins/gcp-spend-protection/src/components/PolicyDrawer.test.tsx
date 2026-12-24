@@ -416,12 +416,7 @@ describe('PolicyDrawer alert contacts', () => {
 
   it('sends the typed addresses, one per line or comma separated', async () => {
     const api = fakeApi();
-    renderDrawer(
-      api,
-      project({ alertContacts: [] }),
-      jest.fn(),
-      withContacts,
-    );
+    renderDrawer(api, project({ alertContacts: [] }), jest.fn(), withContacts);
     await userEvent.type(
       field(),
       'ana@example.com, bob@example.com{Enter}{Enter}',
@@ -481,12 +476,7 @@ describe('PolicyDrawer alert contacts', () => {
         );
       }),
     });
-    renderDrawer(
-      api,
-      project({ alertContacts: [] }),
-      jest.fn(),
-      withContacts,
-    );
+    renderDrawer(api, project({ alertContacts: [] }), jest.fn(), withContacts);
     await userEvent.type(field(), 'a@other.test');
     await save();
     expect(field()).toHaveAttribute('aria-invalid', 'true');
@@ -502,4 +492,113 @@ describe('PolicyDrawer alert contacts', () => {
     renderDrawer(fakeApi(), project({ alertContacts }), jest.fn(), s);
     expect(screen.queryByLabelText(/alert contacts/i)).not.toBeInTheDocument();
   });
+});
+
+describe('PolicyDrawer existing channels and default recipients', () => {
+  const admin: SpendSettings = {
+    ...settings,
+    canManage: true,
+    alertContacts: { enabled: true, allowedDomains: ['example.com'], max: 5 },
+  };
+  const owner: SpendSettings = { ...admin, canManage: false };
+  const TEAM = 'projects/demo-project-001/notificationChannels/team';
+  const channels = () =>
+    screen.getByLabelText(/existing notification channel/i);
+  const off = () =>
+    screen.queryByRole('checkbox', { name: /stop e-mailing the billing/i });
+  const save = () =>
+    userEvent.click(screen.getByRole('button', { name: /save/i }));
+  const stored = {
+    alertContacts: [],
+    alertChannels: [],
+    disableDefaultRecipients: false,
+    defaultRecipientsDisabled: false,
+  };
+
+  it('sends the channel names, and the switch for FinOps, only once edited', async () => {
+    const api = fakeApi();
+    renderDrawer(api, project(stored), jest.fn(), admin);
+    await userEvent.type(channels(), TEAM);
+    await userEvent.click(off()!);
+    await save();
+    expect(api.updatePolicy).toHaveBeenCalledWith(
+      'demo-project-001',
+      expect.objectContaining({
+        alertChannels: [TEAM],
+        disableDefaultRecipients: true,
+      }),
+    );
+  });
+
+  it('sends neither when they were not edited', async () => {
+    const api = fakeApi();
+    renderDrawer(
+      api,
+      project({ ...stored, alertChannels: [{ name: TEAM, state: 'ACTIVE' }] }),
+      jest.fn(),
+      admin,
+    );
+    expect(channels()).toHaveValue(TEAM);
+    await save();
+    const [, change] = api.updatePolicy.mock.calls[0];
+    expect(change).not.toHaveProperty('alertChannels');
+    expect(change).not.toHaveProperty('disableDefaultRecipients');
+  });
+
+  it('gives the owner no switch, and says what FinOps chose', () => {
+    renderDrawer(
+      fakeApi(),
+      project({
+        ...stored,
+        disableDefaultRecipients: true,
+        defaultRecipientsDisabled: true,
+      }),
+      jest.fn(),
+      owner,
+    );
+    expect(off()).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/billing account administrators.*do not receive/i),
+    ).toBeInTheDocument();
+  });
+
+  it('says when the default recipients are kept although FinOps disabled them', () => {
+    renderDrawer(
+      fakeApi(),
+      project({ ...stored, disableDefaultRecipients: true }),
+      jest.fn(),
+      admin,
+    );
+    expect(screen.getByText(/still receive/i)).toBeInTheDocument();
+  });
+
+  it('says which channels receive nothing', () => {
+    renderDrawer(
+      fakeApi(),
+      project({ ...stored, alertChannels: [{ name: TEAM, state: 'MISSING' }] }),
+      jest.fn(),
+      admin,
+    );
+    expect(screen.getByText(/team receives nothing/i)).toBeInTheDocument();
+  });
+
+  it.each(['alertChannels', 'disableDefaultRecipients'])(
+    'shows the refusal of %s next to the recipients',
+    async field => {
+      const api = fakeApi({
+        updatePolicy: jest.fn(async () => {
+          throw new GcpSpendApiError(
+            400,
+            'INVALID_REQUEST',
+            `${field}: refused for this reason`,
+            { field },
+          );
+        }),
+      });
+      renderDrawer(api, project(stored), jest.fn(), admin);
+      await userEvent.type(channels(), TEAM);
+      await save();
+      expect(screen.getByText('refused for this reason')).toBeInTheDocument();
+    },
+  );
 });

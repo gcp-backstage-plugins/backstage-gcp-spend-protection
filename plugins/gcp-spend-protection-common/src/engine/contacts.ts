@@ -50,6 +50,25 @@ export function checkAlertContacts(
   return { ok: true, addresses: [...addresses] };
 }
 
+/**
+ * The channel id of a reference typed as a channel name of the channel project (by id, or by number as Google may name
+ * it), or undefined. Channels of other projects are not accepted.
+ * @public
+ */
+export function referencedChannelId(
+  value: string,
+  channelProject: string,
+): string | undefined {
+  const match =
+    /^projects\/([a-z0-9-]+)\/notificationChannels\/([A-Za-z0-9_-]+)$/.exec(
+      value.trim(),
+    );
+  if (!match || (match[1] !== channelProject && !/^\d+$/.test(match[1]))) {
+    return undefined;
+  }
+  return match[2];
+}
+
 /** @public */
 export interface BudgetChannelsMerge {
   /** What the budget should carry. */

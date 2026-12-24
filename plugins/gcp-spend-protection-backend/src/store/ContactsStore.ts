@@ -1,8 +1,17 @@
 /** Alert contacts of the projects (issue #95). Addresses stay in this table: no log, audit row or error carries one. */
 import { Knex } from 'knex';
 
-/** `ACTIVE`: the channel type asks for no verification. */
-export type ContactState = 'ACTIVE' | 'VERIFIED' | 'UNVERIFIED' | 'DISABLED';
+/**
+ * `ACTIVE`: the channel type asks for no verification. `MISSING` and `NOT_ACCEPTED`: a referred channel that is gone,
+ * or that may not be linked (the plugin's own, or an address of a domain not accepted).
+ */
+export type ContactState =
+  | 'ACTIVE'
+  | 'VERIFIED'
+  | 'UNVERIFIED'
+  | 'DISABLED'
+  | 'MISSING'
+  | 'NOT_ACCEPTED';
 
 export interface AlertContacts {
   projectId: string;
@@ -10,10 +19,16 @@ export interface AlertContacts {
   emails: string[];
   /** Channels the budget-sync job added to the project's budget. */
   linkedChannels: string[];
-  /** State of each address' channel as of the latest sync. */
+  /** State of each address' and each referred channel's channel as of the latest sync. */
   channelStates: Record<string, ContactState>;
   /** Channels of the budget that no contact asked for, as of the latest sync. */
   foreignChannels: number;
+  /** Existing channels the project refers to (#100), by full name: linked, never changed nor deleted. */
+  channelRefs: string[];
+  /** FinOps asked to disable the budget's default billing recipients. */
+  disableDefaults: boolean;
+  /** While the plugin has them disabled: the working channels that alert instead. Null otherwise. */
+  defaultsOffChannels: string[] | null;
 }
 
 export interface ContactsStore {
@@ -24,6 +39,7 @@ export interface ContactsStore {
     emails: string[],
     updatedBy: string,
     at: Date,
+    options?: Partial<Pick<AlertContacts, 'channelRefs' | 'disableDefaults'>>,
   ): Promise<void>;
   /** What a sync did; the addresses themselves are never written back (a newer save wins). */
   recordSync(
@@ -31,7 +47,10 @@ export interface ContactsStore {
     result: Partial<
       Pick<
         AlertContacts,
-        'linkedChannels' | 'channelStates' | 'foreignChannels'
+        | 'linkedChannels'
+        | 'channelStates'
+        | 'foreignChannels'
+        | 'defaultsOffChannels'
       >
     >,
   ): Promise<void>;
@@ -43,6 +62,9 @@ const toContacts = (r: any): AlertContacts => ({
   linkedChannels: r.linked_channels,
   channelStates: r.channel_states,
   foreignChannels: Number(r.foreign_channels),
+  channelRefs: r.channel_refs,
+  disableDefaults: r.disable_defaults,
+  defaultsOffChannels: r.defaults_off_channels,
 });
 
 export function createContactsStore(knex: Knex): ContactsStore {
@@ -58,7 +80,14 @@ export function createContactsStore(knex: Knex): ContactsStore {
       if (projectIds) q.whereIn('project_id', projectIds);
       return (await q).map(toContacts);
     },
-    async setEmails(projectId, emails, updatedBy, at) {
+    async setEmails(projectId, emails, updatedBy, at, options = {}) {
+      const { channelRefs, disableDefaults } = options;
+      const recipients = {
+        ...(channelRefs ? { channel_refs: JSON.stringify(channelRefs) } : {}),
+        ...(disableDefaults === undefined
+          ? {}
+          : { disable_defaults: disableDefaults }),
+      };
       try {
         await knex('spend_alert_contacts')
           .insert({
@@ -66,9 +95,15 @@ export function createContactsStore(knex: Knex): ContactsStore {
             emails: JSON.stringify(emails),
             updated_by: updatedBy,
             updated_at: at,
+            ...recipients,
           })
           .onConflict('project_id')
-          .merge(['emails', 'updated_by', 'updated_at']);
+          .merge([
+            'emails',
+            'updated_by',
+            'updated_at',
+            ...Object.keys(recipients),
+          ]);
       } catch (e) {
         // A Knex error quotes the statement with its values: only the database's error code goes on to the logs.
         throw new Error(
@@ -88,6 +123,13 @@ export function createContactsStore(knex: Knex): ContactsStore {
           : {}),
         ...(result.foreignChannels !== undefined
           ? { foreign_channels: result.foreignChannels }
+          : {}),
+        ...(result.defaultsOffChannels !== undefined
+          ? {
+              defaults_off_channels:
+                result.defaultsOffChannels &&
+                JSON.stringify(result.defaultsOffChannels),
+            }
           : {}),
       };
       if (Object.keys(columns).length === 0) return;

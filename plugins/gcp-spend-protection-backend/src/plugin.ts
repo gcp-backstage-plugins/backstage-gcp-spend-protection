@@ -148,6 +148,14 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           }
         };
 
+        const channels =
+          deps.gcpCore.settings.clientsMode === 'google'
+            ? createGoogleNotificationChannelsClient({
+                http: deps.gcpCore.http,
+              })
+            : createSimulatedNotificationChannelsClient();
+
+        const channelProject = config && contactsProject(config);
         const router = Router();
         router.get('/v1/health', (_req, res) => {
           res.json({ status: 'ok' });
@@ -171,13 +179,14 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             },
             environments: config?.environments ?? {},
             writes: createTransactionalWrites(knex),
-            contacts:
-              config && contactsProject(config)
-                ? {
-                    allowedDomains: config.alerts.contacts!.allowedDomains,
-                    store: contacts,
-                  }
-                : undefined,
+            contacts: channelProject
+              ? {
+                  allowedDomains: config!.alerts.contacts!.allowedDomains,
+                  store: contacts,
+                  channelProject,
+                  listChannels: () => channels.listEmail(channelProject, 'UX'),
+                }
+              : undefined,
           }),
         );
 
@@ -186,13 +195,6 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           deps.gcpCore.settings.clientsMode === 'google'
             ? createGoogleBudgetsClient({ http: deps.gcpCore.http })
             : createSimulatedBudgetsClient();
-        const channels =
-          deps.gcpCore.settings.clientsMode === 'google'
-            ? createGoogleNotificationChannelsClient({
-                http: deps.gcpCore.http,
-              })
-            : createSimulatedNotificationChannelsClient();
-
         const pubsub = config?.pubsub;
         if (pubsub?.enabled) {
           if (pubsub.expectedAudience && pubsub.expectedServiceAccount) {

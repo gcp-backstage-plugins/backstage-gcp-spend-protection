@@ -31,6 +31,32 @@ const WHOLE = /^\s*\d+\s*$/;
 
 type Result = { kind: 'ok' | 'error'; text: string };
 
+/** Why a channel receives nothing; a working or not yet synced one says nothing. */
+const SILENT: Record<string, string> = {
+  UNVERIFIED: 'its notification channel is not verified',
+  DISABLED: 'its notification channel is disabled',
+  MISSING: 'the notification channel no longer exists',
+  NOT_ACCEPTED: 'the notification channel is not allowed',
+};
+
+const lines = (text: string) => text.split(/[\s,;]+/).filter(Boolean);
+const RECIPIENT_FIELDS = [
+  'alertContacts',
+  'alertChannels',
+  'disableDefaultRecipients',
+];
+
+/** What the budget does now with its default recipients, as of the latest sync. */
+function defaultRecipientsText(project: ProjectSpend): string {
+  const who = 'The billing account administrators and users';
+  if (project.defaultRecipientsDisabled) {
+    return `${who} do not receive these alerts. They get them back if no contact or channel works.`;
+  }
+  return project.disableDefaultRecipients
+    ? `${who} still receive these alerts until the change is synced with a contact or channel that works.`
+    : `${who} receive these alerts too.`;
+}
+
 export function PolicyDrawer(props: {
   project: ProjectSpend;
   settings: SpendSettings;
@@ -67,6 +93,12 @@ export function PolicyDrawer(props: {
   const storedContacts = (offered ?? []).map(c => c.email).join('\n');
   const [contacts, setContacts] = useState(storedContacts);
   const [contactsError, setContactsError] = useState<string>();
+  const storedChannels = (project.alertChannels ?? [])
+    .map(c => c.name)
+    .join('\n');
+  const [channels, setChannels] = useState(storedChannels);
+  const storedDisable = project.disableDefaultRecipients ?? false;
+  const [disableDefaults, setDisableDefaults] = useState(storedDisable);
   const [fieldError, setFieldError] = useState<string>();
   const [result, setResult] = useState<Result>();
   const [busy, setBusy] = useState(false);
@@ -123,7 +155,13 @@ export function PolicyDrawer(props: {
       pacingEnabled: pacing,
       // Sent only when edited: an untouched field never overwrites what someone else saved meanwhile.
       ...(offered && contacts !== storedContacts
-        ? { alertContacts: contacts.split(/[\s,;]+/).filter(Boolean) }
+        ? { alertContacts: lines(contacts) }
+        : {}),
+      ...(offered && channels !== storedChannels
+        ? { alertChannels: lines(channels) }
+        : {}),
+      ...(offered && disableDefaults !== storedDisable
+        ? { disableDefaultRecipients: disableDefaults }
         : {}),
     };
     try {
@@ -149,9 +187,9 @@ export function PolicyDrawer(props: {
         setFieldError(guardrailMessage(String(e.details?.reason ?? e.code)));
       } else if (
         e instanceof GcpSpendApiError &&
-        e.details?.field === 'alertContacts'
+        RECIPIENT_FIELDS.includes(String(e.details?.field))
       ) {
-        setContactsError(e.message.replace(/^alertContacts: /, ''));
+        setContactsError(e.message.replace(`${e.details?.field}: `, ''));
       } else if (e instanceof GcpSpendApiError) {
         setResult({ kind: 'error', text: e.message });
       } else {
@@ -307,10 +345,10 @@ export function PolicyDrawer(props: {
                   />
                   <Text as="p" id={`${titleId}-c`} variant="body-small">
                     One per line, at most {settings.alertContacts.max} on a
-                    budget, of {settings.alertContacts.allowedDomains.join(', ')}
-                    . Each receives the budget's alert e-mails: add only people
-                    who expect them. The default billing recipients keep
-                    receiving them too.
+                    budget, of{' '}
+                    {settings.alertContacts.allowedDomains.join(', ')}. Each
+                    receives the budget's alert e-mails: add only people who
+                    expect them.
                   </Text>
                   {contactsError && (
                     <div id={`${titleId}-ce`}>
@@ -321,17 +359,42 @@ export function PolicyDrawer(props: {
                       />
                     </div>
                   )}
-                  {offered
-                    .filter(
-                      c => c.state === 'UNVERIFIED' || c.state === 'DISABLED',
-                    )
+                  <TextAreaField
+                    label="Existing notification channels (names)"
+                    value={channels}
+                    onChange={setChannels}
+                    aria-describedby={`${titleId}-ch`}
+                  />
+                  <Text as="p" id={`${titleId}-ch`} variant="body-small">
+                    One per line, as projects/…/notificationChannels/…: e-mail
+                    channels that already exist in the channel project. They are
+                    linked, never changed, and count in the same limit.
+                  </Text>
+                  {isFinOps && (
+                    <Checkbox
+                      isSelected={disableDefaults}
+                      onChange={setDisableDefaults}
+                    >
+                      Stop e-mailing the billing account administrators and
+                      users
+                    </Checkbox>
+                  )}
+                  <Text as="p" variant="body-small">
+                    {defaultRecipientsText(project)}
+                  </Text>
+                  {[
+                    ...offered.map(c => ({ id: c.email, state: c.state })),
+                    ...(project.alertChannels ?? []).map(c => ({
+                      id: c.name,
+                      state: c.state,
+                    })),
+                  ]
+                    .filter(c => c.state && SILENT[c.state])
                     .map(c => (
                       <Alert
-                        key={c.email}
+                        key={c.id}
                         status="warning"
-                        title={`${c.email} receives nothing: its notification channel is ${
-                          c.state === 'DISABLED' ? 'disabled' : 'not verified'
-                        }.`}
+                        title={`${c.id} receives nothing: ${SILENT[c.state!]}.`}
                       />
                     ))}
                 </Flex>

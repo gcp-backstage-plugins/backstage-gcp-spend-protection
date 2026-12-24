@@ -52,8 +52,11 @@ import { shadowWriteKeepingWrites } from '../util/shadowWriteKeepingWrites';
 import type { BudgetsClient } from './budgetsClient';
 import {
   ChannelWriteContext,
+  channelStateOf,
   ensureContactChannels,
   installationOf,
+  isWorkingState,
+  readReferencedChannels,
   removeUnusedChannels,
 } from './contactChannels';
 import type { NotificationChannelsClient } from './notificationChannelsClient';
@@ -70,7 +73,8 @@ export interface BudgetSyncDeps {
   >;
   outbox: Pick<
     OutboxStore,
-    'dueBudgetSyncs' | 'claimBudgetSync' | 'finishBudgetSync'
+    
+    'dueBudgetSyncs' | 'claimBudgetSync' | 'finishBudgetSync' | 'queueBudgetSync'
   >;
   budgets: BudgetsClient;
   /** Alert contacts (#95), `mutationMode: api` only. */
@@ -118,6 +122,7 @@ export async function runBudgetSync(
   const runId = await deps.store.startJobRun(BUDGET_SYNC_JOB, deps.now());
   try {
     const shadow = deps.config.mode !== 'active' || deps.coreShadowMode;
+    if (!shadow) await queueSilencedBudgets(deps);
     const due = await deps.outbox.dueBudgetSyncs(
       deps.now(),
       BUDGET_SYNC_BATCH,
@@ -271,43 +276,97 @@ async function cleanUpChannels(
 }
 
 /**
- * The channels to write on a budget: those read from it, plus the contacts', minus those the plugin had added for a
- * contact that is gone. A problem with the contacts leaves the channels as they are and is returned, so the amount is
- * still written.
+ * The defaults the plugin disabled must not outlive the channels that replaced them, and nothing saves a project when a
+ * channel is disabled, deleted or stops being verified: each run reads those channels, and queues the projects none of
+ * them works for (all of them once the contacts are switched off), so their budget gets its defaults back.
  */
-async function planChannels(
-  deps: RunDeps,
-  projectId: string,
-  current: CloudBillingBudget | undefined,
-): Promise<{
+async function queueSilencedBudgets(deps: BudgetSyncDeps): Promise<void> {
+  if (deps.config.mutationMode !== 'api') return;
+  try {
+    const off = (await deps.contacts.list()).filter(c => c.defaultsOffChannels);
+    if (off.length === 0) return;
+    const project = contactsProject(deps.config);
+    const working = new Set(
+      (project ? await deps.channels.listEmail(project) : [])
+        .filter(c => isWorkingState(channelStateOf(c)))
+        .map(c => notificationChannelId(c.name!)),
+    );
+    for (const c of off) {
+      if (
+        !c.defaultsOffChannels!.some(n => working.has(notificationChannelId(n)))
+      ) {
+        await deps.outbox.queueBudgetSync(c.projectId, deps.now());
+      }
+    }
+  } catch (e) {
+    // Not known either way: the budgets stay as they are until the channels can be read.
+    deps.logger.warn(
+      `${BUDGET_SYNC_JOB}: channels of the budgets without default recipients not checked, retried next run: ${errorSummary(
+        e,
+      )}`,
+    );
+  }
+}
+
+interface ChannelPlan {
   channels: string[];
+  /** `disableDefaultIamRecipients` to write; undefined: what the budget has stays. */
+  defaults?: boolean;
   /** Records the links as about to be written, before the budget write. */
   before(): Promise<void>;
   /** Records what the written budget carries. */
   after(): Promise<void>;
   error?: GcpCoreError;
-}> {
-  const asRead =
-    current?.notificationsRule?.monitoringNotificationChannels ?? [];
-  const unchanged = {
+}
+
+/**
+ * The channels to write on a budget: those read from it, plus the contacts' and the referred ones, minus those the
+ * plugin had added for a recipient that is gone; and whether its default recipients are disabled, only while one of the
+ * project's channels works. A problem leaves the channels as they are, brings the defaults back and is returned, so the
+ * amount is still written.
+ */
+async function planChannels(
+  deps: RunDeps,
+  projectId: string,
+  current: CloudBillingBudget | undefined,
+): Promise<ChannelPlan> {
+  const rule = current?.notificationsRule;
+  const asRead = rule?.monitoringNotificationChannels ?? [];
+  const unchanged: ChannelPlan = {
     channels: asRead,
     before: async () => {},
     after: async () => {},
   };
-  const project = contactsProject(deps.config);
-  if (!project) return unchanged;
   const contacts = await deps.contacts.get(projectId);
   if (!contacts) return unchanged; // never set: the budget's channels are not the plugin's business
+  /** Channels kept as read, and the defaults back if the plugin had disabled them. */
+  const released = (error?: GcpCoreError): ChannelPlan => ({
+    ...unchanged,
+    ...(contacts.defaultsOffChannels
+      ? {
+          defaults: false,
+          after: () =>
+            deps.contacts.recordSync(projectId, { defaultsOffChannels: null }),
+        }
+      : {}),
+    error,
+  });
+  const project = contactsProject(deps.config);
+  if (!project) return released();
   if (current?.spendCap) {
-    return {
-      ...unchanged,
-      error: contacts.emails.length
+    // The rule of such a budget is written back as read.
+    const asked =
+      contacts.emails.length > 0 ||
+      contacts.channelRefs.length > 0 ||
+      contacts.disableDefaults;
+    return released(
+      asked
         ? new GcpCoreError(
             'CONFLICT',
-            'the budget has a spend cap: it accepts no notification channel, the alert contacts are not applied',
+            'the budget has a spend cap: it accepts no notification channel and keeps its default recipients, the alert contacts are not applied',
           )
         : undefined,
-    };
+    );
   }
   try {
     const domains = deps.config.alerts.contacts!.allowedDomains;
@@ -315,46 +374,74 @@ async function planChannels(
     const accepted = contacts.emails.filter(
       e => checkAlertContacts([e], domains).ok,
     );
-    const ensured = await ensureContactChannels(
-      await channelContext(deps, project, false),
-      accepted,
+    const context = await channelContext(deps, project, false);
+    const referred = await readReferencedChannels(
+      context,
+      contacts.channelRefs,
+      domains,
     );
+    const ensured = await ensureContactChannels(context, accepted);
+    const desired = [...ensured.names, ...referred.names];
     const merge = mergeBudgetChannels({
       current: asRead,
       linked: contacts.linkedChannels,
-      desired: ensured.names,
+      desired,
     });
-    if (
-      ensured.names.length > 0 &&
-      merge.channels.length > MAX_ALERT_CHANNELS
-    ) {
+    if (desired.length > 0 && merge.channels.length > MAX_ALERT_CHANNELS) {
       await deps.contacts.recordSync(projectId, {
         foreignChannels: merge.foreign,
       });
-      return {
-        ...unchanged,
-        error: new GcpCoreError(
+      return released(
+        new GcpCoreError(
           'CONFLICT',
           `the budget would carry ${merge.channels.length} notification channels (${merge.foreign} not added by the plugin), it takes at most ${MAX_ALERT_CHANNELS}`,
         ),
-      };
+      );
     }
+    const working = [...ensured.working, ...referred.working];
+    const off = contacts.disableDefaults && working.length > 0;
+    // Given back when the plugin had disabled them, and never left off on a budget with no one else to alert.
+    const giveBack =
+      !off &&
+      (!!contacts.defaultsOffChannels ||
+        (!!rule?.disableDefaultIamRecipients &&
+          merge.channels.length === 0 &&
+          !rule.enableProjectLevelRecipients));
+    const problems = [
+      ...(referred.unusable
+        ? [
+            `${referred.unusable} referred notification channel(s) not linked: not found, or not allowed`,
+          ]
+        : []),
+      ...(contacts.disableDefaults && !off
+        ? [
+            'the default billing recipients are kept: no alert recipient of this budget works',
+          ]
+        : []),
+    ];
+    const defaults = off || (giveBack ? false : undefined);
     return {
       channels: merge.channels,
+      defaults,
       before: () =>
         deps.contacts.recordSync(projectId, {
           linkedChannels: merge.linkedAhead,
+          ...(off ? { defaultsOffChannels: working } : {}),
         }),
       after: () =>
         deps.contacts.recordSync(projectId, {
           linkedChannels: merge.linkedAfter,
-          channelStates: ensured.states,
+          channelStates: { ...ensured.states, ...referred.states },
           foreignChannels: merge.foreign,
+          ...(off ? {} : { defaultsOffChannels: null }),
         }),
+      error: problems.length
+        ? new GcpCoreError('CONFLICT', problems.join('; '))
+        : undefined,
     };
   } catch (e) {
     if (!(e instanceof GcpCoreError)) throw e;
-    return { ...unchanged, error: e };
+    return released(e);
   }
 }
 
@@ -366,6 +453,7 @@ function withNotifications(
   desired: CloudBillingBudget,
   current: CloudBillingBudget | undefined,
   channels: string[],
+  defaults?: boolean,
 ): CloudBillingBudget {
   const { monitoringNotificationChannels: _channels, ...others } =
     current?.notificationsRule ?? {};
@@ -380,6 +468,9 @@ function withNotifications(
         ...(channels.length
           ? { monitoringNotificationChannels: channels }
           : {}),
+        ...(defaults === undefined
+          ? {}
+          : { disableDefaultIamRecipients: defaults }),
       };
   const { notificationsRule: _rule, ...rest } = desired;
   return Object.keys(rule).length ? { ...rest, notificationsRule: rule } : rest;
@@ -488,7 +579,7 @@ async function syncApi(
           await plan.before();
           current = await deps.budgets.create(
             billingAccountId,
-            withNotifications(desired, undefined, plan.channels),
+            withNotifications(desired, undefined, plan.channels, plan.defaults),
           );
           await plan.after();
         }
@@ -515,10 +606,13 @@ async function syncApi(
         await plan.before();
         if (
           budgetNeedsUpdate(desired, read) ||
-          !sameChannels(channels, plan.channels)
+          !sameChannels(channels, plan.channels) ||
+          (plan.defaults !== undefined &&
+            plan.defaults !==
+              !!read.notificationsRule?.disableDefaultIamRecipients)
         ) {
           await deps.budgets.patch({
-            ...withNotifications(desired, read, plan.channels),
+            ...withNotifications(desired, read, plan.channels, plan.defaults),
             name,
             etag: read.etag,
           });

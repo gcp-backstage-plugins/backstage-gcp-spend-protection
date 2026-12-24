@@ -410,6 +410,170 @@ describeWithPostgres('alert contacts in the budget-sync job', () => {
     });
   });
 
+  describe('referred channels and default billing recipients (#100)', () => {
+    const TEAM = channelName('team');
+    const addTeam = (over: Record<string, unknown> = {}) =>
+      channels.channels.set(TEAM, {
+        name: TEAM,
+        type: 'email',
+        labels: { email_address: 'team@example.com' },
+        enabled: true,
+        ...over,
+      });
+    const set = async (
+      emails: string[],
+      options: { channelRefs?: string[]; disableDefaults?: boolean },
+      threshold = 500,
+    ) => {
+      await save(P1, undefined, threshold);
+      await createContactsStore(knex).setEmails(
+        P1,
+        emails,
+        'owner@example.com',
+        now(),
+        options,
+      );
+    };
+    const disabled = () =>
+      budgetOf(P1).notificationsRule?.disableDefaultIamRecipients ?? false;
+    /** Past every retry delay. */
+    const later = () => {
+      minute += 24 * 60;
+    };
+    const stored = () => createContactsStore(knex).get(P1);
+
+    it('links a referred channel without changing it, and only unlinks it when withdrawn', async () => {
+      addTeam();
+      await set([], { channelRefs: [TEAM] });
+      expect(await run()).toMatchObject({ status: 'succeeded', synced: 1 });
+      expect(linked(P1)).toEqual([TEAM]);
+      expect((await stored())?.channelStates).toEqual({ [TEAM]: 'ACTIVE' });
+      await set([], { channelRefs: [] });
+      await run();
+      expect(linked(P1)).toEqual([]);
+      expect(writes()).toEqual([]);
+      expect(channels.channels.has(TEAM)).toBe(true);
+      expect(everythingSaid()).not.toContain('team@');
+    });
+
+    it('disables the default recipients once a recipient works, with no other change to write', async () => {
+      await set([ANA], {});
+      await run();
+      expect(disabled()).toBe(false);
+      await set([ANA], { disableDefaults: true });
+      expect(await run()).toMatchObject({ status: 'succeeded' });
+      expect(disabled()).toBe(true);
+      expect((await stored())?.defaultsOffChannels).toHaveLength(1);
+    });
+
+    it('disables them on the budget it creates', async () => {
+      await set([ANA], { disableDefaults: true });
+      await run();
+      expect(disabled()).toBe(true);
+    });
+
+    it('brings the defaults back when the last recipient is removed', async () => {
+      await set([ANA], { disableDefaults: true });
+      await run();
+      await set([], {});
+      await run();
+      expect(linked(P1)).toEqual([]);
+      expect(disabled()).toBe(false);
+      expect((await stored())?.defaultsOffChannels).toBeNull();
+    });
+
+    it.each([
+      ['disabled', () => addTeam({ enabled: false })],
+      ['not verified', () => addTeam({ verificationStatus: 'UNVERIFIED' })],
+      ['deleted', () => channels.channels.delete(TEAM)],
+    ])(
+      'brings the defaults back, with no new save, when the only channel is %s, and disables them again once it works',
+      async (_, breakIt) => {
+        addTeam();
+        await set([], { channelRefs: [TEAM], disableDefaults: true });
+        await run();
+        expect(disabled()).toBe(true);
+        await run();
+        expect(disabled()).toBe(true);
+        breakIt();
+        expect(await run()).toMatchObject({ status: 'failed' });
+        expect(disabled()).toBe(false);
+        expect((await stateOf(P1)).lastError).toContain(
+          'default billing recipients',
+        );
+        addTeam();
+        later();
+        expect(await run()).toMatchObject({ status: 'succeeded' });
+        expect(disabled()).toBe(true);
+      },
+    );
+
+    it('keeps the defaults off while another recipient still works', async () => {
+      addTeam();
+      await set([ANA], { channelRefs: [TEAM], disableDefaults: true });
+      await run();
+      channels.channels.delete(TEAM);
+      await set([ANA], {}, 900);
+      await run();
+      expect(disabled()).toBe(true);
+      expect(linked(P1)).toHaveLength(1);
+      expect((await stored())?.channelStates[TEAM]).toBe('MISSING');
+    });
+
+    it('brings the defaults back when the feature is switched off', async () => {
+      await set([ANA], { disableDefaults: true });
+      await run();
+      await run({ off: true });
+      expect(disabled()).toBe(false);
+      expect(linked(P1)).toHaveLength(1);
+    });
+
+    it('brings the defaults back when a new channel cannot be created', async () => {
+      await set([ANA], { disableDefaults: true });
+      await run();
+      channels.create = async () => {
+        throw new GcpCoreError('UPSTREAM_UNAVAILABLE', 'quota');
+      };
+      await set([BOB], {});
+      expect(await run()).toMatchObject({ status: 'failed' });
+      expect(disabled()).toBe(false);
+    });
+
+    it('never writes a budget with the defaults off and no channel, whoever turned them off', async () => {
+      await set([ANA], {});
+      await run();
+      const budget = budgetOf(P1);
+      budget.notificationsRule!.disableDefaultIamRecipients = true;
+      budgets.touch(budget.name!);
+      await set([], {});
+      await run();
+      expect(linked(P1)).toEqual([]);
+      expect(disabled()).toBe(false);
+    });
+
+    it('does not link a referred channel whose address is of a domain no longer accepted', async () => {
+      addTeam({ labels: { email_address: 'team@other.test' } });
+      await set([ANA], { channelRefs: [TEAM] });
+      expect(await run()).toMatchObject({ status: 'failed' });
+      expect(linked(P1)).toHaveLength(1);
+      expect(linked(P1)).not.toContain(TEAM);
+      expect((await stored())?.channelStates[TEAM]).toBe('NOT_ACCEPTED');
+      expect((await stateOf(P1)).lastError).not.toContain('team@');
+    });
+
+    it('applies neither on a budget with a spend cap, and says so', async () => {
+      addTeam();
+      await save(P1);
+      await run();
+      budgetOf(P1).spendCap = {};
+      await set([], { channelRefs: [TEAM], disableDefaults: true }, 900);
+      expect(await run()).toMatchObject({ status: 'failed' });
+      expect((await stateOf(P1)).lastError).toContain('spend cap');
+      expect(linked(P1)).toEqual([]);
+      expect(disabled()).toBe(false);
+    });
+  });
+
   describe('ownership of the channels', () => {
     /** Another Backstage on the same channel project: its own database and budgets. */
     let other: { knex: Knex; drop: () => Promise<void> };
