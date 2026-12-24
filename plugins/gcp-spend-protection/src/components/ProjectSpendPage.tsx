@@ -8,6 +8,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApi } from '@backstage/frontend-plugin-api';
 import {
+  Alert,
+  Box,
+  Button,
+  Cell,
+  Column,
+  Flex,
+  Link,
+  Row,
+  Select,
+  TableBody,
+  TableHeader,
+  TableRoot,
+  Text,
+  VisuallyHidden,
+} from '@backstage/ui';
+import {
   EmptyState,
   ShadowModeBadge,
   StatusChip,
@@ -38,6 +54,28 @@ type State =
 
 const PACING = ['ON_TRACK', 'AHEAD', 'WARNING', 'CRITICAL'];
 const ALERTS = ['CRITICAL', 'WARNING', 'INFO', 'NONE'];
+/** Key of the "All" option: no environment, pacing or alert level is spelled so. */
+const ALL = '_all';
+/** Content-sized columns: a table wider than the screen scrolls instead of cutting its cells. */
+const AUTO_TABLE = { tableLayout: 'auto' } as const;
+const NOWRAP = { whiteSpace: 'nowrap' } as const;
+const WRAPPED = {
+  overflowWrap: 'anywhere',
+  minWidth: '10rem',
+  maxWidth: '18rem',
+} as const;
+
+const PROJECT_COLUMNS = [
+  'Project',
+  'Month to date',
+  'Threshold',
+  'Used',
+  'Pacing',
+  'Cap',
+  'Last 30 days',
+  'Top services',
+  'Budget',
+];
 
 const ragOf = (indicator: string | undefined) => {
   if (indicator === 'CRITICAL') return 'red' as const;
@@ -107,7 +145,13 @@ export function ProjectSpendPage() {
     [data],
   );
 
-  if (state.kind === 'loading') return <p>Loading spend data…</p>;
+  if (state.kind === 'loading') {
+    return (
+      <Text as="p" aria-busy="true">
+        Loading spend data…
+      </Text>
+    );
+  }
   if (state.kind === 'forbidden') {
     return (
       <EmptyState
@@ -118,12 +162,19 @@ export function ProjectSpendPage() {
   }
   if (state.kind === 'error') {
     return (
-      <div role="alert">
-        <p>Spend data is unavailable right now. {state.message}</p>
-        <button type="button" onClick={() => load()}>
-          Retry
-        </button>
-      </div>
+      <Box p="3">
+        <Alert
+          role="alert"
+          status="danger"
+          icon
+          title={`Spend data is unavailable right now. ${state.message}`}
+          customActions={
+            <Button variant="secondary" onPress={() => load()}>
+              Retry
+            </Button>
+          }
+        />
+      </Box>
     );
   }
 
@@ -135,74 +186,72 @@ export function ProjectSpendPage() {
     key: keyof ProjectFilters,
     options: string[],
   ) => (
-    <label style={{ marginRight: 16 }}>
-      {label}{' '}
-      <select
-        value={filters[key] ?? ''}
-        onChange={e =>
-          setFilters({ ...filters, [key]: e.target.value || undefined })
-        }
-      >
-        <option value="">All</option>
-        {options.map(o => (
-          <option key={o} value={o}>
-            {o}
-          </option>
-        ))}
-      </select>
-    </label>
+    <Select
+      label={label}
+      options={[
+        { value: ALL, label: 'All' },
+        ...options.map(o => ({ value: o, label: o })),
+      ]}
+      value={filters[key] ?? ALL}
+      onChange={v =>
+        setFilters({ ...filters, [key]: v === ALL ? undefined : String(v) })
+      }
+      style={{ flex: '1 1 10rem', maxWidth: '16rem' }}
+    />
   );
 
   return (
-    <div style={{ padding: 24 }}>
-      <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-        <h1 style={{ margin: 0 }}>Project spend</h1>
-        <ShadowModeBadge shadowMode={settings.shadowMode} />
-        <button type="button" onClick={() => load()}>
-          Refresh
-        </button>
-      </div>
-      {projects.length === 0 ? (
-        <EmptyState
-          title="No project to show"
-          description="You have no Google Cloud project with spend data yet, or the billing export has not been read."
-        />
-      ) : (
-        <>
-          <div style={{ margin: '16px 0' }}>
-            {select('Environment', 'environment', environments)}
-            {select('Pacing', 'pacing', PACING)}
-            {select('Alert level', 'alertLevel', ALERTS)}
-          </div>
-          <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-            <thead>
-              <tr>
-                <th align="left">Project</th>
-                <th align="right">Month to date</th>
-                <th align="right">Threshold</th>
-                <th align="left">Used</th>
-                <th align="left">Pacing</th>
-                <th align="left">Cap</th>
-                <th align="left">Last 30 days</th>
-                <th align="left">Top services</th>
-                <th align="left">Budget</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map(p => (
-                <ProjectRow
-                  key={p.projectId}
-                  project={p}
-                  settings={settings}
-                  onConfigure={() => setEditing(p.projectId)}
-                />
-              ))}
-            </tbody>
-          </table>
-        </>
-      )}
-      <MyRequests requests={requests} />
+    <Box p={{ initial: '3', sm: '6' }}>
+      <Flex direction="column" gap="4">
+        <Flex gap="3" align="center" style={{ flexWrap: 'wrap' }}>
+          <Text as="h1" variant="title-medium" weight="bold">
+            Project spend
+          </Text>
+          <ShadowModeBadge shadowMode={settings.shadowMode} />
+          <Button variant="secondary" onPress={() => load()}>
+            Refresh
+          </Button>
+        </Flex>
+        {projects.length === 0 ? (
+          <EmptyState
+            title="No project to show"
+            description="You have no Google Cloud project with spend data yet, or the billing export has not been read."
+          />
+        ) : (
+          <>
+            <Flex gap="3" style={{ flexWrap: 'wrap' }}>
+              {select('Environment', 'environment', environments)}
+              {select('Pacing', 'pacing', PACING)}
+              {select('Alert level', 'alertLevel', ALERTS)}
+            </Flex>
+            <Box style={{ overflowX: 'auto' }}>
+              <TableRoot aria-label="Project spend" style={AUTO_TABLE}>
+                <TableHeader>
+                  {PROJECT_COLUMNS.map((h, i) => (
+                    <Column key={h} id={h} isRowHeader={i === 0}>
+                      {h}
+                    </Column>
+                  ))}
+                  <Column id="actions">
+                    <VisuallyHidden>Actions</VisuallyHidden>
+                  </Column>
+                </TableHeader>
+                <TableBody>
+                  {shown.map(p => (
+                    <ProjectRow
+                      key={p.projectId}
+                      project={p}
+                      settings={settings}
+                      onConfigure={() => setEditing(p.projectId)}
+                    />
+                  ))}
+                </TableBody>
+              </TableRoot>
+            </Box>
+          </>
+        )}
+        <MyRequests requests={requests} />
+      </Flex>
       {editingProject && (
         <PolicyDrawer
           project={editingProject}
@@ -213,7 +262,15 @@ export function ProjectSpendPage() {
           }}
         />
       )}
-    </div>
+    </Box>
+  );
+}
+
+function Note(props: { children: React.ReactNode }) {
+  return (
+    <Text as="div" variant="body-small">
+      {props.children}
+    </Text>
   );
 }
 
@@ -227,145 +284,190 @@ function ProjectRow(props: {
   const pct = percentOfThreshold(p);
   const sync = p.budgetSync;
   return (
-    <tr>
-      <th scope="row" align="left">
-        {p.displayName}
-        <div style={{ fontSize: 12, opacity: 0.7 }}>
-          {p.projectId}
-          {p.environment ? ` · ${p.environment}` : ''}
-        </div>
-      </th>
-      <td align="right">{formatMoney(p.monthToDateNetCost, currency)}</td>
-      <td align="right">
-        {p.effectiveThreshold === null
-          ? '—'
-          : formatMoney(p.effectiveThreshold, currency)}
-        {p.thresholdIsDefault && (
-          <div style={{ fontSize: 12, opacity: 0.7 }}>environment default</div>
-        )}
-      </td>
-      <td>
+    <Row id={p.projectId} textValue={p.displayName}>
+      <Cell>
+        <Box style={{ minWidth: '10rem' }}>
+          <Text as="div" weight="bold">
+            {p.displayName}
+          </Text>
+          <Note>
+            {p.projectId}
+            {p.environment ? ` · ${p.environment}` : ''}
+          </Note>
+        </Box>
+      </Cell>
+      <Cell>
+        <Text style={NOWRAP}>
+          {formatMoney(p.monthToDateNetCost, currency)}
+        </Text>
+      </Cell>
+      <Cell>
+        <Text style={NOWRAP}>
+          {p.effectiveThreshold === null
+            ? '—'
+            : formatMoney(p.effectiveThreshold, currency)}
+        </Text>
+        {p.thresholdIsDefault && <Note>environment default</Note>}
+      </Cell>
+      <Cell>
         {pct === null ? (
-          '—'
+          <Text>—</Text>
         ) : (
+          // The library has no progress bar.
           <div
             role="progressbar"
             aria-label={`${Math.round(pct)}% of the threshold`}
             aria-valuenow={Math.round(pct)}
             aria-valuemin={0}
             aria-valuemax={100}
-            style={{ width: 80, height: 8, background: '#333' }}
+            style={{
+              width: 80,
+              height: 8,
+              borderRadius: 'var(--bui-radius-full)',
+              background: 'var(--bui-bg-neutral-2)',
+              border: '1px solid var(--bui-border-2)',
+              overflow: 'hidden',
+            }}
           >
             <div
               style={{
                 width: `${Math.min(pct, 100)}%`,
-                height: 8,
-                background: pct >= 100 ? '#D93025' : '#F29900',
+                height: '100%',
+                background:
+                  pct >= 100
+                    ? 'var(--bui-negative-fg-subdued)'
+                    : 'var(--bui-warning-fg-subdued)',
               }}
             />
           </div>
         )}
-      </td>
-      <td>
+      </Cell>
+      <Cell>
         {p.pacing ? (
           <StatusChip
             status={ragOf(p.pacing.indicator)}
             label={p.pacing.indicator}
           />
         ) : (
-          '—'
+          <Text>—</Text>
         )}
         {p.alertLevel && (
-          <div style={{ fontSize: 12 }}>
+          <Text as="div" variant="body-small">
             {p.openAlerts} open alert{p.openAlerts === 1 ? '' : 's'} (
             {p.alertLevel})
-          </div>
+          </Text>
         )}
-      </td>
-      <td>
-        {capBadge(p, settings.shadowMode)}
-        {p.policy?.isCapped && <div style={{ fontSize: 12 }}>capped</div>}
-      </td>
-      <td>
+      </Cell>
+      <Cell>
+        <Text style={NOWRAP}>{capBadge(p, settings.shadowMode)}</Text>
+        {p.policy?.isCapped && (
+          <Text as="div" variant="body-small">
+            capped
+          </Text>
+        )}
+      </Cell>
+      <Cell>
         <Sparkline points={p.dailySpend} label={p.displayName} />
-      </td>
-      <td>
-        <ol style={{ margin: 0, paddingLeft: 16 }}>
+      </Cell>
+      <Cell>
+        <Box as="ol" m="0" pl="4">
           {p.topServices.map(s => (
             <li key={s.serviceId}>
-              {s.description ?? s.serviceId}: {formatMoney(s.netCost, currency)}
+              <Text style={NOWRAP}>
+                {s.description ?? s.serviceId}:{' '}
+                {formatMoney(s.netCost, currency)}
+              </Text>
             </li>
           ))}
-        </ol>
-      </td>
-      <td>
-        {sync &&
-          (safeHref(sync.changeRequestUrl) ? (
-            <a
-              href={safeHref(sync.changeRequestUrl)}
-              target="_blank"
-              rel="noreferrer"
-            >
-              {sync.status}
-            </a>
-          ) : (
-            <span>{sync.status}</span>
-          ))}
-        {sync?.lastError && (
-          <div style={{ fontSize: 12 }}>{sync.lastError}</div>
-        )}
-        {p.pendingRequest && (
-          <div style={{ fontSize: 12 }}>
-            Exception request pending (
-            {formatMoney(p.pendingRequest.requestedThreshold, currency)})
-          </div>
-        )}
-      </td>
-      <td>
+        </Box>
+      </Cell>
+      <Cell>
+        <Box style={sync?.lastError || p.pendingRequest ? WRAPPED : undefined}>
+          {sync &&
+            (safeHref(sync.changeRequestUrl) ? (
+              <Link
+                href={safeHref(sync.changeRequestUrl)}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {sync.status}
+              </Link>
+            ) : (
+              <Text>{sync.status}</Text>
+            ))}
+          {sync?.lastError && (
+            <Text as="div" variant="body-small">
+              {sync.lastError}
+            </Text>
+          )}
+          {p.pendingRequest && (
+            <Text as="div" variant="body-small">
+              Exception request pending (
+              {formatMoney(p.pendingRequest.requestedThreshold, currency)})
+            </Text>
+          )}
+        </Box>
+      </Cell>
+      <Cell>
         {p.accessLevel !== 'read' && (
-          <button
-            type="button"
-            onClick={props.onConfigure}
+          <Button
+            variant="secondary"
+            onPress={props.onConfigure}
             aria-label={`Configure ${p.displayName}`}
           >
             Configure
-          </button>
+          </Button>
         )}
-      </td>
-    </tr>
+      </Cell>
+    </Row>
   );
 }
 
 function MyRequests(props: { requests: MyRequest[] }) {
   return (
-    <section aria-label="My requests" style={{ marginTop: 32 }}>
-      <h2>My requests</h2>
-      {props.requests.length === 0 ? (
-        <p>You have no exception request.</p>
-      ) : (
-        <table>
-          <thead>
-            <tr>
-              <th align="left">Project</th>
-              <th align="right">Requested</th>
-              <th align="left">Status</th>
-              <th align="left">Decision</th>
-            </tr>
-          </thead>
-          <tbody>
-            {props.requests.map(r => (
-              <tr key={r.id}>
-                <td>{r.projectId}</td>
-                <td align="right">
-                  {r.requestedThreshold} ({r.requestedCapMode})
-                </td>
-                <td>{r.status}</td>
-                <td>{r.decisionReason ?? ''}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-    </section>
+    <Box as="section" aria-label="My requests" mt="4">
+      <Flex direction="column" gap="2">
+        <Text as="h2" variant="title-small" weight="bold">
+          My requests
+        </Text>
+        {props.requests.length === 0 ? (
+          <Text as="p">You have no exception request.</Text>
+        ) : (
+          <Box style={{ overflowX: 'auto' }}>
+            <TableRoot aria-label="My requests" style={AUTO_TABLE}>
+              <TableHeader>
+                {['Project', 'Requested', 'Status', 'Decision'].map((h, i) => (
+                  <Column key={h} id={h} isRowHeader={i === 0}>
+                    {h}
+                  </Column>
+                ))}
+              </TableHeader>
+              <TableBody>
+                {props.requests.map(r => (
+                  <Row key={r.id} id={r.id} textValue={r.projectId}>
+                    <Cell>
+                      <Text>{r.projectId}</Text>
+                    </Cell>
+                    <Cell>
+                      <Text style={NOWRAP}>
+                        {r.requestedThreshold} ({r.requestedCapMode})
+                      </Text>
+                    </Cell>
+                    <Cell>
+                      <Text>{r.status}</Text>
+                    </Cell>
+                    <Cell>
+                      <Box style={{ overflowWrap: 'anywhere' }}>
+                        <Text>{r.decisionReason ?? ''}</Text>
+                      </Box>
+                    </Cell>
+                  </Row>
+                ))}
+              </TableBody>
+            </TableRoot>
+          </Box>
+        )}
+      </Flex>
+    </Box>
   );
 }

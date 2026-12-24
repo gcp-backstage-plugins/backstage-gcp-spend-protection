@@ -102,6 +102,62 @@ it with `roles/billing.viewer` unless `verify_budget = false` (keep that variabl
    `1`, `1,5`, an empty string), and an unknown value of a fixed list (`mode`, `mutationMode`, `pacing.mode`,
    `allowedCapModes`, `enforcement.defaultProvider`), stops the backend at start with the key path, so a typo never
    switches a safeguard to a default. A well-typed value out of range is logged by path and replaced by its default.
+4. **Screens.** The frontend is built on [`@backstage/ui`](https://ui.backstage.io), a peer dependency (`^0.20.0`,
+   the version of Backstage 1.57.4): the app provides the one copy. An app created with `@backstage/create-app` for
+   that release already has the two lines below; an older or hand-made app adds them, otherwise the screens render
+   without colours or spacing:
+
+   ```jsonc
+   // packages/app/package.json
+   "dependencies": { "@backstage/ui": "^0.20.0" }
+   ```
+
+   ```ts
+   // packages/app/src/index.tsx: the design tokens and base styles, once, for the whole app
+   import '@backstage/ui/css/styles.css';
+   ```
+
+### Alert contacts (optional, `mutationMode: api`)
+
+Project owners type e-mail addresses in the policy form; the plugin creates the Cloud Monitoring e-mail channels and
+links them to the project's budget, next to the default billing recipients, which keep receiving the alerts.
+
+**Stop and ask** the operator for:
+
+- the **channel project** (`alerts.contacts.channelProject`, Monitoring API enabled). Several Backstage
+  deployments may share it: each deletes only the channels it created itself;
+- the **accepted domains** (`alerts.contacts.allowedDomains`): whoever holds `gcp.spend.project.configure` on a
+  project can have any address of these domains receive that budget's e-mails, without its owner's consent. Keep the
+  list to the company's own domains. Empty, nothing is accepted and the form has no contact field;
+- the IAM binding on the channel project (`alert_channel_project_id` in `templates/terraform/main.tf`).
+
+What to know:
+
+- At most 5 e-mail channels per budget (Budgets API), those added outside the plugin included. The plugin keeps the
+  channels it did not add, and the rule's other settings.
+- A channel somebody made by hand for an address is reused. No channel is ever changed, and the plugin deletes only
+  the channels it created itself: their ids are in its database, and they carry an installation label derived from a
+  secret of that database and `backend.baseUrl`. When only one of the two proves it (database restored from before the
+  channel was created, `backend.baseUrl` changed, copy of the database served at another address), the channel is kept
+  and named in a warning of the `budget-sync` job (`channelsKept` in its summary): delete it by hand once no budget or
+  alerting policy uses it. After a `backend.baseUrl` change, new channels replace the old ones on the budgets at their
+  next sync. A copy of the database served at the **same** `backend.baseUrl` is the same installation: give a test copy
+  its own.
+- A channel an alerting policy uses is not deleted by Monitoring (asked again a day later). A budget on a billing
+  account the plugin does not know cannot be seen: do not link the plugin's channels there by hand.
+- A channel is found again by its recorded id, not by the address Google reads back (it may be partial). A channel made
+  by hand whose address cannot be read is not reused: the plugin creates its own, once.
+- A budget with a spend cap accepts no channel: the sync reports it (`FAILED`) and creates none.
+- A channel problem (quota, permission) leaves the budget's channels as they were, still writes the amount, and shows
+  the sync `FAILED`, retried.
+- In shadow mode nothing is created or linked. Contacts apply at the project's next budget sync, that is when its
+  policy is saved; a domain you remove stops receiving at that moment too.
+- Removing the `alerts.contacts` keys, or moving to `gitops`, leaves the linked channels on the budgets: the plugin no
+  longer manages them.
+- The form shows a channel as not verified or disabled when Monitoring says so (it then receives nothing). The
+  official pages read do not say that e-mail channels need verification.
+- A recipient without a billing or project viewer role gets the e-mail but cannot open the budget.
+- Upgrade every backend instance together: an older one rewrites a budget's whole notification rule.
 
 ### Install from GitHub
 

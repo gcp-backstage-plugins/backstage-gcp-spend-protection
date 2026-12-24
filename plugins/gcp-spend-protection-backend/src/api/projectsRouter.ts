@@ -17,18 +17,25 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { GcpProjectAccessResolver } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
+  checkAlertContacts,
   EnvironmentPolicy,
   evaluatePacing,
   evaluatePolicyChange,
   gcpSpendAdminManagePermission,
   gcpSpendProjectConfigurePermission,
   gcpSpendProjectReadPermission,
+  MAX_ALERT_CHANNELS,
   monthProgress,
   PacingConfig,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import express from 'express';
 import Router from 'express-promise-router';
 import { z } from 'zod';
+import type {
+  AlertContacts,
+  ContactsStore,
+  ContactState,
+} from '../store/ContactsStore';
 import type { OutboxStore } from '../store/OutboxStore';
 import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
 import type { TransactionalWrites } from '../store/transactionalWrites';
@@ -72,6 +79,13 @@ export interface ProjectsRouterDeps {
   };
   /** Every state change and its audit row, in one database transaction. */
   writes: TransactionalWrites;
+  /**
+   * Alert contacts (#95). Absent: not offered (mutationMode gitops, no channel project or no accepted domain).
+   */
+  contacts?: {
+    allowedDomains: readonly string[];
+    store: Pick<ContactsStore, 'get' | 'list'>;
+  };
   /** `gcpSpendProtection.environments`: ceilings and allowed cap modes per environment. */
   environments: Readonly<Record<string, EnvironmentPolicy>>;
 }
@@ -83,6 +97,8 @@ const policyBodySchema = z.object({
   hardCapConfirmed: z.boolean().optional(),
   justification: z.string().max(2000).optional(),
   pacingEnabled: z.boolean().optional(),
+  /** E-mail addresses to warn about the budget; omitted: unchanged; empty: none. */
+  alertContacts: z.array(z.string().max(320)).max(100).optional(),
 });
 
 export interface ProjectSummary {
@@ -123,6 +139,11 @@ export interface ProjectSummary {
     lastError: string | null;
     changeRequestUrl: string | null;
   } | null;
+  /**
+   * Alert contacts, only for a holder of `gcp.spend.project.configure` who may save this project's policy; `state` is
+   * that of the address' notification channel at the latest sync (null: not synced).
+   */
+  alertContacts?: Array<{ email: string; state: ContactState | null }>;
   pendingRequest: {
     id: number;
     requestedThreshold: number;
@@ -135,6 +156,36 @@ export interface ProjectSummary {
 const SEVERITY_RANK = { INFO: 1, WARNING: 2, CRITICAL: 3 } as const;
 
 const DAY = 86_400_000;
+
+const CONTACT_REFUSALS = {
+  invalid_address: 'is not an e-mail address',
+  domain_not_accepted: 'is not of an accepted domain',
+  too_many: `a budget takes at most ${MAX_ALERT_CHANNELS} e-mail channels, those not added here included`,
+  not_offered: 'alert contacts are not offered by this configuration',
+} as const;
+
+function refuseContacts(
+  res: express.Response,
+  reason: keyof typeof CONTACT_REFUSALS,
+  index?: number,
+) {
+  // The message names the position, never the address.
+  const at = index === undefined ? '' : `address ${index + 1} `;
+  res.status(400).json({
+    error: {
+      code: 'INVALID_REQUEST',
+      message: `alertContacts: ${at}${CONTACT_REFUSALS[reason]}`,
+      details: {
+        field: 'alertContacts',
+        reason,
+        ...(index === undefined ? {} : { index }),
+      },
+    },
+  });
+}
+
+const sameAddresses = (a: string[], b: string[]) =>
+  a.length === b.length && a.every(e => b.includes(e));
 
 const sendError = (
   res: express.Response,
@@ -149,8 +200,14 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
   const router = Router();
   router.use(express.json({ limit: '64kb' }));
 
-  async function scopedProjects(req: express.Request) {
-    return (await scope(req)).projects;
+  /** The projects whose alert addresses the caller may read: those whose policy they may save (as PUT decides). */
+  async function addressReader(req: express.Request, isAdmin: boolean) {
+    const configure = await deps.access.isAllowed(
+      req,
+      gcpSpendProjectConfigurePermission,
+    );
+    return (p: ScopedGcpProject) =>
+      configure && (isAdmin || p.accessLevel !== 'read');
   }
 
   async function scope(req: express.Request): Promise<{
@@ -192,7 +249,10 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
     return { who, isAdmin: true, projects: [...byId.values()] };
   }
 
-  async function summarize(list: ScopedGcpProject[]) {
+  async function summarize(
+    list: ScopedGcpProject[],
+    readsAddresses: (p: ScopedGcpProject) => boolean,
+  ) {
     const now = deps.now();
     const progress = monthProgress(now);
     const from = `${progress.periodKey}-01`;
@@ -229,6 +289,12 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
           })
         : []
       ).map(r => [r.projectId, r]),
+    );
+    const contacts = new Map<string, AlertContacts>(
+      (deps.contacts && ids.length
+        ? await deps.contacts.store.list(ids)
+        : []
+      ).map(c => [c.projectId, c]),
     );
     const summaries: ProjectSummary[] = [];
     for (const p of [...list].sort((a, b) =>
@@ -311,6 +377,17 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         hardCapMarginPct: policy?.hardCapMarginPct ?? null,
         dailySpend,
         topServices: top[p.projectId] ?? [],
+        ...(deps.contacts && readsAddresses(p)
+          ? {
+              alertContacts: (contacts.get(p.projectId)?.emails ?? []).map(
+                email => ({
+                  email,
+                  state:
+                    contacts.get(p.projectId)!.channelStates[email] ?? null,
+                }),
+              ),
+            }
+          : {}),
         budgetSync: sync
           ? {
               status: sync.status,
@@ -364,8 +441,10 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
 
   router.get('/v1/projects', (req, res) =>
     guarded(req, res, async () => {
+      const { isAdmin, projects } = await scope(req);
       const { periodKey, summaries } = await summarize(
-        await scopedProjects(req),
+        projects,
+        await addressReader(req, isAdmin),
       );
       res.json({ periodKey, projects: summaries });
     }),
@@ -374,6 +453,11 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
   router.get('/v1/settings', (req, res) =>
     guarded(req, res, async () => {
       res.json({
+        alertContacts: {
+          enabled: !!deps.contacts,
+          allowedDomains: deps.contacts?.allowedDomains ?? [],
+          max: MAX_ALERT_CHANNELS,
+        },
         ...deps.settings,
         currency: deps.currency ?? null,
         // The permission PUT /policy decides on (above the ceiling, hard_admin_only): the UI offers what the backend applies.
@@ -413,14 +497,16 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
 
   router.get('/v1/projects/:projectId', (req, res) =>
     guarded(req, res, async () => {
-      const project = (await scopedProjects(req)).find(
-        p => p.projectId === req.params.projectId,
-      );
+      const { isAdmin, projects } = await scope(req);
+      const project = projects.find(p => p.projectId === req.params.projectId);
       if (!project) {
         sendError(res, 404, 'NOT_FOUND', 'project not found');
         return;
       }
-      const { periodKey, summaries } = await summarize([project]);
+      const { periodKey, summaries } = await summarize(
+        [project],
+        await addressReader(req, isAdmin),
+      );
       res.json({ periodKey, project: summaries[0] });
     }),
   );
@@ -459,6 +545,33 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         sendError(res, 400, 'INVALID_REQUEST', 'invalid policy body');
         return;
       }
+      // Contacts are checked before anything is written; `contactChange` is set only when they differ.
+      let contactChange:
+        | { emails: string[]; audit: { before: number; after: number } }
+        | undefined;
+      if (body.data.alertContacts !== undefined) {
+        if (!deps.contacts) {
+          refuseContacts(res, 'not_offered');
+          return;
+        }
+        const stored = await deps.contacts.store.get(projectId);
+        const check = checkAlertContacts(
+          body.data.alertContacts,
+          deps.contacts.allowedDomains,
+          stored?.foreignChannels,
+        );
+        if (!check.ok) {
+          refuseContacts(res, check.reason, check.index);
+          return;
+        }
+        const before = stored?.emails ?? [];
+        if (!sameAddresses(before, check.addresses)) {
+          contactChange = {
+            emails: check.addresses,
+            audit: { before: before.length, after: check.addresses.length },
+          };
+        }
+      }
       const current = await deps.store.getPolicy(projectId);
       const environment = project.environment ?? current?.environment ?? '';
       const decision = evaluatePolicyChange({
@@ -490,6 +603,16 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
             createdAt: now,
           });
           if (r.conflict) return r; // nothing changed, nothing to audit
+          // The contacts are not under the self-service ceiling: they apply now, to the budget as it is.
+          if (contactChange) {
+            await tx.contacts.setEmails(
+              projectId,
+              contactChange.emails,
+              who.email,
+              now,
+            );
+            if (current) await tx.outbox.queueBudgetSync(projectId, now);
+          }
           await tx.audit.append({
             actor: who.email,
             action: 'threshold_request.create',
@@ -501,6 +624,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
               updatedPending: r.updated,
               requestedThreshold: body.data.monthlyThreshold,
               ceiling: decision.ceiling,
+              ...(contactChange ? { alertContacts: contactChange.audit } : {}),
             },
           });
           return r;
@@ -543,6 +667,14 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
       };
       await deps.writes(async tx => {
         await tx.store.upsertPolicy(next);
+        if (contactChange) {
+          await tx.contacts.setEmails(
+            projectId,
+            contactChange.emails,
+            who.email,
+            now,
+          );
+        }
         await tx.outbox.queueBudgetSync(projectId, now);
         await tx.audit.append({
           actor: who.email,
@@ -564,6 +696,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
               hardCapMarginPct: next.hardCapMarginPct,
               pacingEnabled: next.pacingEnabled,
             },
+            ...(contactChange ? { alertContacts: contactChange.audit } : {}),
           },
         });
       });

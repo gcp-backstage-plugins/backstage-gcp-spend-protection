@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>A Backstage plugin that lets project owners govern their own Google Cloud spend, and catches runaway costs in hours, not at month end.</strong><br>
-  <sub>pacing alerts · growth detector · self-service budgets · reversible spend caps</sub>
+  <sub>pacing alerts · growth detector · self-service budgets · reversible spend caps (planned)</sub>
 </p>
 
 <p align="center"><sub>license <a href="LICENSE">Apache-2.0</a></sub></p>
@@ -29,10 +29,11 @@
 
 **TL;DR**: Cloud Billing budgets alert once a monthly threshold is crossed; a leaked key or a runaway AI workload can
 burn thousands before that. This plugin compares month-to-date spend with the elapsed month (**pacing**), scores the
-last 6 and 24 hours against a 28-day robust baseline (**growth**: median/MAD, doubling time), deduplicates every
-signal into one alert queue, and, where FinOps allows it, applies a **reversible hard cap** (native spend caps,
-workload stop, quota override) with a safety margin. Shadow mode by default. Status: **pre-alpha** (see
-[Progress](#progress)).
+last 6 and 24 hours against a 28-day robust baseline (**growth**: median/MAD, doubling time), counts a repeated signal
+on its open alert instead of raising another, and lets a project owner set the budget within per-environment
+guardrails. A **reversible hard cap** (native spend caps, workload stop, quota override, with a safety margin) is
+planned: today the chosen cap mode is only stored and nothing is stopped. Shadow mode by default. Status:
+**pre-alpha** (see [Progress](#progress)).
 
 ## What it changes, concretely
 
@@ -40,8 +41,8 @@ workload stop, quota override) with a safety margin. Shadow mode by default. Sta
 |---|---|
 | A budget email after the money is spent | A pacing alert when spend runs ahead of the month, a growth alert within hours of an explosion |
 | A ticket to FinOps to change a project budget | Self-service within per-environment ceilings; above them, an exception request with justification |
-| Pub/Sub budget messages several times a day, each one an email | One alert per project, signal and period; repeated ticks counted, an acknowledged alert never reopened |
-| "Hard caps" that unlink billing and can destroy resources | Reversible caps only, opt-in per environment, with margin, audit and a lift action |
+| Pub/Sub budget messages several times a day, each one an email | One open alert per project and signal (per crossed threshold for a budget); a repeat is counted on it, and a new one opens only after it resolved (new month, or a quiet period). Shown on the page, not mailed |
+| "Hard caps" that unlink billing and can destroy resources | Planned: reversible caps only, opt-in per environment, with margin, audit and a lift action. Today the cap mode is chosen and stored; nothing is stopped |
 
 ![The /gcp-spend page in shadow mode, synthetic data: three projects with month-to-date spend, threshold or environment default, % of threshold, pacing (one WARNING with an open alert), cap mode, 30-day sparkline, top 3 services and budget sync state (a change request awaiting merge, a newer amount waiting for it with its reason, a shadow sync), then the user's pending exception request](docs/assets/gcp-spend-page.png)
 
@@ -55,12 +56,50 @@ The same facts as text, per row of the `/gcp-spend` page (synthetic data, shadow
 
 ## How it works
 
-![Architecture: frontend and backend plugins on gcp-core, pure engines in -common, PostgreSQL, BigQuery billing export, Budgets API, OIDC Pub/Sub push, opt-in reversible caps](docs/diagrams/architecture.svg)
+What a project owner sees, and what a budget change goes through:
 
-Source: [docs/diagrams/architecture.json](docs/diagrams/architecture.json) (Excalidraw,
-[.excalidraw](docs/diagrams/architecture.excalidraw)). Decisions: [docs/adr/](docs/adr/README.md). Four packages:
-`@gcp-backstage/backstage-plugin-gcp-spend-protection` (frontend), `-backend`, `-common` (contracts and pure engines),
-`-node` (enforcement and notification extension points).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/functional-dark.svg">
+  <img src="docs/diagrams/functional.svg" width="100%" alt="How it works for a project owner: the spend-scan job reads the billing export and the push endpoint receives budget notifications; both store alerts, shown on the /gcp-spend page. A threshold change passes the environment's guardrails, then is refused, saved and mirrored to a Cloud Billing budget, or becomes an exception request sent to FinOps">
+</picture>
+
+- **Watch.** The `spend-scan` job reads the billing export in BigQuery on a schedule, and compares the spend with the
+  month (pacing) and the last hours with the usual level (growth). Cloud Billing budget notifications arrive over
+  Pub/Sub: the push endpoint checks the Google-signed token, and raises an alert only for a budget it knows. Both sources
+  are switched on in the configuration.
+- **See.** Costs and alerts are kept in PostgreSQL; a repeated signal adds to its open alert instead of opening another.
+  The `/gcp-spend` page shows the projects the user can access, with their spend, pacing, alert level and budget sync,
+  and the user's own exception requests. Alerts are shown there only: none is mailed.
+- **Change.** A new monthly threshold goes through the guardrails of the project's environment (minimum, self-service
+  ceiling, allowed cap mode and margin). Outside them, it is refused and the reason shown.
+- **Within the ceiling**, it is saved and audited, then the `budget-sync` job writes the Cloud Billing budget through the
+  Budgets API, or opens a change request in Git (`mutationMode: gitops`). Shadow mode, the default, skips that write.
+- **Above the ceiling**, it becomes an exception request with its justification; the `spend-notify` job sends it to
+  FinOps by mail, with a ticket as an option. It waits while gcp-core is in shadow mode.
+- **Not built yet:** deciding a request in the plugin, and applying a hard cap. The chosen cap mode is stored; nothing
+  is stopped.
+
+What the repository contains, and what it talks to:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/architecture-dark.svg">
+  <img src="docs/diagrams/architecture.svg" width="100%" alt="What it is made of: a frontend package calls a backend package over REST, both import the -common package, next to templates, schemas and the CI workflows. The backend receives signed Pub/Sub pushes, stores in the PostgreSQL of Backstage and calls gcp-core, which reaches the Budgets API, BigQuery, the Git host, mail and ITSM">
+</picture>
+
+| Part | Role |
+|---|---|
+| `gcp-spend-protection` | Frontend: the `/gcp-spend` page and its configuration drawer, for the new frontend system, with a legacy export. Calls the backend over REST, as the signed-in user |
+| `gcp-spend-protection-backend` | REST routes, the Pub/Sub push endpoint, the four jobs (`spend-scan`, `alert-resolve`, `budget-sync`, `spend-notify`), the store and its migrations |
+| `gcp-spend-protection-common` | Configuration, permissions and the pure engines (pacing, growth, alerts, budget, guardrails), imported by both |
+| `gcp-spend-protection-node` | Still an empty package, meant for the enforcement and notification extension points |
+| `templates/`, `schemas/` | For adopters: wiring, Terraform, the budget file's schema and the CI jobs that validate it |
+| `.github/workflows/` | CI: documentation checks, lint, tests on PostgreSQL, build |
+| PostgreSQL (outside) | The plugin's Backstage database: costs, alerts, policies, requests, audit |
+| Pub/Sub (outside) | Carries the notifications of the Cloud Billing budgets to the push endpoint |
+| [gcp-core](https://github.com/gcp-backstage-plugins/backstage-gcp-core) (outside) | Project access and the way out to the Budgets API, BigQuery (read only), the Git host (budget files), mail and ITSM (exception requests). By default it only simulates or logs |
+
+Budgets and change requests are written only when shadow mode is off in both this plugin and gcp-core. Decisions:
+[docs/adr/](docs/adr/README.md). Diagram sources: [docs/diagrams/](docs/diagrams/README.md).
 
 ## Progress
 
@@ -117,7 +156,7 @@ CONTRIBUTING.md     — how to contribute: issue, branch, checks, draft PR, revi
 CODE_OF_CONDUCT.md  — participation rules
 SECURITY.md         — how to report a vulnerability privately
 docs/               — spec, ADRs, operator decisions, lot plan, IAM permissions, diagrams
-plugins/            — the four packages: gcp-spend-protection (frontend), -backend, -common (contracts, pure engines), -node (enforcement and notification extension points)
+plugins/            — the four packages: gcp-spend-protection (frontend), -backend, -common (contracts, pure engines), -node (extension points, still empty)
 schemas/            — JSON Schema of the budget file
 templates/          — adopter kit: app-config example, wiring, Terraform IAM, CI jobs
 LICENSE             — Apache-2.0

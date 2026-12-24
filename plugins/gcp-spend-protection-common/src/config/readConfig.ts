@@ -60,7 +60,11 @@ export interface SpendProtectionConfig {
   environments: Record<string, EnvironmentPolicy>;
   pacing: PacingConfig;
   growthDetection: GrowthConfig & { enabled: boolean };
-  alerts: { quietHoursToResolve: number };
+  alerts: {
+    quietHoursToResolve: number;
+    /** E-mail contacts of a budget's alerts (issue #95); absent or empty: the feature is off. */
+    contacts?: { channelProject?: string; allowedDomains: string[] };
+  };
   enforcement: {
     defaultProvider: EnforcementProviderId;
     webhook?: { url?: string };
@@ -253,6 +257,25 @@ const enforcementSchema = z.object({
     .optional(),
 });
 
+const contactsSchema = z.object({
+  /** Project the Cloud Monitoring notification channels are created in. */
+  channelProject: z
+    .string()
+    .regex(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/, 'must be a project id')
+    .optional(),
+  allowedDomains: z
+    .array(
+      z
+        .string()
+        .regex(
+          /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/i,
+          'must be a domain name (no address, no wildcard)',
+        )
+        .transform(d => d.toLowerCase()),
+    )
+    .default([]),
+});
+
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -364,9 +387,19 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
     growthSchema.transform(v => ({ enabled: true, ...v })),
     { enabled: false, ...DEFAULT_GROWTH_CONFIG },
   );
-  const alerts = parse('alerts', z.object({ quietHoursToResolve: pos(48) }), {
-    quietHoursToResolve: 48,
-  });
+  const alerts: SpendProtectionConfig['alerts'] = parse(
+    'alerts',
+    z.object({ quietHoursToResolve: pos(48) }),
+    { quietHoursToResolve: 48 },
+  );
+  // Read on its own: a mistake here switches the contacts off (nothing accepted), never the rest of `alerts`.
+  const rawContacts = (section.alerts as { contacts?: unknown } | undefined)
+    ?.contacts;
+  if (rawContacts !== undefined && rawContacts !== null) {
+    const r = contactsSchema.safeParse(rawContacts);
+    if (r.success) alerts.contacts = r.data;
+    else report(`${ROOT}.alerts.contacts`, r.error, rawContacts);
+  }
   const budgetSync = parse('budgetSync', budgetSyncSchema, {
     scheduleCron: '*/10 * * * *',
   });

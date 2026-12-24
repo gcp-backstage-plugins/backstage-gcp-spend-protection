@@ -432,3 +432,35 @@ describe('readSpendProtectionConfig', () => {
     ]);
   });
 });
+
+describe('alerts.contacts (issue #95)', () => {
+  const read = (contacts: unknown) => {
+    const r = readSpendProtectionConfig({ alerts: { contacts } });
+    if (!r.configured) throw new Error('not configured');
+    return r;
+  };
+
+  it('reads the channel project and lowercases the accepted domains', () => {
+    const r = read({
+      channelProject: 'demo-project-001',
+      allowedDomains: ['Example.COM'],
+    });
+    expect(r.issues).toEqual([]);
+    expect(r.config.alerts.contacts).toEqual({
+      channelProject: 'demo-project-001',
+      allowedDomains: ['example.com'],
+    });
+  });
+
+  it.each([
+    ['a domain written as an address', { allowedDomains: ['@example.com'] }],
+    ['a wildcard', { allowedDomains: ['*.example.com'] }],
+    ['a project that is not an id', { channelProject: 'Not A Project' }],
+  ])('keeps the contacts off and reports %s', (_, contacts) => {
+    const r = read(contacts);
+    expect(r.config.alerts.contacts).toBeUndefined();
+    expect(r.issues.map(i => i.path)).toEqual([
+      expect.stringContaining('gcpSpendProtection.alerts.contacts'),
+    ]);
+  });
+});
