@@ -1,4 +1,11 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TestApiProvider } from '@backstage/frontend-test-utils';
 import {
@@ -17,6 +24,18 @@ function renderPage(api: GcpSpendApi) {
   );
 }
 
+/** Picks an option of a library select. */
+function choose(label: string, option: string | RegExp) {
+  // fireEvent: a whole pointer sequence on each step takes the filter test past Jest's five seconds.
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(label) }));
+  fireEvent.click(screen.getByRole('option', { name: option }));
+}
+
+/** The footer's Close button (the header has one too). */
+async function closeDrawer() {
+  await userEvent.click(screen.getByText('Close', { selector: 'span' }));
+}
+
 describe('ProjectSpendPage', () => {
   it('shows a loading state, then one row per project with spend, threshold, % bar, pacing, cap, sparkline and top services', async () => {
     renderPage(fakeApi());
@@ -33,6 +52,29 @@ describe('ProjectSpendPage', () => {
     ).toBeInTheDocument();
     expect(r.getByText(/Service A/)).toBeInTheDocument();
     expect(r.getByText(/Service B/)).toBeInTheDocument();
+  });
+
+  // The secondary colour is under 4.5:1 on a hovered row, in both themes.
+  it('keeps the text of the table rows in the primary colour', async () => {
+    renderPage(
+      fakeApi({
+        listProjects: jest.fn(async () => ({
+          periodKey: '2026-12',
+          projects: [
+            project({ thresholdIsDefault: true }),
+            project({
+              projectId: 'demo-project-002',
+              displayName: 'Demo B',
+              dailySpend: [],
+            }),
+          ],
+        })),
+      }),
+    );
+    await screen.findByRole('row', { name: /Demo A/ });
+    const table = screen.getByRole('grid', { name: 'Project spend' });
+    expect(within(table).getByText('No data')).toBeInTheDocument();
+    expect(table.querySelector('[data-color="secondary"]')).toBeNull();
   });
 
   it('marks a threshold that comes from the environment default', async () => {
@@ -95,17 +137,14 @@ describe('ProjectSpendPage', () => {
     });
     renderPage(api);
     await screen.findByRole('row', { name: /Demo B/ });
-    await userEvent.selectOptions(screen.getByLabelText('Environment'), 'prod');
+    choose('Environment', 'prod');
     expect(screen.queryByRole('row', { name: /Demo A/ })).toBeNull();
     expect(screen.getByRole('row', { name: /Demo B/ })).toBeInTheDocument();
-    await userEvent.selectOptions(screen.getByLabelText('Environment'), '');
-    await userEvent.selectOptions(screen.getByLabelText('Pacing'), 'ON_TRACK');
+    choose('Environment', 'All');
+    choose('Pacing', 'ON_TRACK');
     expect(screen.queryByRole('row', { name: /Demo B/ })).toBeNull();
-    await userEvent.selectOptions(screen.getByLabelText('Pacing'), '');
-    await userEvent.selectOptions(
-      screen.getByLabelText('Alert level'),
-      'CRITICAL',
-    );
+    choose('Pacing', 'All');
+    choose('Alert level', 'CRITICAL');
     expect(screen.queryByRole('row', { name: /Demo A/ })).toBeNull();
     expect(screen.getByRole('row', { name: /Demo B/ })).toBeInTheDocument();
   });
@@ -271,7 +310,9 @@ describe('ProjectSpendPage', () => {
     await userEvent.click(screen.getByRole('button', { name: /^save$/i }));
     // While the reload runs, the rows stay (no loading screen).
     expect(screen.queryByText(/loading/i)).toBeNull();
-    expect(screen.getByRole('row', { name: /Demo A/ })).toBeInTheDocument();
+    expect(
+      screen.getByRole('row', { name: /Demo A/, hidden: true }),
+    ).toBeInTheDocument();
     await act(async () => releaseReload());
     expect(await screen.findByRole('alert')).toHaveTextContent(
       /unavailable.*export down/i,
@@ -304,6 +345,15 @@ describe('ProjectSpendPage', () => {
       }),
     );
     expect(screen.getByRole('dialog', { name: /Demo A/ })).toBeInTheDocument();
+
+    // Closing gives the focus back to the button that opened the drawer.
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Configure Demo A' }),
+      ).toHaveFocus(),
+    );
   });
 
   it('reloads the list after a save, keeping the drawer and its result open', async () => {
@@ -370,6 +420,7 @@ describe('ProjectSpendPage', () => {
     );
     await userEvent.click(screen.getByRole('button', { name: /save/i }));
     await waitFor(() => expect(listProjects).toHaveBeenCalledTimes(2));
+    await closeDrawer();
     await userEvent.click(screen.getByRole('button', { name: /refresh/i }));
     expect(
       await screen.findByRole('row', { name: /Newest/ }),

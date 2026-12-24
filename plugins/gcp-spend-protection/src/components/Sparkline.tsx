@@ -1,3 +1,5 @@
+import { Text } from '@backstage/ui';
+
 /** 30-day daily spend as a small SVG line (issue #13). No chart library: one polyline, scaled to the highest day. */
 export function Sparkline(props: {
   points: Array<{ date: string; netCost: number }>;
@@ -7,7 +9,7 @@ export function Sparkline(props: {
 }) {
   const { points, label, width = 120, height = 28 } = props;
   if (points.length === 0) {
-    return <span style={{ fontSize: 12, opacity: 0.7 }}>No data</span>;
+    return <Text variant="body-small">No data</Text>;
   }
   const max = Math.max(...points.map(p => p.netCost));
   const step = points.length > 1 ? width / (points.length - 1) : 0;

@@ -6,10 +6,28 @@
  */
 import { useId, useState } from 'react';
 import { useApi } from '@backstage/frontend-plugin-api';
+import {
+  Alert,
+  Button,
+  Checkbox,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  DialogHeader,
+  Flex,
+  Select,
+  Text,
+  TextAreaField,
+  TextField,
+} from '@backstage/ui';
 import { hardCapAmount } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import { gcpSpendApiRef, GcpSpendApiError } from '../api/GcpSpendClient';
 import type { PolicyChange, ProjectSpend, SpendSettings } from '../api/types';
 import { formatMoney, guardrailMessage, hardCapImpact } from './view';
+
+/** What the number controls took: digits, with a decimal point for an amount. `Number()` alone takes `0x10`. */
+const AMOUNT = /^\s*(\d+(\.\d*)?|\.\d+)\s*$/;
+const WHOLE = /^\s*\d+\s*$/;
 
 type Result = { kind: 'ok' | 'error'; text: string };
 
@@ -53,16 +71,36 @@ export function PolicyDrawer(props: {
     env?.allowedCapModes === 'soft_or_hard' ||
     (env?.allowedCapModes === 'hard_admin_only' && isFinOps);
   const amount = Number(threshold);
+  const notANumber = threshold.trim() !== '' && !AMOUNT.test(threshold);
   const marginPct = Number(margin);
+  // Why the typed amount cannot be saved, said at the field. A blank field says nothing.
+  let amountError: string | undefined;
+  if (notANumber)
+    amountError = 'Enter an amount in digits, for example 1500.50.';
+  else if (threshold.trim() !== '' && amount <= 0)
+    amountError = 'Enter an amount above 0.';
+  else if (!Number.isFinite(amount)) amountError = 'This amount is too large.';
+  const thresholdError = amountError ?? fieldError;
   const aboveCeiling =
-    !!env && !isFinOps && amount > env.maxSelfServiceThreshold;
+    !!env && !isFinOps && !amountError && amount > env.maxSelfServiceThreshold;
   const hard = capMode === 'HARD';
+  let marginError: string | undefined;
+  if (margin.trim() !== '' && !WHOLE.test(margin))
+    marginError = 'Enter a whole number.';
+  else if (!Number.isFinite(marginPct))
+    marginError = 'This margin is too large.';
+  // A stored hard cap stays named where it is no longer offered; saving it still needs the confirmation.
+  const storedHardNotOffered =
+    !hardAllowed && project.policy?.capMode === 'HARD';
   const valid =
     !!env &&
     threshold.trim() !== '' &&
-    Number.isFinite(amount) &&
-    amount > 0 &&
-    (!hard || (confirmed && Number.isInteger(marginPct) && marginPct >= 0)) &&
+    !amountError &&
+    (!hard ||
+      (confirmed &&
+        !marginError &&
+        Number.isInteger(marginPct) &&
+        marginPct >= 0)) &&
     (!aboveCeiling || justification.trim() !== '');
 
   async function save() {
@@ -108,155 +146,162 @@ export function PolicyDrawer(props: {
   }
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby={titleId}
+    <Dialog
+      isOpen
+      isDismissable={false}
+      onOpenChange={open => {
+        if (!open) props.onClose();
+      }}
+      width={420}
+      height="100%"
+      // A drawer: the library's dialog, held against the right edge.
       style={{
         position: 'fixed',
         top: 0,
         right: 0,
-        bottom: 0,
-        width: 420,
-        padding: 24,
-        overflowY: 'auto',
-        background: 'var(--gcp-suite-background, #121417)',
-        color: 'var(--gcp-suite-text, #E6E6E6)',
-        boxShadow: '-4px 0 16px rgba(0,0,0,0.4)',
+        maxWidth: '100vw',
+        maxHeight: '100vh',
+        borderRadius: 0,
       }}
     >
-      <h2 id={titleId}>Spend policy of {project.displayName}</h2>
-      {!env ? (
-        <p>
-          The environment of this project ({project.environment ?? 'none'}) has
-          no policy in the configuration: ask FinOps.
-        </p>
-      ) : (
-        <>
-          <label style={{ display: 'block', marginTop: 12 }}>
-            Monthly threshold
-            <input
-              type="number"
-              min={0}
-              step="any"
-              value={threshold}
-              onChange={e => setThreshold(e.target.value)}
-              aria-describedby={`${titleId}-t`}
-              style={{ display: 'block' }}
-            />
-          </label>
-          <small id={`${titleId}-t`}>
-            Self-service between {money(env.minSelfServiceThreshold)} and{' '}
-            {money(env.maxSelfServiceThreshold)}.
-          </small>
-          {fieldError && (
-            <p style={{ color: 'var(--gcp-suite-rag-red, #D93025)' }}>
-              {fieldError}
-            </p>
-          )}
-          {aboveCeiling && (
+      <DialogHeader>Spend policy of {project.displayName}</DialogHeader>
+      <DialogBody style={{ overflowWrap: 'anywhere' }}>
+        <Flex direction="column" gap="3">
+          {!env ? (
+            <Text as="p">
+              The environment of this project ({project.environment ?? 'none'})
+              has no policy in the configuration: ask FinOps.
+            </Text>
+          ) : (
             <>
-              <p>
-                This amount is above the self-service ceiling: it becomes an
-                exception request that FinOps decides.
-              </p>
-              <label style={{ display: 'block' }}>
-                Justification
-                <textarea
-                  value={justification}
-                  maxLength={2000}
-                  onChange={e => setJustification(e.target.value)}
-                  style={{ display: 'block', width: '100%' }}
+              <Flex direction="column" gap="1">
+                {/* Text, not a number control: the library's number field reports a value only on leaving it, and the
+                    warnings and the button below follow each key. */}
+                <TextField
+                  label="Monthly threshold"
+                  inputMode="decimal"
+                  value={threshold}
+                  onChange={setThreshold}
+                  isInvalid={!!thresholdError}
+                  aria-describedby={
+                    thresholdError
+                      ? `${titleId}-te ${titleId}-t`
+                      : `${titleId}-t`
+                  }
                 />
-              </label>
-            </>
-          )}
-          <label style={{ display: 'block', marginTop: 12 }}>
-            Cap mode
-            <select
-              value={capMode}
-              onChange={e => {
-                setCapMode(e.target.value as 'SOFT' | 'HARD');
-                setConfirmed(false);
-              }}
-              style={{ display: 'block' }}
-            >
-              <option value="SOFT">Soft (alerts only)</option>
-              {hardAllowed && <option value="HARD">Hard (stops spend)</option>}
-            </select>
-          </label>
-          {hard && (
-            <>
-              <label style={{ display: 'block', marginTop: 12 }}>
-                Hard-cap margin (%)
-                <input
-                  type="number"
-                  min={0}
-                  max={env.maxHardCapMarginPct}
-                  step={1}
-                  value={margin}
-                  onChange={e => {
-                    setMargin(e.target.value);
-                    setConfirmed(false);
-                  }}
-                  style={{ display: 'block' }}
-                />
-              </label>
-              <div
-                role="alert"
-                style={{
-                  marginTop: 12,
-                  padding: 8,
-                  border: '1px solid var(--gcp-suite-rag-red, #D93025)',
-                }}
-              >
-                {hardCapImpact(
-                  settings.enforcementProvider,
-                  money(hardCapAmount(amount || 0, marginPct || 0)),
+                {/* Primary colour: the secondary one is under 4.5:1 on the dark dialog. */}
+                <Text as="p" id={`${titleId}-t`} variant="body-small">
+                  Self-service between {money(env.minSelfServiceThreshold)} and{' '}
+                  {money(env.maxSelfServiceThreshold)}.
+                </Text>
+                {/* Alerts, not red text: the danger text colour is under 4.5:1 on the dialog. */}
+                {thresholdError && (
+                  <div id={`${titleId}-te`}>
+                    <Alert
+                      role="alert"
+                      status="danger"
+                      title={thresholdError}
+                    />
+                  </div>
                 )}
-              </div>
-              <label style={{ display: 'block', marginTop: 8 }}>
-                <input
-                  type="checkbox"
-                  checked={confirmed}
-                  onChange={e => setConfirmed(e.target.checked)}
-                />{' '}
-                I understand the impact of the hard cap.
-              </label>
+              </Flex>
+              {aboveCeiling && (
+                <>
+                  <Text as="p">
+                    This amount is above the self-service ceiling: it becomes an
+                    exception request that FinOps decides.
+                  </Text>
+                  <TextAreaField
+                    label="Justification"
+                    value={justification}
+                    maxLength={2000}
+                    onChange={setJustification}
+                  />
+                </>
+              )}
+              <Select
+                label="Cap mode"
+                options={[
+                  { value: 'SOFT', label: 'Soft (alerts only)' },
+                  ...(hardAllowed
+                    ? [{ value: 'HARD', label: 'Hard (stops spend)' }]
+                    : []),
+                  ...(storedHardNotOffered
+                    ? [
+                        {
+                          value: 'HARD',
+                          label: 'Hard (current mode, not offered here)',
+                        },
+                      ]
+                    : []),
+                ]}
+                value={capMode}
+                onChange={key => {
+                  setCapMode(key as 'SOFT' | 'HARD');
+                  setConfirmed(false);
+                }}
+              />
+              {hard && (
+                <>
+                  <TextField
+                    label="Hard-cap margin (%)"
+                    inputMode="numeric"
+                    value={margin}
+                    onChange={v => {
+                      setMargin(v);
+                      setConfirmed(false);
+                    }}
+                    isInvalid={!!marginError}
+                    aria-describedby={marginError ? `${titleId}-me` : undefined}
+                  />
+                  {marginError && (
+                    <div id={`${titleId}-me`}>
+                      <Alert role="alert" status="danger" title={marginError} />
+                    </div>
+                  )}
+                  <Alert
+                    role="alert"
+                    status="danger"
+                    title={hardCapImpact(
+                      settings.enforcementProvider,
+                      money(hardCapAmount(amount || 0, marginPct || 0)),
+                    )}
+                  />
+                  <Checkbox isSelected={confirmed} onChange={setConfirmed}>
+                    I understand the impact of the hard cap.
+                  </Checkbox>
+                </>
+              )}
+              <Checkbox isSelected={pacing} onChange={setPacing}>
+                Pacing alerts
+              </Checkbox>
             </>
           )}
-          <label style={{ display: 'block', marginTop: 12 }}>
-            <input
-              type="checkbox"
-              checked={pacing}
-              onChange={e => setPacing(e.target.checked)}
-            />{' '}
-            Pacing alerts
-          </label>
-        </>
-      )}
-      {result && (
-        <p
-          role={result.kind === 'ok' ? 'status' : 'alert'}
-          style={{ marginTop: 12 }}
-        >
-          {result.text}
-        </p>
-      )}
-      <div style={{ marginTop: 16, display: 'flex', gap: 8 }}>
-        <button
-          type="button"
-          disabled={!valid || busy}
-          onClick={() => {
+          {result && (
+            <Alert
+              role={result.kind === 'ok' ? 'status' : 'alert'}
+              status={result.kind === 'ok' ? 'success' : 'danger'}
+              icon
+              title={result.text}
+            />
+          )}
+        </Flex>
+      </DialogBody>
+      <DialogFooter>
+        <Button variant="secondary" onPress={props.onClose}>
+          Close
+        </Button>
+        <Button
+          isDisabled={!valid}
+          // Pending, not disabled: a disabled button loses the focus, and Escape would no longer close the drawer.
+          isPending={busy}
+          onPress={() => {
             save();
           }}
         >
           {aboveCeiling ? 'Request exception' : 'Save'}
-        </button>
-        <button type="button" onClick={props.onClose}>
-          Close
-        </button>
-      </div>
-    </div>
+        </Button>
+      </DialogFooter>
+    </Dialog>
   );
 }
