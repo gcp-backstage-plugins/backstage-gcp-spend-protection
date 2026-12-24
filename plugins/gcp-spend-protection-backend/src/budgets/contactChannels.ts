@@ -17,7 +17,10 @@ import {
   normalizeEmail,
 } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { AuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
-import { notificationChannelId } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import {
+  checkAlertContacts,
+  notificationChannelId,
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import type { ChannelRecord, ChannelStore } from '../store/ChannelStore';
 import type { AlertContacts, ContactState } from '../store/ContactsStore';
 import { errorSummary } from '../util/errorSummary';
@@ -70,11 +73,56 @@ const idOf = (c: NotificationChannel) => notificationChannelId(c.name!);
 const isManaged = (c: NotificationChannel) =>
   c.userLabels?.managed_by === CHANNEL_USER_LABELS.managed_by;
 
-const stateOf = (c: NotificationChannel): ContactState => {
+export const channelStateOf = (c: NotificationChannel): ContactState => {
   if (c.enabled === false) return 'DISABLED';
   if (c.verificationStatus === 'UNVERIFIED') return 'UNVERIFIED';
   return c.verificationStatus === 'VERIFIED' ? 'VERIFIED' : 'ACTIVE';
 };
+
+/** Whether Monitoring says alerts sent to a channel in this state arrive. */
+export const isWorkingState = (state: ContactState | undefined) =>
+  state === 'ACTIVE' || state === 'VERIFIED';
+
+/**
+ * Why an existing channel may not be referred to: the plugin's own channels stand for typed addresses, and every address
+ * the plugin links is of an accepted domain (one that cannot be read is not).
+ */
+export function referenceRefusal(
+  channel: NotificationChannel,
+  allowedDomains: readonly string[],
+): 'managed_channel' | 'domain_not_accepted' | undefined {
+  if (isManaged(channel)) return 'managed_channel';
+  return checkAlertContacts([addressOf(channel)], allowedDomains).ok
+    ? undefined
+    : 'domain_not_accepted';
+}
+
+/** The referred channels of a project as Monitoring has them now: found by channel id, only read. */
+export async function readReferencedChannels(
+  ctx: ChannelWriteContext,
+  refs: readonly string[],
+  allowedDomains: readonly string[],
+) {
+  const names: string[] = [];
+  const working: string[] = [];
+  const states: Record<string, ContactState> = {};
+  if (refs.length === 0) return { names, working, states, unusable: 0 };
+  const byId = new Map(
+    (await ctx.channels.listEmail(ctx.project)).map(c => [idOf(c), c]),
+  );
+  for (const ref of refs) {
+    const channel = byId.get(notificationChannelId(ref));
+    if (!channel) states[ref] = 'MISSING';
+    else if (referenceRefusal(channel, allowedDomains)) {
+      states[ref] = 'NOT_ACCEPTED';
+    } else {
+      states[ref] = channelStateOf(channel);
+      names.push(channel.name!);
+      if (isWorkingState(states[ref])) working.push(channel.name!);
+    }
+  }
+  return { names, working, states, unusable: refs.length - names.length };
+}
 
 /** A provider message may quote the address it was sent: none goes to the status, the audit or the logs. */
 async function withoutAddresses<T>(call: () => Promise<T>): Promise<T> {
@@ -192,10 +240,15 @@ async function createChannel(
 export async function ensureContactChannels(
   ctx: ChannelWriteContext,
   addresses: string[],
-): Promise<{ names: string[]; states: Record<string, ContactState> }> {
+): Promise<{
+  names: string[];
+  working: string[];
+  states: Record<string, ContactState>;
+}> {
   const names: string[] = [];
+  const working: string[] = [];
   const states: Record<string, ContactState> = {};
-  if (addresses.length === 0) return { names, states };
+  if (addresses.length === 0) return { names, working, states };
   const channels = await readChannels(ctx);
   for (const address of addresses) {
     const channel =
@@ -203,9 +256,45 @@ export async function ensureContactChannels(
       (await createChannel(ctx, address, channels.records));
     if (!channel) continue;
     names.push(channel.name!);
-    states[address] = stateOf(channel);
+    states[address] = channelStateOf(channel);
+    if (isWorkingState(states[address])) working.push(channel.name!);
   }
-  return { names, states };
+  return { names, working, states };
+}
+
+/**
+ * Which channels a project's recipients stand on as Monitoring has them now, and which channels work. Writes nothing to
+ * Google.
+ */
+export async function viewRecipientChannels(
+  ctx: ChannelWriteContext,
+  allowedDomains: readonly string[],
+) {
+  const channels = await readChannels(ctx);
+  const byId = new Map(channels.all.map(c => [idOf(c), c]));
+  return {
+    working: new Set(
+      channels.all.filter(c => isWorkingState(channelStateOf(c))).map(idOf),
+    ),
+    /** `absent`: a recipient that no channel which may be linked stands for. */
+    wanted(emails: readonly string[], refs: readonly string[]) {
+      const found = [
+        ...emails
+          .filter(e => checkAlertContacts([e], allowedDomains).ok)
+          .map(e => pick(channels, e, ctx.installation.addressHash(e))),
+        ...refs.map(ref => {
+          const channel = byId.get(notificationChannelId(ref));
+          return channel && !referenceRefusal(channel, allowedDomains)
+            ? channel
+            : undefined;
+        }),
+      ];
+      return {
+        ids: found.flatMap(c => (c ? [idOf(c)] : [])),
+        absent: found.some(c => !c),
+      };
+    },
+  };
 }
 
 /**

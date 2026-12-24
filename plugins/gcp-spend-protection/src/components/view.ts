@@ -4,6 +4,49 @@
  */
 import type { ProjectSpend } from '../api/types';
 
+/**
+ * The words for every status of the page (pacing, alert level, budget sync, exception request, cap mode), one table
+ * for all; the API keeps its codes.
+ */
+const STATUS_LABELS: Record<string, string> = {
+  ON_TRACK: 'On track',
+  AHEAD: 'Ahead of pace',
+  WARNING: 'Warning',
+  CRITICAL: 'Critical',
+  INFO: 'Information',
+  NONE: 'None',
+  PENDING: 'Pending',
+  SHADOW: 'Simulated (shadow mode)',
+  SYNCED: 'Up to date',
+  FAILED: 'Failed',
+  REFUSED: 'Change refused',
+  AWAITING_MERGE: 'Waiting for merge',
+  APPROVED: 'Approved',
+  REJECTED: 'Rejected',
+  SOFT: 'Soft',
+  HARD: 'Hard',
+};
+
+/** A status in words; an unknown one is shown as is. */
+export function statusLabel(status: string): string {
+  return Object.prototype.hasOwnProperty.call(STATUS_LABELS, status)
+    ? STATUS_LABELS[status]
+    : status;
+}
+
+/** A text cut at its http(s) links, so that each can be drawn as one; closing punctuation stays outside. */
+export function splitLinks(
+  text: string,
+): Array<{ text: string; href?: string }> {
+  return text
+    .split(/(https?:\/\/[^\s<>"']*[^\s<>"'.,;:!?)\]}])/)
+    .map((part, i) => {
+      const href = i % 2 ? safeHref(part) : undefined;
+      return href ? { text: part, href } : { text: part };
+    })
+    .filter(part => part.text);
+}
+
 /** Cap badge text: `Soft`, `Hard +N%`, `None`; suffixed `(shadow)` when writes are simulated (spec §4.1, SUITE §5). */
 export function capBadge(p: ProjectSpend, shadowMode: boolean): string {
   if (!p.policy) return 'None';

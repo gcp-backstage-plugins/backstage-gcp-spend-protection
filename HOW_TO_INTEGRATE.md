@@ -68,6 +68,69 @@ Rules for the agent, all phases:
   where every value is a variable; adapt names, never copy values from this repo.
 - **Stop and ask** before creating anything in a shared landing zone.
 
+### A notification topic you already have
+
+Do not create a second one: keep it, and give the plugin a push subscription of its own on it. Each subscription of a
+topic receives its own copy of every message, so what already consumes the topic keeps receiving
+([Pub/Sub basics](https://docs.cloud.google.com/pubsub/docs/pubsub-basics)).
+
+1. Set `gcpSpendProtection.pubsub.topic` to `projects/<project>/topics/<topic>`: the plugin puts it on the budgets it
+   writes (`mutationMode: api`) or in the budget files (`gitops`). Without this key its budgets carry no topic.
+2. In `templates/terraform/`, set `existing_topic_name` to the topic's name and `pubsub_project_id` to its project: no
+   topic is created, and the OIDC push subscription, its dead-letter topic and the binding below are made for the
+   existing one.
+3. Grant: whoever applies that Terraform needs more than a subscription right. On the **existing topic** alone:
+   `pubsub.topics.attachSubscription`, and `pubsub.topics.getIamPolicy` and `setIamPolicy` for the binding of
+   `main.tf`. In the topic's **project**, where the template also creates the subscriptions, the dead-letter topic and
+   a custom role: the rest of
+   [docs/iam-permissions.md](docs/iam-permissions.md#applying-the-terraform), which lists every permission, its
+   resource and its source. A custom role with `attachSubscription` only is refused at apply. Whoever writes a budget
+   with that topic also needs `pubsub.topics.setIamPolicy` on it (the Budgets API requires it): the Backstage
+   backend's service account in `mutationMode: api`, your IaC pipeline's identity in `gitops`.
+
+If the state already created a topic with this template, setting `existing_topic_name` plans the **deletion** of that
+topic. To keep it (it is the one you name, or something else uses it), first run
+`terraform state rm 'google_pubsub_topic.budget[0]'` (`'google_pubsub_topic.budget'`, without `[0]`, on a state older than
+this option: `terraform state list` shows which), and read the plan before you apply.
+
+**Stop and ask** the topic's owner first, because of what sharing it means:
+
+- everyone who can publish on the topic can write notifications the plugin trusts
+  ([docs/iam-permissions.md](docs/iam-permissions.md) › "The budget topic is a trust boundary");
+- every subscriber of the topic receives the notifications of the plugin's budgets: the budget's display name, which
+  holds the project id, and its amounts;
+- the plugin receives every message of the topic. A budget notification of a budget it cannot tie to a project is
+  acknowledged and stored without an alert; a message that is not a budget notification is answered 400, so Pub/Sub redelivers it
+  and, with the template's dead-letter policy, moves it to the dead-letter topic after 10 attempts. Use a topic that
+  carries budget notifications only.
+
+### Budgets that already exist
+
+In `mutationMode: api`, `mode: active`, the plugin writes a project's budget only when its saved policy is synced:
+
+- It takes the budget it recorded for the project, if that budget is on the resolved billing account and tracks exactly
+  that project. Otherwise it looks on that account for a budget of the project named
+  `gcp-spend-protection <project-id>` and **adopts** it if it tracks exactly that project. Otherwise it creates one.
+- A recorded or adopted budget is **rewritten** as soon as its name, projects, period, credit treatment, amount,
+  thresholds or topic differ from the plugin's: the whole budget filter (a filter on services or labels is removed),
+  the amount (a fixed amount replaces "last period's spend"), the five thresholds, and the notification rule, where
+  the channels and recipient settings already there are kept and the topic is replaced when `pubsub.topic` is set.
+- Any other budget is never written. The project then has two budgets and two sets of e-mails.
+
+So, before the first save of a project that already has a budget, choose: let it be adopted (rename it to
+`gcp-spend-protection <project-id>`, only if it tracks that project alone and you accept the rewrite above), or keep it
+apart and delete it once the plugin's budget exists. Never give two budgets that name, and never give it to a spend cap
+budget: the plugin would try to rewrite its amount, which is the cap. Its update does not name `spendCap` in the update
+mask, which the Budgets API requires on a spend cap budget
+(`UpdateBudget` in the Budget API discovery document, `billingBudgets.billingAccounts.budgets.patch`),
+so expect a refused write (`FAILED`); do not count on the refusal.
+
+In `mutationMode: gitops` the plugin writes no budget and `templates/terraform/budgets.tf` creates one for each budget
+file: an existing budget stays next to it. To manage it through the file instead, import it before the first apply
+([`google_billing_budget` import](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/billing_budget#import)):
+`terraform import 'google_billing_budget.gcp_spend["<project-id>"]' billingAccounts/<billing-account-id>/budgets/<budget-id>`,
+and read the plan: what the file does not carry is removed.
+
 ## Phase 3. IAM
 
 Grant exactly what [docs/iam-permissions.md](docs/iam-permissions.md) lists, on the resources it names, to the
@@ -120,7 +183,8 @@ it with `roles/billing.viewer` unless `verify_budget = false` (keep that variabl
 ### Alert contacts (optional, `mutationMode: api`)
 
 Project owners type e-mail addresses in the policy form; the plugin creates the Cloud Monitoring e-mail channels and
-links them to the project's budget, next to the default billing recipients, which keep receiving the alerts.
+links them to the project's budget, next to the default billing recipients (the billing account administrators and
+users), which keep receiving the alerts unless FinOps disables them for a project (below).
 
 **Stop and ask** the operator for:
 
@@ -147,7 +211,8 @@ What to know:
   account the plugin does not know cannot be seen: do not link the plugin's channels there by hand.
 - A channel is found again by its recorded id, not by the address Google reads back (it may be partial). A channel made
   by hand whose address cannot be read is not reused: the plugin creates its own, once.
-- A budget with a spend cap accepts no channel: the sync reports it (`FAILED`) and creates none.
+- A budget with a spend cap accepts no channel and keeps its default recipients: the sync reports it (`FAILED`) and
+  creates none.
 - A channel problem (quota, permission) leaves the budget's channels as they were, still writes the amount, and shows
   the sync `FAILED`, retried.
 - In shadow mode nothing is created or linked. Contacts apply at the project's next budget sync, that is when its
@@ -158,6 +223,41 @@ What to know:
   official pages read do not say that e-mail channels need verification.
 - A recipient without a billing or project viewer role gets the e-mail but cannot open the budget.
 - Upgrade every backend instance together: an older one rewrites a budget's whole notification rule.
+
+#### Existing channels, and no default recipients
+
+Who may use them is the plugin's proposal, not yet an operator decision (`docs/DECISIONS.md`).
+
+- **Existing channels.** Whoever may save the project's policy (`gcp.spend.project.configure`) can refer to e-mail
+  channels that already exist, by name (`alertChannels`,
+  `projects/<channelProject>/notificationChannels/<id>`). Only channels of the channel project are accepted, so no other
+  IAM grant is needed; a channel the plugin created is refused (add its address instead), and so is one whose address is
+  not of an accepted domain or cannot be read. A referred channel is linked and unlinked, never changed nor deleted, and
+  its address is never shown. It counts in the 5 of a budget. One that is deleted, or no longer allowed, is left out and
+  the sync says `FAILED`. Anyone who knows the name of such a channel can have it receive their project's budget
+  e-mails: keep in the channel project only channels that may.
+- **No default recipients.** `disableDefaultRecipients` (needs `gcp.spend.admin.manage`) stops the e-mails to the
+  billing account administrators and users
+  ([`disableDefaultIamRecipients`](https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets#NotificationsRule)).
+  It is refused without a contact or channel that can work, and the same reference asks that a budget with thresholds
+  keeps at least one e-mail option. The plugin writes it only while one of the project's channels exists, is enabled and
+  is not `UNVERIFIED`. Removing the last contact and channel removes the wish too.
+- **It never stays off with nobody else to alert.** Each `budget-sync` run compares, saved or not, what the budget of
+  each project with contacts or channels really carries with what is wanted: a channel unlinked in the console, or
+  dropped by an instance of an older version, is linked again. When no channel works (deleted, disabled, not verified),
+  when Monitoring cannot be read, or once `alerts.contacts` is removed, the defaults come back, the sync says `FAILED`
+  with the reason, and they are disabled again at a retry once a channel works. A budget or a Monitoring that cannot be
+  read is `FAILED`, never `SYNCED`. Between a change made outside the plugin and the next run
+  (`budgetSync.scheduleCron`) the budget and its state still read as before. The check costs one listing of the
+  channels and one of each billing account's budgets per run.
+- **What the plugin cannot see or write.** A mailbox that bounces or is not read looks like a working channel. In
+  shadow mode (a difference is only logged), with `mutationMode: gitops`, or with the backend stopped, the budget is
+  not written: save every project with `disableDefaultRecipients: false` and let it sync **before** switching to any of
+  these, or before rolling back.
+- **Rolling back.** An older version does not start on a database that holds this version's migration
+  (`20261225000000_alert_recipients.js`): with this version's files, run its `down` (Knex, table
+  `spend_knex_migrations`) before starting the older one. The `down` forgets the referred channels and the choice to
+  disable the defaults.
 
 ### Install from GitHub
 
@@ -405,8 +505,10 @@ writes), opens a new one.
   changes while the job runs is not marked notified with the older amount: the new amount is sent on the next run,
   and an event already recorded for the older amount (and its ticket) is kept on the request.
 - The page `/gcp-spend` lists your projects (spend, threshold or environment default, pacing, cap, 30-day sparkline,
-  top 3 services, budget sync state) and shows the "Shadow mode" badge; **Configure** opens the drawer (hard cap only
-  where the environment allows it, with its impact warning and confirmation).
+  top 3 services, budget sync state) and shows the "Shadow mode" badge; **Configure**, under the project's name,
+  opens the drawer (hard cap only where the environment allows it, with its impact warning and confirmation). The page
+  says the sync states in words: `PENDING` "Pending", `SHADOW` "Simulated (shadow mode)", `SYNCED` "Up to date",
+  `FAILED` "Failed", `AWAITING_MERGE` "Waiting for merge", `REFUSED` "Change refused".
 - With `pubsub.enabled`, `POST /api/gcp-spend-protection/v1/pubsub/budget` without a Google OIDC token answers 401; a
   test budget message is accepted once and a redelivery (same `messageId`) is not counted twice. A notification of a
   budget the plugin does not know by id is tied to a project only in `mutationMode: gitops`, by its display name

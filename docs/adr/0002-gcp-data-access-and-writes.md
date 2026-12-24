@@ -124,3 +124,14 @@ known billing account names it; in doubt it is kept and reported. Channels are r
 address read back ("partially populated on retrieval"), and compared by channel id. The budget's `notificationsRule` is merged
 with the one read, never replaced. The links the plugin makes are recorded before the budget write, so a lost answer
 neither orphans a link nor takes over someone else's.
+
+## Amendment 2026-12-24: existing channels and default recipients (#100)
+
+No write path is added: the same budget `notificationsRule` patch carries referred channels of the channel project (read,
+linked and unlinked, never changed nor deleted) and `disableDefaultIamRecipients`. The API reference asks a budget with
+threshold rules to keep at least one e-mail option ([NotificationsRule](https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets#NotificationsRule),
+discovery document revision 20261214, read 2026-12-24), and a channel or a budget can change with no save: every
+`budget-sync` run compares each budget with recipients (`budgets.list`) with the channels Monitoring shows, and queues
+the project when they differ, when either cannot be read, or when no one is left to alert, so the links are made again
+and the defaults come back (#112). Whether a channel delivers is what Monitoring says (`enabled`,
+`verificationStatus`).

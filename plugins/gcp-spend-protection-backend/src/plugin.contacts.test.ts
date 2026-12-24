@@ -6,6 +6,21 @@ import { Knex } from 'knex';
 import request from 'supertest';
 import { gcpSpendProtectionPlugin } from './plugin';
 import { createTestDatabase, describeWithPostgres } from './store/testDatabase';
+import type { NotificationChannel } from './budgets/notificationChannelsClient';
+
+/** The channels the plugin's simulated Monitoring holds: set before a request. */
+const mockChannels = new Map<string, NotificationChannel>();
+jest.mock('./budgets/notificationChannelsClient', () => {
+  const actual = jest.requireActual('./budgets/notificationChannelsClient');
+  return {
+    ...actual,
+    createSimulatedNotificationChannelsClient: () => ({
+      ...actual.createSimulatedNotificationChannelsClient(),
+      listEmail: async () =>
+        [...mockChannels.values()].filter(c => c.type === 'email'),
+    }),
+  };
+});
 
 const BASE = '/api/gcp-spend-protection/v1';
 const AUTH = ['authorization', 'Bearer mock-user-token'] as const;
@@ -28,6 +43,7 @@ describeWithPostgres('alert contacts of the plugin on PostgreSQL 16', () => {
   async function start(
     config: Record<string, unknown> = {},
     denied: string[] = [],
+    email = 'dev@example.com',
   ) {
     const logger = mockServices.logger.mock();
     const { server } = await startTestBackend({
@@ -56,7 +72,7 @@ describeWithPostgres('alert contacts of the plugin on PostgreSQL 16', () => {
               apiVersion: 'backstage.io/v1alpha1',
               kind: 'User',
               metadata: { name: 'mock', namespace: 'default' },
-              spec: { profile: { email: 'dev@example.com' }, memberOf: [] },
+              spec: { profile: { email }, memberOf: [] },
             },
           ],
         }),
@@ -223,5 +239,217 @@ describeWithPostgres('alert contacts of the plugin on PostgreSQL 16', () => {
     expect(answers.map(a => a.status)).toEqual([200, 200, 200, 200, 403]);
     expect(JSON.stringify(answers.map(a => a.body))).not.toContain('ana@');
     expect(answers[1].body.project).not.toHaveProperty('alertContacts');
+  });
+
+  describe('existing channels and default billing recipients (#100)', () => {
+    const channel = (id: string, over: Partial<NotificationChannel> = {}) => {
+      const name = `projects/demo-project-001/notificationChannels/${id}`;
+      mockChannels.set(name, {
+        name,
+        type: 'email',
+        labels: { email_address: `${id}@example.com` },
+        enabled: true,
+        ...over,
+      });
+      return name;
+    };
+    const OWNER = ['gcp.spend.admin.manage'];
+    const projectOf = async (server: any, projectId: string) =>
+      (
+        await request(server)
+          .get(`${BASE}/projects/${projectId}`)
+          .set(...AUTH)
+      ).body.project;
+    /** A project the caller may configure without being FinOps. */
+    const ownedProject = async (server: any) =>
+      (
+        await request(server)
+          .get(`${BASE}/projects`)
+          .set(...AUTH)
+      ).body.projects.find((p: any) => p.accessLevel !== 'read')
+        .projectId as string;
+    /** Configure access to the payments projects in the simulated resolver, and not FinOps. */
+    const startOwner = () => start({}, OWNER, 'team-payments@example.com');
+    beforeEach(() => mockChannels.clear());
+
+    it('lets the project owner refer to a channel, shown by name and never by address', async () => {
+      const { server, logger } = await startOwner();
+      const id = await ownedProject(server);
+      const team = channel('team');
+      const res = await put(server, id, {
+        // The project may be named by number: the channel is found by its id.
+        alertChannels: [`projects/${'1'.repeat(12)}/notificationChannels/team`],
+      });
+      expect(res.status).toBe(200);
+      const project = await projectOf(server, id);
+      expect(project.alertChannels).toEqual([{ name: team, state: null }]);
+      expect(JSON.stringify([project, res.body])).not.toContain('team@');
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('team@');
+    });
+
+    it.each([
+      [
+        'an unknown channel',
+        () => 'projects/demo-project-001/notificationChannels/none',
+        'unusable_channel',
+      ],
+      [
+        'a channel of another project',
+        () => 'projects/demo-project-002/notificationChannels/team',
+        'unusable_channel',
+      ],
+      [
+        'a value that is not a channel name',
+        () => 'team@example.com',
+        'unusable_channel',
+      ],
+      [
+        'a channel that is not e-mail',
+        () => channel('sms', { type: 'sms' }),
+        'unusable_channel',
+      ],
+      [
+        'a channel the plugin created',
+        () =>
+          channel('own', {
+            userLabels: { managed_by: 'gcp-spend-protection' },
+          }),
+        'unusable_channel',
+      ],
+      [
+        'a channel to an address of another domain',
+        () => channel('out', { labels: { email_address: 'x@other.test' } }),
+        'unusable_channel',
+      ],
+    ])('refuses %s with 400 and writes nothing', async (_, make, reason) => {
+      const { server } = await start();
+      const id = await aProject(server);
+      channel('team');
+      const res = await put(server, id, { alertChannels: [make()] });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toEqual({
+        code: 'INVALID_REQUEST',
+        message:
+          'alertChannels: channel 1 cannot be used: give the name of an e-mail channel of the channel project that may be linked',
+        details: { field: 'alertChannels', reason, index: 0 },
+      });
+      expect(await knex('spend_project_policies')).toEqual([]);
+      expect(await knex('spend_alert_contacts')).toEqual([]);
+    });
+
+    it('counts channels and addresses together towards the five of a budget', async () => {
+      const { server } = await start();
+      const id = await aProject(server);
+      const res = await put(server, id, {
+        alertContacts: [1, 2, 3, 4].map(i => `u${i}@example.com`),
+        alertChannels: [channel('a'), channel('b')],
+      });
+      expect(res.status).toBe(400);
+      expect(res.body.error.details.reason).toBe('too_many');
+    });
+
+    it('counts once a channel already on the budget that is then referred to', async () => {
+      const { server } = await start();
+      const id = await aProject(server);
+      channel('team');
+      await put(server, id, { alertContacts: [] });
+      await knex('spend_alert_contacts')
+        .insert({
+          project_id: id,
+          emails: '[]',
+          foreign_channels: 1,
+          foreign_channel_ids: JSON.stringify(['team']),
+          updated_by: 'dev@example.com',
+          updated_at: new Date(),
+        })
+        .onConflict('project_id')
+        .merge(['foreign_channels', 'foreign_channel_ids']);
+      const res = await put(server, id, {
+        alertContacts: [1, 2, 3, 4].map(i => `u${i}@example.com`),
+        alertChannels: ['projects/demo-project-001/notificationChannels/team'],
+      });
+      expect(res.status).toBe(200);
+    });
+
+    it('lets only FinOps disable or re-enable the default recipients', async () => {
+      const owner = await startOwner();
+      const id = await ownedProject(owner.server);
+      const refused = await put(owner.server, id, {
+        alertContacts: ['ana@example.com'],
+        disableDefaultRecipients: true,
+      });
+      expect(refused.status).toBe(403);
+      expect(await knex('spend_project_policies')).toEqual([]);
+      const admin = await start();
+      const res = await put(admin.server, id, {
+        alertContacts: ['ana@example.com'],
+        disableDefaultRecipients: true,
+      });
+      expect(res.status).toBe(200);
+      expect(await projectOf(admin.server, id)).toMatchObject({
+        disableDefaultRecipients: true,
+        defaultRecipientsDisabled: false,
+      });
+      // The owner saves other things, the unchanged value included.
+      const again = await put(owner.server, id, {
+        disableDefaultRecipients: true,
+      });
+      expect(again.status).toBe(200);
+      const back = await put(owner.server, id, {
+        disableDefaultRecipients: false,
+      });
+      expect(back.status).toBe(403);
+    });
+
+    it.each([
+      ['no recipient', () => ({}), 'no_recipient'],
+      [
+        'only a disabled channel',
+        () => ({ alertChannels: [channel('off', { enabled: false })] }),
+        'no_working_recipient',
+      ],
+    ])('refuses to disable the defaults with %s', async (_, body, reason) => {
+      const { server } = await start();
+      const id = await aProject(server);
+      const res = await put(server, id, {
+        ...body(),
+        disableDefaultRecipients: true,
+      });
+      expect(res.status).toBe(400);
+      expect(res.body.error.details).toMatchObject({
+        field: 'disableDefaultRecipients',
+        reason,
+      });
+      expect(await knex('spend_project_policies')).toEqual([]);
+    });
+
+    it('re-enables the defaults when the owner removes the last recipient', async () => {
+      const owner = await startOwner();
+      const id = await ownedProject(owner.server);
+      const admin = await start();
+      await put(admin.server, id, {
+        alertContacts: ['ana@example.com'],
+        disableDefaultRecipients: true,
+      });
+      expect((await put(owner.server, id, { alertContacts: [] })).status).toBe(
+        200,
+      );
+      expect(await projectOf(owner.server, id)).toMatchObject({
+        disableDefaultRecipients: false,
+      });
+    });
+
+    it('accepts neither where contacts are not offered', async () => {
+      const { server } = await start({ mutationMode: 'gitops' });
+      const id = await aProject(server);
+      for (const body of [
+        { alertChannels: [channel('team')] },
+        { disableDefaultRecipients: true },
+      ]) {
+        const res = await put(server, id, body);
+        expect(res.status).toBe(400);
+        expect(res.body.error.details.reason).toBe('not_offered');
+      }
+    });
   });
 });

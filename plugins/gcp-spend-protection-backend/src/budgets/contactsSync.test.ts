@@ -410,6 +410,308 @@ describeWithPostgres('alert contacts in the budget-sync job', () => {
     });
   });
 
+  describe('referred channels and default billing recipients (#100)', () => {
+    const TEAM = channelName('team');
+    const addTeam = (over: Record<string, unknown> = {}) =>
+      channels.channels.set(TEAM, {
+        name: TEAM,
+        type: 'email',
+        labels: { email_address: 'team@example.com' },
+        enabled: true,
+        ...over,
+      });
+    const set = async (
+      emails: string[],
+      options: { channelRefs?: string[]; disableDefaults?: boolean },
+      threshold = 500,
+    ) => {
+      await save(P1, undefined, threshold);
+      await createContactsStore(knex).setEmails(
+        P1,
+        emails,
+        'owner@example.com',
+        now(),
+        options,
+      );
+    };
+    const disabled = () =>
+      budgetOf(P1).notificationsRule?.disableDefaultIamRecipients ?? false;
+    /** Past every retry delay. */
+    const later = () => {
+      minute += 24 * 60;
+    };
+    const stored = () => createContactsStore(knex).get(P1);
+
+    it('links a referred channel without changing it, and only unlinks it when withdrawn', async () => {
+      addTeam();
+      await set([], { channelRefs: [TEAM] });
+      expect(await run()).toMatchObject({ status: 'succeeded', synced: 1 });
+      expect(linked(P1)).toEqual([TEAM]);
+      expect((await stored())?.channelStates).toEqual({ [TEAM]: 'ACTIVE' });
+      await set([], { channelRefs: [] });
+      await run();
+      expect(linked(P1)).toEqual([]);
+      expect(writes()).toEqual([]);
+      expect(channels.channels.has(TEAM)).toBe(true);
+      expect(everythingSaid()).not.toContain('team@');
+    });
+
+    it('disables the default recipients once a recipient works, with no other change to write', async () => {
+      await set([ANA], {});
+      await run();
+      expect(disabled()).toBe(false);
+      await set([ANA], { disableDefaults: true });
+      expect(await run()).toMatchObject({ status: 'succeeded' });
+      expect(disabled()).toBe(true);
+      expect((await stored())?.defaultsOffChannels).toHaveLength(1);
+    });
+
+    it('disables them on the budget it creates', async () => {
+      await set([ANA], { disableDefaults: true });
+      await run();
+      expect(disabled()).toBe(true);
+    });
+
+    it('brings the defaults back when the last recipient is removed', async () => {
+      await set([ANA], { disableDefaults: true });
+      await run();
+      await set([], {});
+      await run();
+      expect(linked(P1)).toEqual([]);
+      expect(disabled()).toBe(false);
+      expect((await stored())?.defaultsOffChannels).toBeNull();
+    });
+
+    it.each([
+      ['disabled', () => addTeam({ enabled: false })],
+      ['not verified', () => addTeam({ verificationStatus: 'UNVERIFIED' })],
+      ['deleted', () => channels.channels.delete(TEAM)],
+    ])(
+      'brings the defaults back, with no new save, when the only channel is %s, and disables them again once it works',
+      async (_, breakIt) => {
+        addTeam();
+        await set([], { channelRefs: [TEAM], disableDefaults: true });
+        await run();
+        expect(disabled()).toBe(true);
+        await run();
+        expect(disabled()).toBe(true);
+        breakIt();
+        expect(await run()).toMatchObject({ status: 'failed' });
+        expect(disabled()).toBe(false);
+        expect((await stateOf(P1)).lastError).toContain(
+          'default billing recipients',
+        );
+        addTeam();
+        later();
+        expect(await run()).toMatchObject({ status: 'succeeded' });
+        expect(disabled()).toBe(true);
+      },
+    );
+
+    it('keeps the defaults off while another recipient still works', async () => {
+      addTeam();
+      await set([ANA], { channelRefs: [TEAM], disableDefaults: true });
+      await run();
+      channels.channels.delete(TEAM);
+      await set([ANA], {}, 900);
+      await run();
+      expect(disabled()).toBe(true);
+      expect(linked(P1)).toHaveLength(1);
+      expect((await stored())?.channelStates[TEAM]).toBe('MISSING');
+    });
+
+    it('brings the defaults back when the feature is switched off', async () => {
+      await set([ANA], { disableDefaults: true });
+      await run();
+      await run({ off: true });
+      expect(disabled()).toBe(false);
+      expect(linked(P1)).toHaveLength(1);
+    });
+
+    it('brings the defaults back when a new channel cannot be created', async () => {
+      await set([ANA], { disableDefaults: true });
+      await run();
+      channels.create = async () => {
+        throw new GcpCoreError('UPSTREAM_UNAVAILABLE', 'quota');
+      };
+      await set([BOB], {});
+      expect(await run()).toMatchObject({ status: 'failed' });
+      expect(disabled()).toBe(false);
+      expect((await stored())?.defaultsOffChannels).toBeNull();
+    });
+
+    it('never writes a budget with the defaults off and no channel, whoever turned them off', async () => {
+      await set([ANA], {});
+      await run();
+      const budget = budgetOf(P1);
+      budget.notificationsRule!.disableDefaultIamRecipients = true;
+      budgets.touch(budget.name!);
+      await set([], {});
+      await run();
+      expect(linked(P1)).toEqual([]);
+      expect(disabled()).toBe(false);
+    });
+
+    it.each([
+      ['works: left off', true, true],
+      ['is disabled: the defaults come back', false, false],
+    ])(
+      'where someone else turned the defaults off and their channel %s',
+      async (_, enabled, off) => {
+        await set([ANA], {});
+        await run();
+        addTeam({ enabled });
+        budgetOf(P1).notificationsRule = {
+          disableDefaultIamRecipients: true,
+          monitoringNotificationChannels: [...linked(P1), TEAM],
+        };
+        await set([], {});
+        await run();
+        expect(linked(P1)).toEqual([TEAM]);
+        expect(disabled()).toBe(off);
+      },
+    );
+
+    it('does not link a referred channel whose address is of a domain no longer accepted', async () => {
+      addTeam({ labels: { email_address: 'team@other.test' } });
+      await set([ANA], { channelRefs: [TEAM] });
+      expect(await run()).toMatchObject({ status: 'failed' });
+      expect(linked(P1)).toHaveLength(1);
+      expect(linked(P1)).not.toContain(TEAM);
+      expect((await stored())?.channelStates[TEAM]).toBe('NOT_ACCEPTED');
+      expect((await stateOf(P1)).lastError).not.toContain('team@');
+    });
+
+    /**
+     * What an instance from before #100 does on a save: it keeps the rule as read but for the channels it added and no
+     * longer knows of, records its own links and says `SYNCED`.
+     */
+    async function olderInstanceRewrites(left: string[]) {
+      const budget = budgetOf(P1);
+      budget.notificationsRule = {
+        ...budget.notificationsRule,
+        monitoringNotificationChannels: left,
+      };
+      budgets.touch(budget.name!);
+      await createContactsStore(knex).recordSync(P1, { linkedChannels: left });
+      expect((await stateOf(P1)).status).toBe('SYNCED');
+    }
+    const monitoringDown = () => {
+      channels.listEmail = async () => {
+        throw new GcpCoreError('UPSTREAM_UNAVAILABLE', 'monitoring list');
+      };
+    };
+    const patches = () => budgets.calls.filter(c => c.startsWith('patch'));
+
+    it.each([
+      ['no channel', () => []],
+      ['one of its two channels', () => linked(P1).slice(0, 1)],
+    ])(
+      'puts back what an older instance dropped, with no new save, when it left %s',
+      async (_, leftOf) => {
+        addTeam();
+        await set([ANA], { channelRefs: [TEAM], disableDefaults: true });
+        await run();
+        const wanted = linked(P1);
+        expect(wanted).toHaveLength(2);
+        await olderInstanceRewrites(leftOf());
+        expect(await run()).toMatchObject({ status: 'succeeded', synced: 1 });
+        expect([...linked(P1)].sort()).toEqual([...wanted].sort());
+        expect(disabled()).toBe(true);
+      },
+    );
+
+    it('brings the defaults back when the channels were deleted while Monitoring cannot be read', async () => {
+      await set([ANA], { disableDefaults: true });
+      await run();
+      channels.channels.clear();
+      monitoringDown();
+      expect(await run()).toMatchObject({ status: 'failed' });
+      expect(disabled()).toBe(false);
+      expect((await stored())?.defaultsOffChannels).toBeNull();
+      expect((await stateOf(P1)).status).toBe('FAILED');
+    });
+
+    it('is not SYNCED while Monitoring cannot be read', async () => {
+      await set([ANA], {});
+      await run();
+      monitoringDown();
+      expect(await run()).toMatchObject({ status: 'failed' });
+      expect((await stateOf(P1)).status).toBe('FAILED');
+    });
+
+    it('is not SYNCED while the budget cannot be read', async () => {
+      await set([ANA], {});
+      await run();
+      const unreadable = async () => {
+        throw new GcpCoreError('FORBIDDEN', 'billingbudgets: permission denied');
+      };
+      budgets.get = unreadable;
+      budgets.listAll = unreadable;
+      expect(await run()).toMatchObject({ status: 'failed' });
+      expect((await stateOf(P1)).status).toBe('FAILED');
+    });
+
+    it('links again a channel someone unlinked, and audits it without the address', async () => {
+      await set([ANA], {});
+      await run();
+      const wanted = linked(P1);
+      budgetOf(P1).notificationsRule = {};
+      budgets.touch(budgetOf(P1).name!);
+      const before = (await audit.list({ action: 'budget.sync' })).items.length;
+      expect(await run()).toMatchObject({ status: 'succeeded', synced: 1 });
+      expect(linked(P1)).toEqual(wanted);
+      const { items } = await audit.list({ action: 'budget.sync' });
+      expect(items.length).toBe(before + 1);
+      expect(JSON.stringify(items)).toContain('recipientsRewritten');
+      expect(everythingSaid()).not.toContain(ANA);
+    });
+
+    it('neither queues nor writes while the budget has what is wanted', async () => {
+      addTeam();
+      await set([ANA], { channelRefs: [TEAM], disableDefaults: true });
+      await run();
+      const written = patches().length;
+      expect(await run()).toMatchObject({ status: 'succeeded', synced: 0 });
+      expect(patches()).toHaveLength(written);
+    });
+
+    it('in shadow mode reports a missing channel and writes nothing', async () => {
+      await set([ANA], {});
+      await run();
+      budgetOf(P1).notificationsRule = {};
+      const written = patches().length;
+      await run({ mode: 'shadow' });
+      expect(patches()).toHaveLength(written);
+      expect(linked(P1)).toEqual([]);
+      expect(JSON.stringify(logger.warn.mock.calls)).toContain(P1);
+      expect(everythingSaid()).not.toContain(ANA);
+    });
+
+    it('records the channels of the budget that no contact asked for', async () => {
+      await set([ANA], {});
+      await run();
+      const budget = budgetOf(P1);
+      budget.notificationsRule!.monitoringNotificationChannels!.push(TEAM);
+      budgets.touch(budget.name!);
+      await set([ANA], {}, 900);
+      await run();
+      expect((await stored())?.foreignChannelIds).toEqual(['team']);
+    });
+
+    it('applies neither on a budget with a spend cap, and says so', async () => {
+      addTeam();
+      await save(P1);
+      await run();
+      budgetOf(P1).spendCap = {};
+      await set([], { channelRefs: [TEAM], disableDefaults: true }, 900);
+      expect(await run()).toMatchObject({ status: 'failed' });
+      expect((await stateOf(P1)).lastError).toContain('spend cap');
+      expect(linked(P1)).toEqual([]);
+      expect(disabled()).toBe(false);
+    });
+  });
+
   describe('ownership of the channels', () => {
     /** Another Backstage on the same channel project: its own database and budgets. */
     let other: { knex: Knex; drop: () => Promise<void> };

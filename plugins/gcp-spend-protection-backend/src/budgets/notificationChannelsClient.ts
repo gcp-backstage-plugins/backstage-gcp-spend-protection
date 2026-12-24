@@ -29,8 +29,11 @@ export interface NotificationChannel {
 }
 
 export interface NotificationChannelsClient {
-  /** Every e-mail channel of the project. */
-  listEmail(project: string): Promise<NotificationChannel[]>;
+  /** Every e-mail channel of the project. `origin` feeds the call telemetry: `JOB` when omitted. */
+  listEmail(
+    project: string,
+    origin?: 'UX' | 'JOB',
+  ): Promise<NotificationChannel[]>;
   create(
     project: string,
     channel: NotificationChannel,
@@ -67,7 +70,7 @@ export function createGoogleNotificationChannelsClient(options: {
 }): NotificationChannelsClient {
   const { http } = options;
   return {
-    async listEmail(project) {
+    async listEmail(project, origin = 'JOB') {
       const url = `${BASE}/${parent(project)}/notificationChannels`;
       const channels: NotificationChannel[] = [];
       let pageToken: string | undefined;
@@ -81,7 +84,7 @@ export function createGoogleNotificationChannelsClient(options: {
           query: { filter: 'type="email"', pageSize: PAGE_SIZE, pageToken },
           target: 'monitoring',
           operation: 'notificationChannels.list',
-          origin: 'JOB',
+          origin,
         });
         channels.push(...(res?.notificationChannels ?? []));
         if (!res?.nextPageToken) return channels;

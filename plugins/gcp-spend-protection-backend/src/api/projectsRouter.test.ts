@@ -113,6 +113,10 @@ function setup(
     linkedChannels: [],
     channelStates: {},
     foreignChannels: 0,
+    foreignChannelIds: [],
+    channelRefs: [],
+    disableDefaults: false,
+    defaultsOffChannels: null,
   });
   const deps: ProjectsRouterDeps = {
     // A fake transaction: writes are staged and only kept when the whole unit succeeds (audit included).
@@ -165,6 +169,8 @@ function setup(
     },
     contacts: {
       allowedDomains: ['example.com'],
+      channelProject: 'demo-project-006',
+      listChannels: async () => [],
       store: {
         async get(projectId: string) {
           return contacts.has(projectId) ? contactsOf(projectId) : undefined;
