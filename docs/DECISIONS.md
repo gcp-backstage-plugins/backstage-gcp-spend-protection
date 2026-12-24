@@ -52,3 +52,8 @@ bind until the operator accepts them; the accepted one moves to the table above 
 table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 
 - 2026-12-06 · `gitops.open-change-request` · In `mutationMode: gitops`, a save made while the project's change request is open waits (state `PENDING`, reason shown) and is proposed once that request is merged or closed; the open request is not updated, because gcp-core's GitOps provider cannot update one. Deviates from #16 ("updated, not duplicated"); ADR 0006, #38. Source: Agent proposal, 2026-12-06. Status: proposed.
+- 2026-12-24 · `alerts.recipients-and-channels-access` · Who may use what `alerts.recipients-and-channels` offers:
+  disabling a budget's default recipients needs `gcp.spend.admin.manage`; referring to an existing channel needs what
+  typing an address needs (`gcp.spend.project.configure` on the project), limited to channels of the channel project,
+  not created by the plugin, with an address of an accepted domain. Source: Agent proposal from #100, 2026-12-24. Status:
+  proposed.

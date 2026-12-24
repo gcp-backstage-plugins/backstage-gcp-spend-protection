@@ -8,6 +8,15 @@ export type PacingIndicator = 'ON_TRACK' | 'AHEAD' | 'WARNING' | 'CRITICAL';
 export type AlertLevel = 'CRITICAL' | 'WARNING' | 'INFO';
 
 /** @public */
+export type ChannelState =
+  | 'ACTIVE'
+  | 'VERIFIED'
+  | 'UNVERIFIED'
+  | 'DISABLED'
+  | 'MISSING'
+  | 'NOT_ACCEPTED';
+
+/** @public */
 export interface ProjectSpend {
   projectId: string;
   displayName: string;
@@ -46,8 +55,13 @@ export interface ProjectSpend {
   /** Present when the caller may configure the project and contacts are offered. */
   alertContacts?: Array<{
     email: string;
-    state: 'ACTIVE' | 'VERIFIED' | 'UNVERIFIED' | 'DISABLED' | null;
+    state: ChannelState | null;
   }>;
+  /** With `alertContacts`: the existing channels referred to, by name; never their address. */
+  alertChannels?: Array<{ name: string; state: ChannelState | null }>;
+  /** With `alertContacts`: what FinOps asked, and whether the budget has its default recipients disabled now. */
+  disableDefaultRecipients?: boolean;
+  defaultRecipientsDisabled?: boolean;
   pendingRequest: {
     id: number;
     requestedThreshold: number;
@@ -94,6 +108,10 @@ export interface PolicyChange {
   pacingEnabled?: boolean;
   /** Omitted: unchanged; empty: no contact. */
   alertContacts?: string[];
+  /** Names of existing channels; omitted: unchanged; empty: none. */
+  alertChannels?: string[];
+  /** FinOps only. Omitted: unchanged. */
+  disableDefaultRecipients?: boolean;
 }
 
 /** @public */

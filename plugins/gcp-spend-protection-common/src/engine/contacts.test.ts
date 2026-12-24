@@ -1,4 +1,8 @@
-import { checkAlertContacts, mergeBudgetChannels } from './contacts';
+import {
+  checkAlertContacts,
+  mergeBudgetChannels,
+  referencedChannelId,
+} from './contacts';
 
 const DOMAINS = ['example.com', 'team.example.org'];
 
@@ -124,5 +128,26 @@ describe('mergeBudgetChannels', () => {
         desired: [],
       }).channels,
     ).toEqual(['x']);
+  });
+});
+
+describe('referencedChannelId (#100)', () => {
+  const name = 'projects/demo-project-006/notificationChannels/123';
+  it('takes a channel name of the channel project, by id or number', () => {
+    expect(referencedChannelId(` ${name} `, 'demo-project-006')).toBe('123');
+    expect(
+      referencedChannelId(
+        `projects/${'4'.repeat(12)}/notificationChannels/123`,
+        'demo-project-006',
+      ),
+    ).toBe('123');
+  });
+  it.each([
+    'projects/demo-project-001/notificationChannels/123',
+    '123',
+    `${name}/x`,
+    'team@example.com',
+  ])('refuses %s', value => {
+    expect(referencedChannelId(value, 'demo-project-006')).toBeUndefined();
   });
 });

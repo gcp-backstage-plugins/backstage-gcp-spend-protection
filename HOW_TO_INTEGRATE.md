@@ -119,7 +119,8 @@ it with `roles/billing.viewer` unless `verify_budget = false` (keep that variabl
 ### Alert contacts (optional, `mutationMode: api`)
 
 Project owners type e-mail addresses in the policy form; the plugin creates the Cloud Monitoring e-mail channels and
-links them to the project's budget, next to the default billing recipients, which keep receiving the alerts.
+links them to the project's budget, next to the default billing recipients (the billing account administrators and
+users), which keep receiving the alerts unless FinOps disables them for a project (below).
 
 **Stop and ask** the operator for:
 
@@ -146,7 +147,8 @@ What to know:
   account the plugin does not know cannot be seen: do not link the plugin's channels there by hand.
 - A channel is found again by its recorded id, not by the address Google reads back (it may be partial). A channel made
   by hand whose address cannot be read is not reused: the plugin creates its own, once.
-- A budget with a spend cap accepts no channel: the sync reports it (`FAILED`) and creates none.
+- A budget with a spend cap accepts no channel and keeps its default recipients: the sync reports it (`FAILED`) and
+  creates none.
 - A channel problem (quota, permission) leaves the budget's channels as they were, still writes the amount, and shows
   the sync `FAILED`, retried.
 - In shadow mode nothing is created or linked. Contacts apply at the project's next budget sync, that is when its
@@ -157,6 +159,41 @@ What to know:
   official pages read do not say that e-mail channels need verification.
 - A recipient without a billing or project viewer role gets the e-mail but cannot open the budget.
 - Upgrade every backend instance together: an older one rewrites a budget's whole notification rule.
+
+#### Existing channels, and no default recipients
+
+Who may use them is the plugin's proposal, not yet an operator decision (`docs/DECISIONS.md`).
+
+- **Existing channels.** Whoever may save the project's policy (`gcp.spend.project.configure`) can refer to e-mail
+  channels that already exist, by name (`alertChannels`,
+  `projects/<channelProject>/notificationChannels/<id>`). Only channels of the channel project are accepted, so no other
+  IAM grant is needed; a channel the plugin created is refused (add its address instead), and so is one whose address is
+  not of an accepted domain or cannot be read. A referred channel is linked and unlinked, never changed nor deleted, and
+  its address is never shown. It counts in the 5 of a budget. One that is deleted, or no longer allowed, is left out and
+  the sync says `FAILED`. Anyone who knows the name of such a channel can have it receive their project's budget
+  e-mails: keep in the channel project only channels that may.
+- **No default recipients.** `disableDefaultRecipients` (needs `gcp.spend.admin.manage`) stops the e-mails to the
+  billing account administrators and users
+  ([`disableDefaultIamRecipients`](https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets#NotificationsRule)).
+  It is refused without a contact or channel that can work, and the same reference asks that a budget with thresholds
+  keeps at least one e-mail option. The plugin writes it only while one of the project's channels exists, is enabled and
+  is not `UNVERIFIED`. Removing the last contact and channel removes the wish too.
+- **It never stays off with nobody else to alert.** Each `budget-sync` run compares, saved or not, what the budget of
+  each project with contacts or channels really carries with what is wanted: a channel unlinked in the console, or
+  dropped by an instance of an older version, is linked again. When no channel works (deleted, disabled, not verified),
+  when Monitoring cannot be read, or once `alerts.contacts` is removed, the defaults come back, the sync says `FAILED`
+  with the reason, and they are disabled again at a retry once a channel works. A budget or a Monitoring that cannot be
+  read is `FAILED`, never `SYNCED`. Between a change made outside the plugin and the next run
+  (`budgetSync.scheduleCron`) the budget and its state still read as before. The check costs one listing of the
+  channels and one of each billing account's budgets per run.
+- **What the plugin cannot see or write.** A mailbox that bounces or is not read looks like a working channel. In
+  shadow mode (a difference is only logged), with `mutationMode: gitops`, or with the backend stopped, the budget is
+  not written: save every project with `disableDefaultRecipients: false` and let it sync **before** switching to any of
+  these, or before rolling back.
+- **Rolling back.** An older version does not start on a database that holds this version's migration
+  (`20261225000000_alert_recipients.js`): with this version's files, run its `down` (Knex, table
+  `spend_knex_migrations`) before starting the older one. The `down` forgets the referred channels and the choice to
+  disable the defaults.
 
 ## Phase 5. CI jobs (GitOps mode only)
 

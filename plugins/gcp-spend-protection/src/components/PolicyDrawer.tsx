@@ -31,11 +31,46 @@ const WHOLE = /^\s*\d+\s*$/;
 
 type Result = { kind: 'ok' | 'error'; text: string };
 
+/** Why a channel receives nothing; a working or not yet synced one says nothing. */
+const SILENT: Record<string, string> = {
+  UNVERIFIED: 'its notification channel is not verified',
+  DISABLED: 'its notification channel is disabled',
+  MISSING: 'the notification channel no longer exists',
+  NOT_ACCEPTED: 'the notification channel is not allowed',
+};
+
+const lines = (text: string) => text.split(/[\s,;]+/).filter(Boolean);
+const RECIPIENT_FIELDS = [
+  'alertContacts',
+  'alertChannels',
+  'disableDefaultRecipients',
+] as const;
+type RecipientField = (typeof RECIPIENT_FIELDS)[number];
+
+/** The recipient fields the user changed and has not saved; the others show, and leave, what is stored. */
+interface Edits {
+  contacts?: string;
+  channels?: string;
+  disableDefaults?: boolean;
+}
+
+/** What the budget does now with its default recipients, as of the latest sync. */
+function defaultRecipientsText(project: ProjectSpend): string {
+  const who = 'The billing account administrators and users';
+  if (project.defaultRecipientsDisabled) {
+    return `${who} do not receive these alerts. They get them back if no contact or channel works.`;
+  }
+  return project.disableDefaultRecipients
+    ? `${who} still receive these alerts until the change is synced with a contact or channel that works.`
+    : `${who} receive these alerts too.`;
+}
+
 export function PolicyDrawer(props: {
   project: ProjectSpend;
   settings: SpendSettings;
   onClose: () => void;
-  onSaved: () => void;
+  /** May answer once the project is read again. */
+  onSaved: () => void | Promise<void>;
 }) {
   const { project, settings } = props;
   const api = useApi(gcpSpendApiRef);
@@ -65,8 +100,24 @@ export function PolicyDrawer(props: {
     ? project.alertContacts
     : undefined;
   const storedContacts = (offered ?? []).map(c => c.email).join('\n');
-  const [contacts, setContacts] = useState(storedContacts);
-  const [contactsError, setContactsError] = useState<string>();
+  const [edits, setEdits] = useState<Edits>({});
+  const edit = (change: Edits) => setEdits(e => ({ ...e, ...change }));
+  const contacts = edits.contacts ?? storedContacts;
+  const [refusal, setRefusal] = useState<{
+    field: RecipientField;
+    text: string;
+  }>();
+  const refused = (field: RecipientField) =>
+    refusal?.field === field ? refusal.text : undefined;
+  const contactsError = refused('alertContacts');
+  const channelsError = refused('alertChannels');
+  const defaultsError = refused('disableDefaultRecipients');
+  const storedChannels = (project.alertChannels ?? [])
+    .map(c => c.name)
+    .join('\n');
+  const channels = edits.channels ?? storedChannels;
+  const storedDisable = project.disableDefaultRecipients ?? false;
+  const disableDefaults = edits.disableDefaults ?? storedDisable;
   const [fieldError, setFieldError] = useState<string>();
   const [result, setResult] = useState<Result>();
   const [busy, setBusy] = useState(false);
@@ -113,7 +164,7 @@ export function PolicyDrawer(props: {
   async function save() {
     setBusy(true);
     setFieldError(undefined);
-    setContactsError(undefined);
+    setRefusal(undefined);
     setResult(undefined);
     const change: PolicyChange = {
       monthlyThreshold: amount,
@@ -121,9 +172,19 @@ export function PolicyDrawer(props: {
       ...(hard ? { hardCapMarginPct: marginPct, hardCapConfirmed: true } : {}),
       ...(aboveCeiling ? { justification: justification.trim() } : {}),
       pacingEnabled: pacing,
-      // Sent only when edited: an untouched field never overwrites what someone else saved meanwhile.
-      ...(offered && contacts !== storedContacts
-        ? { alertContacts: contacts.split(/[\s,;]+/).filter(Boolean) }
+      // Sent only when edited: an untouched field never overwrites what someone else saved meanwhile. The switch
+      // only from who is shown it.
+      ...(offered && edits.contacts !== undefined && contacts !== storedContacts
+        ? { alertContacts: lines(contacts) }
+        : {}),
+      ...(offered && edits.channels !== undefined && channels !== storedChannels
+        ? { alertChannels: lines(channels) }
+        : {}),
+      ...(offered &&
+      isFinOps &&
+      edits.disableDefaults !== undefined &&
+      disableDefaults !== storedDisable
+        ? { disableDefaultRecipients: disableDefaults }
         : {}),
     };
     try {
@@ -143,15 +204,27 @@ export function PolicyDrawer(props: {
               } sent to FinOps (self-service ceiling ${money(r.ceiling)}).`,
             },
       );
-      props.onSaved();
+      await props.onSaved();
+      // Saved: these fields show what is stored again; what was typed meanwhile stays.
+      setEdits(now => ({
+        contacts:
+          now.contacts === edits.contacts ? undefined : now.contacts,
+        channels:
+          now.channels === edits.channels ? undefined : now.channels,
+        disableDefaults:
+          now.disableDefaults === edits.disableDefaults
+            ? undefined
+            : now.disableDefaults,
+      }));
     } catch (e) {
       if (e instanceof GcpSpendApiError && e.status === 422) {
         setFieldError(guardrailMessage(String(e.details?.reason ?? e.code)));
       } else if (
         e instanceof GcpSpendApiError &&
-        e.details?.field === 'alertContacts'
+        RECIPIENT_FIELDS.includes(e.details?.field as RecipientField)
       ) {
-        setContactsError(e.message.replace(/^alertContacts: /, ''));
+        const field = e.details!.field as RecipientField;
+        setRefusal({ field, text: e.message.replace(`${field}: `, '') });
       } else if (e instanceof GcpSpendApiError) {
         setResult({ kind: 'error', text: e.message });
       } else {
@@ -297,7 +370,7 @@ export function PolicyDrawer(props: {
                   <TextAreaField
                     label="Alert contacts (e-mail addresses)"
                     value={contacts}
-                    onChange={setContacts}
+                    onChange={v => edit({ contacts: v })}
                     isInvalid={!!contactsError}
                     aria-describedby={
                       contactsError
@@ -307,10 +380,10 @@ export function PolicyDrawer(props: {
                   />
                   <Text as="p" id={`${titleId}-c`} variant="body-small">
                     One per line, at most {settings.alertContacts.max} on a
-                    budget, of {settings.alertContacts.allowedDomains.join(', ')}
-                    . Each receives the budget's alert e-mails: add only people
-                    who expect them. The default billing recipients keep
-                    receiving them too.
+                    budget, of{' '}
+                    {settings.alertContacts.allowedDomains.join(', ')}. Each
+                    receives the budget's alert e-mails: add only people who
+                    expect them.
                   </Text>
                   {contactsError && (
                     <div id={`${titleId}-ce`}>
@@ -321,17 +394,63 @@ export function PolicyDrawer(props: {
                       />
                     </div>
                   )}
-                  {offered
-                    .filter(
-                      c => c.state === 'UNVERIFIED' || c.state === 'DISABLED',
-                    )
+                  <TextAreaField
+                    label="Existing notification channels (names)"
+                    value={channels}
+                    onChange={v => edit({ channels: v })}
+                    isInvalid={!!channelsError}
+                    aria-describedby={
+                      channelsError
+                        ? `${titleId}-che ${titleId}-ch`
+                        : `${titleId}-ch`
+                    }
+                  />
+                  <Text as="p" id={`${titleId}-ch`} variant="body-small">
+                    One per line, as projects/…/notificationChannels/…: e-mail
+                    channels that already exist in the channel project. They are
+                    linked, never changed, and count in the same limit.
+                  </Text>
+                  {channelsError && (
+                    <div id={`${titleId}-che`}>
+                      <Alert
+                        role="alert"
+                        status="danger"
+                        title={channelsError}
+                      />
+                    </div>
+                  )}
+                  {isFinOps && (
+                    <Checkbox
+                      isSelected={disableDefaults}
+                      onChange={v => edit({ disableDefaults: v })}
+                    >
+                      Stop e-mailing the billing account administrators and
+                      users
+                    </Checkbox>
+                  )}
+                  {defaultsError && (
+                    <Alert
+                      role="alert"
+                      status="danger"
+                      title={defaultsError}
+                    />
+                  )}
+                  <Text as="p" variant="body-small">
+                    {defaultRecipientsText(project)}
+                  </Text>
+                  {[
+                    ...offered.map(c => ({ id: c.email, state: c.state })),
+                    ...(project.alertChannels ?? []).map(c => ({
+                      id: c.name,
+                      state: c.state,
+                    })),
+                  ]
+                    .filter(c => c.state && SILENT[c.state])
                     .map(c => (
                       <Alert
-                        key={c.email}
+                        key={c.id}
                         status="warning"
-                        title={`${c.email} receives nothing: its notification channel is ${
-                          c.state === 'DISABLED' ? 'disabled' : 'not verified'
-                        }.`}
+                        title={`${c.id} receives nothing: ${SILENT[c.state!]}.`}
                       />
                     ))}
                 </Flex>
