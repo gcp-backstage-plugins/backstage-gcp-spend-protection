@@ -90,7 +90,8 @@ topic receives its own copy of every message, so what already consumes the topic
 
 If the state already created a topic with this template, setting `existing_topic_name` plans the **deletion** of that
 topic. To keep it (it is the one you name, or something else uses it), first run
-`terraform state rm 'google_pubsub_topic.budget[0]'`, and read the plan before you apply.
+`terraform state rm 'google_pubsub_topic.budget[0]'` (`'google_pubsub_topic.budget'`, without `[0]`, on a state older than
+this option: `terraform state list` shows which), and read the plan before you apply.
 
 **Stop and ask** the topic's owner first, because of what sharing it means:
 
