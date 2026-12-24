@@ -138,9 +138,10 @@ the plugin makes its own, and the sync state, the audit row and the shadow list 
 budget(s) …"), as far as `budgets.list` with the project's `scope` returns it. Its e-mails reach their recipients next to
 the plugin's.
 
-**One billing account.** With `gcpSpendProtection.billingAccountId` set, only that account is read: in an organization
-with several, a budget of a project on another account is not seen, neither named nor in the way. Leave the key unset to
-take each project's account from gcp-core.
+**One billing account.** The plugin supports one billing account: set `gcpSpendProtection.billingAccountId`. Only that
+account is read and written: in an organization with several, a budget of a project on another account is not seen,
+neither named nor in the way. Without the key, a budget sync says `FAILED` with `CONFIG_INVALID` when gcp-core gives no
+billing account for the project, which is the case of its Google inventory today.
 
 **A mistake in `budgets`** (unknown key, bad value) does not stop Backstage: it stops every budget write of this plugin,
 with an error in the start log, in `GET /api/gcp-spend-protection/v1/health` (`status: degraded`), on the Project spend
