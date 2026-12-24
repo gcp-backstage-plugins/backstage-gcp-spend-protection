@@ -200,14 +200,14 @@ describeWithPostgres('existing budgets of the plugin on PostgreSQL 16', () => {
       budgets: {
         adopt: [
           { projectId, budget },
-          { projectId: 'demo-projcet-001', budget: `${budget}2` },
+          { projectId: 'demo-project-404', budget: `${budget}2` },
         ],
       },
     });
     const settings = await request(after.server)
       .get(`${BASE}/settings`)
       .set(...AUTH);
-    expect(settings.body.budgetUnmatched).toEqual(['demo-projcet-001']);
+    expect(settings.body.budgetUnmatched).toEqual(['demo-project-404']);
     await after.sync();
     expect(mockBudgets.client!.budgets.get(budget)!.amount).toMatchObject({
       specifiedAmount: { units: '100' },

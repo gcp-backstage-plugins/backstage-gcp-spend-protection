@@ -105,7 +105,7 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
         ? {
             alerts: {
               contacts: {
-                channelProject: 'demo-project-009',
+                channelProject: 'demo-project-006',
                 allowedDomains: ['example.com'],
               },
             },

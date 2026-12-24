@@ -364,6 +364,8 @@ describe('billingAccountIdOf', () => {
 describe('budgetOwnership: without the project number, a filter by number is unknown, never "no"', () => {
   const account = '000000-000000-000000';
   const owner = { billingAccountId: account, projectId: 'demo-project-001' };
+  const number = '123456789012';
+  const other = '210987654321';
   const of = (...projects: string[]) =>
     ({
       name: `billingAccounts/${account}/budgets/b`,
@@ -372,17 +374,17 @@ describe('budgetOwnership: without the project number, a filter by number is unk
 
   it.each<[string, string[], string]>([
     ['the project id', ['projects/demo-project-001'], 'yes'],
-    ['a project number', ['projects/123456789012'], 'unknown'],
+    ['a project number', [`projects/${number}`], 'unknown'],
     ['another project id', ['projects/demo-project-002'], 'no'],
-    ['two projects', ['projects/1', 'projects/2'], 'no'],
+    ['two projects', [`projects/${number}`, `projects/${other}`], 'no'],
     ['no project', [], 'no'],
   ])('%s', (_, projects, expected) => {
     expect(budgetOwnership(of(...projects), owner)).toBe(expected);
   });
 
   it('is certain once the number is known', () => {
-    const numbered = { ...owner, projectNumber: '1' };
-    expect(budgetOwnership(of('projects/2'), numbered)).toBe('no');
-    expect(budgetOwnership(of('projects/1'), numbered)).toBe('yes');
+    const numbered = { ...owner, projectNumber: number };
+    expect(budgetOwnership(of(`projects/${other}`), numbered)).toBe('no');
+    expect(budgetOwnership(of(`projects/${number}`), numbered)).toBe('yes');
   });
 });
