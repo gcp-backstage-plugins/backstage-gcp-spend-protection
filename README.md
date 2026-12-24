@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>A Backstage plugin that lets project owners govern their own Google Cloud spend, and catches runaway costs in hours, not at month end.</strong><br>
-  <sub>pacing alerts · growth detector · self-service budgets · reversible spend caps</sub>
+  <sub>pacing alerts · growth detector · self-service budgets · reversible spend caps (planned)</sub>
 </p>
 
 <p align="center"><sub>license <a href="LICENSE">Apache-2.0</a></sub></p>
@@ -29,10 +29,11 @@
 
 **TL;DR**: Cloud Billing budgets alert once a monthly threshold is crossed; a leaked key or a runaway AI workload can
 burn thousands before that. This plugin compares month-to-date spend with the elapsed month (**pacing**), scores the
-last 6 and 24 hours against a 28-day robust baseline (**growth**: median/MAD, doubling time), deduplicates every
-signal into one alert queue, and, where FinOps allows it, applies a **reversible hard cap** (native spend caps,
-workload stop, quota override) with a safety margin. Shadow mode by default. Status: **pre-alpha** (see
-[Progress](#progress)).
+last 6 and 24 hours against a 28-day robust baseline (**growth**: median/MAD, doubling time), counts a repeated signal
+on its open alert instead of raising another, and lets a project owner set the budget within per-environment
+guardrails. A **reversible hard cap** (native spend caps, workload stop, quota override, with a safety margin) is
+planned: today the chosen cap mode is only stored and nothing is stopped. Shadow mode by default. Status:
+**pre-alpha** (see [Progress](#progress)).
 
 ## What it changes, concretely
 
@@ -40,8 +41,8 @@ workload stop, quota override) with a safety margin. Shadow mode by default. Sta
 |---|---|
 | A budget email after the money is spent | A pacing alert when spend runs ahead of the month, a growth alert within hours of an explosion |
 | A ticket to FinOps to change a project budget | Self-service within per-environment ceilings; above them, an exception request with justification |
-| Pub/Sub budget messages several times a day, each one an email | One alert per project, signal and period; repeated ticks counted, an acknowledged alert never reopened |
-| "Hard caps" that unlink billing and can destroy resources | Reversible caps only, opt-in per environment, with margin, audit and a lift action |
+| Pub/Sub budget messages several times a day, each one an email | One open alert per project and signal (per crossed threshold for a budget); a repeat is counted on it, and a new one opens only after it resolved (new month, or a quiet period). Shown on the page, not mailed |
+| "Hard caps" that unlink billing and can destroy resources | Planned: reversible caps only, opt-in per environment, with margin, audit and a lift action. Today the cap mode is chosen and stored; nothing is stopped |
 
 ![The /gcp-spend page in shadow mode, synthetic data: three projects with month-to-date spend, threshold or environment default, % of threshold, pacing (one WARNING with an open alert), cap mode, 30-day sparkline, top 3 services and budget sync state (a change request awaiting merge, a newer amount waiting for it with its reason, a shadow sync), then the user's pending exception request](docs/assets/gcp-spend-page.png)
 
