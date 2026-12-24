@@ -68,6 +68,42 @@ Rules for the agent, all phases:
   where every value is a variable; adapt names, never copy values from this repo.
 - **Stop and ask** before creating anything in a shared landing zone.
 
+### A notification topic you already have
+
+Do not create a second one: keep it, and give the plugin a push subscription of its own on it. Each subscription of a
+topic receives its own copy of every message, so what already consumes the topic keeps receiving
+([Pub/Sub basics](https://docs.cloud.google.com/pubsub/docs/pubsub-basics)).
+
+1. Set `gcpSpendProtection.pubsub.topic` to `projects/<project>/topics/<topic>`: the plugin puts it on the budgets it
+   writes (`mutationMode: api`) or in the budget files (`gitops`). Without this key its budgets carry no topic.
+2. In `templates/terraform/`, set `existing_topic_name` to the topic's name and `pubsub_project_id` to its project: no
+   topic is created, and the OIDC push subscription, its dead-letter topic and the binding below are made for the
+   existing one.
+3. Grant: whoever applies that Terraform needs more than a subscription right. On the **existing topic** alone:
+   `pubsub.topics.attachSubscription`, and `pubsub.topics.getIamPolicy` and `setIamPolicy` for the binding of
+   `main.tf`. In the topic's **project**, where the template also creates the subscriptions, the dead-letter topic and
+   a custom role: the rest of
+   [docs/iam-permissions.md](docs/iam-permissions.md#applying-the-terraform), which lists every permission, its
+   resource and its source. A custom role with `attachSubscription` only is refused at apply. Whoever writes a budget
+   with that topic also needs `pubsub.topics.setIamPolicy` on it (the Budgets API requires it): the Backstage
+   backend's service account in `mutationMode: api`, your IaC pipeline's identity in `gitops`.
+
+If the state already created a topic with this template, setting `existing_topic_name` plans the **deletion** of that
+topic. To keep it (it is the one you name, or something else uses it), first run
+`terraform state rm 'google_pubsub_topic.budget[0]'` (`'google_pubsub_topic.budget'`, without `[0]`, on a state older than
+this option: `terraform state list` shows which), and read the plan before you apply.
+
+**Stop and ask** the topic's owner first, because of what sharing it means:
+
+- everyone who can publish on the topic can write notifications the plugin trusts
+  ([docs/iam-permissions.md](docs/iam-permissions.md) › "The budget topic is a trust boundary");
+- every subscriber of the topic receives the notifications of the plugin's budgets: the budget's display name, which
+  holds the project id, and its amounts;
+- the plugin receives every message of the topic. A budget notification of a budget it cannot tie to a project is
+  acknowledged and stored without an alert; a message that is not a budget notification is answered 400, so Pub/Sub redelivers it
+  and, with the template's dead-letter policy, moves it to the dead-letter topic after 10 attempts. Use a topic that
+  carries budget notifications only.
+
 ### Budgets that already exist
 
 `mutationMode: api`. A budget is written only when this installation can prove where it comes from: it created it, or
@@ -439,8 +475,10 @@ writes), opens a new one.
   changes while the job runs is not marked notified with the older amount: the new amount is sent on the next run,
   and an event already recorded for the older amount (and its ticket) is kept on the request.
 - The page `/gcp-spend` lists your projects (spend, threshold or environment default, pacing, cap, 30-day sparkline,
-  top 3 services, budget sync state) and shows the "Shadow mode" badge; **Configure** opens the drawer (hard cap only
-  where the environment allows it, with its impact warning and confirmation).
+  top 3 services, budget sync state) and shows the "Shadow mode" badge; **Configure**, under the project's name,
+  opens the drawer (hard cap only where the environment allows it, with its impact warning and confirmation). The page
+  says the sync states in words: `PENDING` "Pending", `SHADOW` "Simulated (shadow mode)", `SYNCED` "Up to date",
+  `FAILED` "Failed", `AWAITING_MERGE` "Waiting for merge", `REFUSED` "Change refused".
 - With `pubsub.enabled`, `POST /api/gcp-spend-protection/v1/pubsub/budget` without a Google OIDC token answers 401; a
   test budget message is accepted once and a redelivery (same `messageId`) is not counted twice. A notification of a
   budget the plugin does not know by id is tied to a project only in `mutationMode: gitops`, by its display name

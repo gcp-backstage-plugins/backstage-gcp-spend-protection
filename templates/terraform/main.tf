@@ -129,8 +129,8 @@ resource "google_project_iam_custom_role" "budget_topic_iam" {
 
 resource "google_pubsub_topic_iam_member" "budget_topic_iam" {
   for_each = toset(local.budget_topic_iam_members)
-  project  = google_pubsub_topic.budget.project
-  topic    = google_pubsub_topic.budget.name
+  project  = var.pubsub_project_id
+  topic    = local.budget_topic_name
   role     = var.budget_topic_iam_role != "" ? var.budget_topic_iam_role : one(google_project_iam_custom_role.budget_topic_iam[*].name)
   member   = each.value
 }
