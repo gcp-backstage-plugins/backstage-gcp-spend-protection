@@ -30,7 +30,8 @@ export interface BudgetSyncState {
 }
 
 export type BudgetSyncOutcome =
-  | { status: 'SYNCED' }
+  /** `error`: a note shown with the status, the other budgets whose alerts may arrive too. */
+  | { status: 'SYNCED'; error?: string }
   /** `error`: what the first live write would change (#117), shown with the status. */
   | { status: 'SHADOW'; error?: string }
   | { status: 'FAILED'; error: string }

@@ -132,6 +132,26 @@ describe('ProjectSpendPage', () => {
     );
   });
 
+  it('shows FinOps the adopt lines of the budgets to name after an upgrade', async () => {
+    renderPage(
+      fakeApi({
+        getSettings: jest.fn(async () => ({
+          ...settings,
+          budgetsToAdopt: [
+            {
+              projectId: 'demo-project-001',
+              budget: 'billingAccounts/000000-000000-000000/budgets/old',
+            },
+          ],
+        })),
+      }),
+    );
+    const lines = await screen.findByLabelText('budgets.adopt lines');
+    expect(lines.textContent).toBe(
+      '- projectId: demo-project-001\n  budget: billingAccounts/000000-000000-000000/budgets/old',
+    );
+  });
+
   it('filters by environment, pacing and alert level', async () => {
     const api = fakeApi({
       listProjects: jest.fn(async () => ({

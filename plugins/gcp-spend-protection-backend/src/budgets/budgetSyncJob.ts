@@ -50,6 +50,7 @@ import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
 import { errorSummary } from '../util/errorSummary';
 import { shadowWriteKeepingWrites } from '../util/shadowWriteKeepingWrites';
 import {
+  alsoAlerting,
   budgetId,
   BudgetRefusal,
   decideBudget,
@@ -730,6 +731,7 @@ async function syncApi(
     deps.logger.info(`${BUDGET_SYNC_JOB}: ${target.projectId}: ${plan}`);
   }
   let problem: string | undefined;
+  let others: string[] = [];
   const result = await shadowWriteKeepingWrites({
     onAuditFailure: () => {
       deps.auditFailures.n++;
@@ -743,6 +745,7 @@ async function syncApi(
     details,
     write: async () => {
       const decision = await decide();
+      others = decision.others;
       let current = decision.current;
       let created = false;
       const record = async (name: string) => {
@@ -782,8 +785,10 @@ async function syncApi(
           { ...proof, name: current.name! },
           deps.now(),
         );
-        await channels.after();
         await record(current.name!);
+        // Persisted after the record of the new budget, which clears what was recorded of the previous one.
+        await channels.before();
+        await channels.after();
         return current.name;
       }
       created = decision.created;
@@ -801,6 +806,15 @@ async function syncApi(
           },
           deps.now(),
         );
+        if (!created && current.name !== policy.budgetResourceName) {
+          // Nothing recorded of another budget (or of a create that failed) is true of the adopted one.
+          await deps.contacts.recordSync(target.projectId, {
+            linkedChannels: [],
+            foreignChannels: 0,
+            foreignChannelIds: [],
+            defaultsOffChannels: null,
+          });
+        }
         await record(current.name!);
       }
       const name = current.name!;
@@ -911,7 +925,14 @@ async function syncApi(
   });
   if (!result.executed) return { status: 'SHADOW', error: plan };
   // What could be written is; the rest is said, and retried with the usual delay.
-  return problem ? { status: 'FAILED', error: problem } : { status: 'SYNCED' };
+  const note = alsoAlerting(others);
+  if (problem) {
+    return {
+      status: 'FAILED',
+      error: note ? `${problem}; ${note}` : problem,
+    };
+  }
+  return note ? { status: 'SYNCED', error: note } : { status: 'SYNCED' };
 }
 
 /** The budget to create: the plugin's, with the planned channels and default recipients. */
@@ -981,15 +1002,12 @@ async function previewWrite(
       ? ['disables the default billing recipients']
       : []),
   ];
+  const note = alsoAlerting(decision.others);
+  const beside = note ? `; ${note}` : '';
   if (!decision.current) {
-    const others = decision.others.length
-      ? `; budget(s) ${decision.others.join(
-          ', ',
-        )} already track this project and stay untouched`
-      : '';
     return `go-live would create a budget of ${target.amount} ${
       target.currency
-    }${alerts.length ? `, ${alerts.join(', ')}` : ''}${others}`;
+    }${alerts.length ? `, ${alerts.join(', ')}` : ''}${beside}`;
   }
   const { current, created, link } = decision;
   const id = budgetId(current);
@@ -1026,7 +1044,7 @@ async function previewWrite(
     link && !created ? 'adopt' : 'update'
   } budget ${id}: ${
     all.length ? all.join(', ') : 'nothing to change'
-  }; kept: ${kept.join(', ')}`;
+  }; kept: ${kept.join(', ')}${beside}`;
 }
 
 async function syncGitOps(

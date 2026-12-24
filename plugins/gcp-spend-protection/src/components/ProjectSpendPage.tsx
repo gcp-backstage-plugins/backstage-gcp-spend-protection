@@ -227,6 +227,20 @@ export function ProjectSpendPage() {
             )}`}
           />
         )}
+        {!!settings.budgetsToAdopt?.length && (
+          <>
+            <Alert
+              status="warning"
+              icon
+              title="These recorded budgets are not written until the configuration names them. Add to gcpSpendProtection.budgets.adopt:"
+            />
+            <Box as="pre" m="0" aria-label="budgets.adopt lines">
+              {settings.budgetsToAdopt
+                .map(e => `- projectId: ${e.projectId}\n  budget: ${e.budget}`)
+                .join('\n')}
+            </Box>
+          </>
+        )}
         {!!settings.budgetUnmatched?.length && (
           <Alert
             status="warning"

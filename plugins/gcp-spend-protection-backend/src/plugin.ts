@@ -42,6 +42,13 @@ import {
 } from './budgets/notificationChannelsClient';
 import { assertBudgetWritersAreReal } from './budgets/writerGuard';
 import {
+  adoptLines,
+  BudgetToAdopt,
+  findBudgetsToAdopt,
+} from './budgets/budgetsToAdopt';
+import { installationOf } from './budgets/contactChannels';
+import { errorSummary } from './util/errorSummary';
+import {
   runRequestNotifications,
   SPEND_NOTIFY_JOB,
 } from './requests/notifyJob';
@@ -177,7 +184,11 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           // The configuration may have changed: what failed or was listed is looked at again now, and the projects
           // it names are synced even when nothing was saved since.
           await outbox.wakeBudgetSyncs(new Date());
-          const named = config.budgets.adopt.map(a => a.projectId);
+          // `api` only: in `gitops`, queuing would propose again a change request somebody closed.
+          const named =
+            config.mutationMode === 'api'
+              ? config.budgets.adopt.map(a => a.projectId)
+              : [];
           for (const policy of named.length
             ? await store.listPolicies(named)
             : []) {
@@ -200,6 +211,42 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
               })
             : createSimulatedNotificationChannelsClient();
 
+        // One Budgets API client for the budget-sync job and the push endpoint's gitops read-back.
+        const budgets =
+          deps.gcpCore.settings.clientsMode === 'google'
+            ? createGoogleBudgetsClient({ http: deps.gcpCore.http })
+            : createSimulatedBudgetsClient();
+        // Not awaited: it reads Google, and the backend starts without it.
+        const toAdopt: Promise<BudgetToAdopt[]> =
+          config?.mutationMode === 'api'
+            ? (async () => {
+                const found = await findBudgetsToAdopt({
+                  store,
+                  budgets,
+                  config,
+                  installation: installationOf(
+                    await createChannelStore(knex).installationSecret(),
+                    deps.config.getOptionalString('backend.baseUrl') ?? '',
+                  ).label,
+                  lookupProject,
+                });
+                if (found.length) {
+                  logger.warn(
+                    `Recorded budgets with no proof that this installation created them are not written until named. Add to ${GCP_SPEND_PROTECTION_CONFIG_ROOT}.budgets.adopt:\n${adoptLines(
+                      found,
+                    )}`,
+                  );
+                }
+                return found;
+              })().catch(e => {
+                logger.warn(
+                  `Recorded budgets to name in budgets.adopt not listed: ${errorSummary(
+                    e,
+                  )}`,
+                );
+                return [];
+              })
+            : Promise.resolve([]);
         const channelProject = config && contactsProject(config);
         const router = Router();
         router.get('/v1/health', (_req, res) => {
@@ -230,6 +277,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             environments: config?.environments ?? {},
             budgetProblems,
             unmatchedBudgetEntries,
+            budgetsToAdopt: () => toAdopt,
             writes: createTransactionalWrites(knex),
             contacts: channelProject
               ? {
@@ -242,11 +290,6 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           }),
         );
 
-        // One Budgets API client for the budget-sync job and the push endpoint's gitops read-back.
-        const budgets =
-          deps.gcpCore.settings.clientsMode === 'google'
-            ? createGoogleBudgetsClient({ http: deps.gcpCore.http })
-            : createSimulatedBudgetsClient();
         const pubsub = config?.pubsub;
         if (pubsub?.enabled) {
           if (pubsub.expectedAudience && pubsub.expectedServiceAccount) {

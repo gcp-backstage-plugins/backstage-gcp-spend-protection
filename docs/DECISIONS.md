@@ -61,8 +61,9 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   `budgets.adopt` named it (a budget recorded before, or from a GitOps notification, needs that entry). On an adopted
   budget only the amount, a missing topic and the alert contacts are written; adoption is refused when the budget would
   not measure the project's whole monthly spend in the policy's currency, has a spend cap or another topic; the saved
-  amount wins over a hand change. A project that already has a budget gets no second one unless `budgets.allowSecond`
-  says so. A mistake in `budgets` stops every budget write, not the backend. A project number or inventory answer that
+  amount wins over a hand change. A project whose budget already does the same job (this project alone, its whole monthly spend) gets no second
+  one unless `budgets.allowSecond` says so; a budget over more projects, the whole account or part of the spend is
+  named and does not block. A mistake in `budgets` stops every budget write, not the backend. A project number or inventory answer that
   cannot be read is unknown: nothing is created on it. Source: Agent proposal from #117, 2026-12-24. Status: proposed.
 - 2026-12-24 · `alerts.defaults-off-by-others` · Default recipients the plugin turned off come back when the channels
   it relied on stop working. Turned off by someone else, they are never turned back on for an adopted budget, and for

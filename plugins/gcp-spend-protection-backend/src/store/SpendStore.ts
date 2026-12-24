@@ -494,6 +494,17 @@ export function createSpendStore(knex: Knex): SpendStore {
             budget_resource_name: resourceName,
             budget_id: budgetIdOf(resourceName),
           });
+        // What the plugin recorded of the previous budget's alerts (#112) is not true of the new one.
+        if (current !== null && current !== resourceName) {
+          await trx('spend_alert_contacts')
+            .where({ project_id: projectId })
+            .update({
+              linked_channels: '[]',
+              foreign_channels: 0,
+              foreign_channel_ids: '[]',
+              defaults_off_channels: null,
+            });
+        }
         // The replaced id is remembered (#41), so it is never tied back from a notification while its replacement
         // stands, even when it never notified.
         if (current !== null && current !== resourceName && row.budget_id) {

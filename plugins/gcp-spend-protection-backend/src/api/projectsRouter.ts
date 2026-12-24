@@ -88,6 +88,8 @@ export interface ProjectsRouterDeps {
   /** Why `budgets` cannot be read (no budget is written meanwhile), and the projects it names to no effect. */
   budgetProblems: readonly string[];
   unmatchedBudgetEntries(): Promise<string[]>;
+  /** Recorded budgets that are written only once `budgets.adopt` names them. */
+  budgetsToAdopt(): Promise<{ projectId: string; budget: string }[]>;
   /** Every state change and its audit row, in one database transaction. */
   writes: TransactionalWrites;
   /**
@@ -636,11 +638,14 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         gcpSpendAdminManagePermission,
       );
       const unmatched = canManage ? await deps.unmatchedBudgetEntries() : [];
+      // The entries carry the billing account id: FinOps only.
+      const toAdopt = canManage ? await deps.budgetsToAdopt() : [];
       res.json({
         ...(deps.budgetProblems.length
           ? { budgetProblems: deps.budgetProblems }
           : {}),
         ...(unmatched.length ? { budgetUnmatched: unmatched } : {}),
+        ...(toAdopt.length ? { budgetsToAdopt: toAdopt } : {}),
         alertContacts: {
           enabled: !!deps.contacts,
           allowedDomains: deps.contacts?.allowedDomains ?? [],

@@ -214,4 +214,76 @@ describeWithPostgres('existing budgets of the plugin on PostgreSQL 16', () => {
     });
     await after.stop();
   });
+
+  it('lists for FinOps the recorded budgets that need an adopt entry, with the lines to paste', async () => {
+    mockBudgets.client!.budgets.clear();
+    await knex('spend_budget_creations').del();
+    const first = await start({ mode: 'shadow' });
+    const all = await projects(first.server);
+    const [ok, cap] = [all[0].projectId, all[1].projectId];
+    for (const [id, over] of [
+      [ok, {}],
+      [cap, { spendCap: {} }],
+    ] as const) {
+      await request(first.server)
+        .put(`${BASE}/projects/${id}/policy`)
+        .set(...AUTH)
+        .send({ monthlyThreshold: 100, capMode: 'SOFT' })
+        .expect(200);
+      const name = `billingAccounts/${ACCOUNT}/budgets/old-${id}`;
+      mockBudgets.client!.budgets.set(name, {
+        name,
+        displayName: 'Old',
+        budgetFilter: { projects: [`projects/${id}`] },
+        amount: {
+          specifiedAmount: { currencyCode: 'EUR', units: '1', nanos: 0 },
+        },
+        thresholdRules: [],
+        ...over,
+      });
+      await knex('spend_project_policies')
+        .where({ project_id: id })
+        .update({ budget_resource_name: name, budget_id: `old-${id}` });
+    }
+    await first.stop();
+
+    const after = await start({ mode: 'active' });
+    const settings = await request(after.server)
+      .get(`${BASE}/settings`)
+      .set(...AUTH);
+    expect(settings.body.budgetsToAdopt).toEqual([
+      {
+        projectId: ok,
+        budget: `billingAccounts/${ACCOUNT}/budgets/old-${ok}`,
+      },
+    ]);
+    await after.stop();
+  });
+
+  it('in gitops mode a leftover adopt entry does not propose a closed change request again', async () => {
+    const first = await start({ mode: 'shadow' });
+    const projectId = (await projects(first.server))[0].projectId;
+    await request(first.server)
+      .put(`${BASE}/projects/${projectId}/policy`)
+      .set(...AUTH)
+      .send({ monthlyThreshold: 130, capMode: 'SOFT' })
+      .expect(200);
+    await first.stop();
+    await knex('spend_budget_sync')
+      .where({ project_id: projectId })
+      .update({ status: 'REFUSED' });
+    const after = await start({
+      mode: 'shadow',
+      mutationMode: 'gitops',
+      gitops: { repository: 'platform/budgets' },
+      budgets: {
+        adopt: [{ projectId, budget: `billingAccounts/${ACCOUNT}/budgets/x` }],
+      },
+    });
+    expect(
+      (await knex('spend_budget_sync').where({ project_id: projectId }))[0]
+        .status,
+    ).toBe('REFUSED');
+    await after.stop();
+  });
 });

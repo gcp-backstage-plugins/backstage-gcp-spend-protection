@@ -120,10 +120,11 @@ gcpSpendProtection:
         budget: billingAccounts/<billing-account-id>/budgets/<budget-id>
 ```
 
-**A project that already has a budget** (any budget `budgets.list` returns for it, under whatever name) gets no second
-one from the plugin by itself: the sync says `FAILED` and names them. Choose, then restart:
+**A project that already has a budget doing the same job** (this project **alone**, its **whole** monthly spend, under
+whatever name) gets no second one from the plugin by itself: the sync says `FAILED` and names it. Choose, then restart:
 
-- take one over with `budgets.adopt` (only a budget that tracks this project alone), or
+- take it over with `budgets.adopt` (not possible, and not suggested, for one with a spend cap, another currency or
+  another Pub/Sub topic), or
 - accept two budgets, each sending its own e-mails, with `budgets.allowSecond`:
 
 ```yaml
@@ -131,6 +132,15 @@ gcpSpendProtection:
   budgets:
     allowSecond: [<gcp-project-id>] # or true, for every project
 ```
+
+A budget over several projects, over the whole billing account, or on some services or labels does not stand in the way:
+the plugin makes its own, and the sync state, the audit row and the shadow list name it ("alerts may also come from
+budget(s) …"), as far as `budgets.list` with the project's `scope` returns it. Its e-mails reach their recipients next to
+the plugin's.
+
+**One billing account.** With `gcpSpendProtection.billingAccountId` set, only that account is read: in an organization
+with several, a budget of a project on another account is not seen, neither named nor in the way. Leave the key unset to
+take each project's account from gcp-core.
 
 **A mistake in `budgets`** (unknown key, bad value) does not stop Backstage: it stops every budget write of this plugin,
 with an error in the start log, in `GET /api/gcp-spend-protection/v1/health` (`status: degraded`), on the Project spend
@@ -182,11 +192,16 @@ threshold is not listed and nothing of its budgets is written.
 console: with a test project, a budget with its own name, one threshold and one e-mail channel, named in `budgets.adopt`,
 the shadow list announces only the amount (and the topic), and after one live sync the console shows the new amount
 while name, scope (that project alone), period, credits, thresholds and channel are as you made them. Open the budget
-and read each of these; also check that no second budget appeared on the billing account. The masked patch and the
+and read each of these; also check that no second budget appeared on the billing account. Then, with a budget over the
+whole billing account in place: **does listing the budgets of a project return the global one?** Save a threshold for a
+project in shadow mode and see whether it is named ("alerts may also come from …"): the API reference does not say, so
+if it is not named, do not count on the plugin to tell you about it. The masked patch and the
 fields the API returns are taken from its documentation and have not been tried against Google by this project.
 
 **Upgrading** from an earlier version: a budget recorded before this one has no proof of where it comes from, so it is
-not written until `budgets.adopt` names it (the sync says `FAILED` with its id at the next save). Once named it is an
+not written until `budgets.adopt` names it. At start, the backend log and the Project spend page of a FinOps
+administrator list those budgets with the lines to paste (they carry the billing account id); one with a spend cap, gone
+or wider than the project is left out. The sync of each says `FAILED` at its next save. Once named it is an
 adopted budget: only the amount, a missing topic and the contacts are written, so one the plugin had made itself no
 longer follows a change of `pubsub.topic` (change it in the console) or gets its name and thresholds back. The same
 applies to a budget recorded from a GitOps notification before a switch to `mutationMode: api`. An older backend

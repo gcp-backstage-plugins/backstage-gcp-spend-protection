@@ -337,6 +337,7 @@ function setup(
     },
     budgetProblems: [],
     unmatchedBudgetEntries: async () => [],
+    budgetsToAdopt: async () => [],
   };
   void DEFAULT_GROWTH_CONFIG;
   const app = express();

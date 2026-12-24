@@ -91,6 +91,8 @@ export interface SpendSettings {
   budgetProblems?: string[];
   /** FinOps only: projects the `budgets` configuration names and that have no saved threshold. */
   budgetUnmatched?: string[];
+  /** FinOps only: recorded budgets that are written only once `budgets.adopt` names them. */
+  budgetsToAdopt?: { projectId: string; budget: string }[];
   /** The caller holds `gcp.spend.admin.manage` (FinOps); absent from an older backend, read as false. */
   canManage?: boolean;
   /** Absent from an older backend: no contacts. */

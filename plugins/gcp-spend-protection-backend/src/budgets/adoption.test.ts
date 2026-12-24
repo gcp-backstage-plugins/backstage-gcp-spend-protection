@@ -712,10 +712,8 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
       const before = JSON.stringify(read('theirs'));
       await run({ channels });
       await run({ channels, later: 24 * 60 });
-      expect(writes()).toEqual([]);
+      expect(writes().filter(c => c.includes('theirs'))).toEqual([]);
       expect(JSON.stringify(read('theirs'))).toBe(before);
-      expect(channels.calls.filter(c => !c.startsWith('list'))).toEqual([]);
-      expect((await state()).status).toBe('FAILED');
     });
 
     it('a budget the configuration adopts gets its link back after a console change', async () => {
@@ -816,6 +814,10 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
       await sync(nameOf('theirs'));
       rule('theirs').disableDefaultIamRecipients = true;
       rule('theirs').enableProjectLevelRecipients = false;
+      // Only channels the plugin sees: what keeps it from turning them back on is the adoption alone.
+      rule('theirs').monitoringNotificationChannels = rule(
+        'theirs',
+      ).monitoringNotificationChannels!.filter(c => c.startsWith(HOST));
       for (const c of channels.channels.values()) c.enabled = false;
       await run({ channels, adopt: nameOf('theirs') });
       expect((await state()).lastError).toContain('turned off outside');
@@ -880,5 +882,241 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
         ).toBe(false);
       },
     );
+  });
+
+  describe('only a budget doing the same job blocks the creation: this project alone, its whole spend', () => {
+    /** The API may list a budget over the whole billing account for every project (not documented). */
+    function listsTheGlobalOne(budget: CloudBillingBudget) {
+      const list = budgets.listForScope.bind(budgets);
+      budgets.listForScope = async (account, scope) => [
+        ...(await list(account, scope)),
+        budget,
+      ];
+    }
+
+    it.each<[string, () => void]>([
+      [
+        'over several projects',
+        () => {
+          hand('beside', {
+            budgetFilter: {
+              projects: [`projects/${P}`, 'projects/demo-project-003'],
+            },
+          });
+        },
+      ],
+      [
+        'on some services (a spend cap)',
+        () => {
+          hand('beside', {
+            spendCap: {},
+            budgetFilter: {
+              projects: [`projects/${P}`],
+              services: ['services/0000'],
+            },
+          });
+        },
+      ],
+      [
+        'on some labels, of the plugin display name',
+        () => {
+          hand('beside', {
+            displayName: OWN_NAME,
+            budgetFilter: {
+              projects: [`projects/${P}`],
+              labels: { team: ['a'] },
+            },
+          });
+        },
+      ],
+      [
+        'over the whole billing account',
+        () =>
+          listsTheGlobalOne({
+            name: nameOf('beside'),
+            displayName: 'Everything',
+            budgetFilter: {} as CloudBillingBudget['budgetFilter'],
+            amount: eur('1'),
+            thresholdRules: [],
+          }),
+      ],
+    ])('one %s: the plugin makes its own and names it', async (_, given) => {
+      given();
+      await save(500);
+      await run({ mode: 'shadow' });
+      expect((await state()).lastError).toMatch(
+        /would create.*alerts may also come from budget\(s\) beside/,
+      );
+      expect(await run()).toMatchObject({ synced: 1 });
+      expect(creations()).toHaveLength(1);
+      expect(await state()).toMatchObject({
+        status: 'SYNCED',
+        lastError: expect.stringContaining('also come from budget(s) beside'),
+      });
+      expect(audit.entries).toContainEqual(
+        expect.objectContaining({
+          dryRun: false,
+          details: expect.objectContaining({ alsoAlerting: ['beside'] }),
+        }),
+      );
+      // Still named once the plugin's budget is recorded.
+      await save(600);
+      await run();
+      expect((await state()).lastError).toContain('beside');
+    });
+
+    it.each<[string, Partial<CloudBillingBudget>]>([
+      ['with a spend cap', { spendCap: {} }],
+      [
+        'with another topic',
+        { notificationsRule: { pubsubTopic: 'projects/x/topics/theirs' } },
+      ],
+      [
+        'in another currency',
+        {
+          amount: {
+            specifiedAmount: { currencyCode: 'USD', units: '1', nanos: 0 },
+          },
+        },
+      ],
+    ])(
+      'one of the whole project %s blocks, and adopt is not suggested',
+      async (_, over) => {
+        hand('same', over);
+        await save(500);
+        await run();
+        expect(writes()).toEqual([]);
+        const { lastError } = await state();
+        expect(lastError).toContain('same');
+        expect(lastError).toContain('budgets.allowSecond');
+        expect(lastError).not.toContain('budgets.adopt');
+      },
+    );
+
+    it('a recorded spend cap budget without proof: adopt is not suggested', async () => {
+      hand('cap', { spendCap: {} });
+      await save(500);
+      await store.setBudgetResource(P, nameOf('cap'), null);
+      await run();
+      expect((await state()).lastError).toContain('spend cap');
+      expect((await state()).lastError).not.toContain('budgets.adopt');
+    });
+  });
+
+  describe('what is recorded of a budget does not follow the project to another one', () => {
+    const HOST = 'projects/demo-project-006/notificationChannels';
+    let channels: ReturnType<typeof createSimulatedNotificationChannelsClient>;
+    const contacts = () => createContactsStore(knex).get(P);
+    const sync = (adopt?: string) => run({ channels, adopt, later: 24 * 60 });
+
+    beforeEach(async () => {
+      await knex('spend_alert_channels').del();
+      channels = createSimulatedNotificationChannelsClient();
+    });
+
+    async function ownWithDefaultsOff() {
+      await save(500);
+      await createContactsStore(knex).setEmails(
+        P,
+        ['ana@example.com'],
+        'owner@example.com',
+        at(clock),
+        { disableDefaults: true },
+      );
+      await sync();
+      expect((await contacts())!.defaultsOffChannels).toHaveLength(1);
+      return (await recorded())!;
+    }
+    const theirsTurnedOff = () =>
+      hand('theirs', {
+        notificationsRule: {
+          disableDefaultIamRecipients: true,
+          monitoringNotificationChannels: [`${HOST}/gone`],
+        },
+      });
+
+    it('an adopted budget whose defaults somebody turned off is not turned back on', async () => {
+      const own = await ownWithDefaultsOff();
+      budgets.remove(own);
+      theirsTurnedOff();
+      await createContactsStore(knex).setEmails(
+        P,
+        [],
+        'owner@example.com',
+        at(clock),
+        { disableDefaults: false },
+      );
+      await save(600);
+      await sync(nameOf('theirs'));
+      expect(await recorded()).toBe(nameOf('theirs'));
+      expect(
+        read('theirs').notificationsRule!.disableDefaultIamRecipients,
+      ).toBe(true);
+      expect((await contacts())!.defaultsOffChannels).toBeNull();
+      expect((await contacts())!.linkedChannels).toEqual([]);
+    });
+
+    it('a claim left by a create that failed is not carried to an adopted budget', async () => {
+      await save(500);
+      await createContactsStore(knex).setEmails(
+        P,
+        ['ana@example.com'],
+        'owner@example.com',
+        at(clock),
+        { disableDefaults: true },
+      );
+      const create = budgets.create.bind(budgets);
+      budgets.create = async () => {
+        throw new GcpCoreError('UPSTREAM_UNAVAILABLE', 'quota');
+      };
+      await sync();
+      budgets.create = create;
+      theirsTurnedOff();
+      for (const c of channels.channels.values()) c.enabled = false;
+      await sync(nameOf('theirs'));
+      expect(
+        read('theirs').notificationsRule!.disableDefaultIamRecipients,
+      ).toBe(true);
+    });
+
+    it('a budget recreated after a deletion carries the records of the new one', async () => {
+      const own = await ownWithDefaultsOff();
+      budgets.remove(own);
+      await save(600);
+      await sync();
+      const made = await recorded();
+      expect(made).not.toBe(own);
+      const c = (await contacts())!;
+      expect(c.defaultsOffChannels).toHaveLength(1);
+      expect(c.linkedChannels).toEqual(
+        budgets.budgets.get(made!)!.notificationsRule!
+          .monitoringNotificationChannels,
+      );
+    });
+
+    it('records of the channels others put on the previous budget are cleared', async () => {
+      await save(500);
+      await createContactsStore(knex).recordSync(P, {});
+      await createContactsStore(knex).setEmails(
+        P,
+        [],
+        'owner@example.com',
+        at(clock),
+      );
+      await store.setBudgetResource(P, nameOf('a'), null);
+      await createContactsStore(knex).recordSync(P, {
+        linkedChannels: [`${HOST}/1`],
+        foreignChannels: 2,
+        foreignChannelIds: ['2', '3'],
+        defaultsOffChannels: [`${HOST}/1`],
+      });
+      await store.setBudgetResource(P, nameOf('b'), nameOf('a'));
+      expect(await contacts()).toMatchObject({
+        linkedChannels: [],
+        foreignChannels: 0,
+        foreignChannelIds: [],
+        defaultsOffChannels: null,
+      });
+    });
   });
 });
