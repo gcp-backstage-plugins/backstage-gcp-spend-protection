@@ -113,6 +113,7 @@ function setup(
     linkedChannels: [],
     channelStates: {},
     foreignChannels: 0,
+    foreignChannelIds: [],
     channelRefs: [],
     disableDefaults: false,
     defaultsOffChannels: null,

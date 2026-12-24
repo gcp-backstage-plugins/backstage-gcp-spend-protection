@@ -291,22 +291,22 @@ describeWithPostgres('alert contacts of the plugin on PostgreSQL 16', () => {
       [
         'an unknown channel',
         () => 'projects/demo-project-001/notificationChannels/none',
-        'unknown_channel',
+        'unusable_channel',
       ],
       [
         'a channel of another project',
         () => 'projects/demo-project-002/notificationChannels/team',
-        'unknown_channel',
+        'unusable_channel',
       ],
       [
         'a value that is not a channel name',
         () => 'team@example.com',
-        'unknown_channel',
+        'unusable_channel',
       ],
       [
         'a channel that is not e-mail',
         () => channel('sms', { type: 'sms' }),
-        'unknown_channel',
+        'unusable_channel',
       ],
       [
         'a channel the plugin created',
@@ -314,12 +314,12 @@ describeWithPostgres('alert contacts of the plugin on PostgreSQL 16', () => {
           channel('own', {
             userLabels: { managed_by: 'gcp-spend-protection' },
           }),
-        'managed_channel',
+        'unusable_channel',
       ],
       [
         'a channel to an address of another domain',
         () => channel('out', { labels: { email_address: 'x@other.test' } }),
-        'domain_not_accepted',
+        'unusable_channel',
       ],
     ])('refuses %s with 400 and writes nothing', async (_, make, reason) => {
       const { server } = await start();
@@ -327,10 +327,11 @@ describeWithPostgres('alert contacts of the plugin on PostgreSQL 16', () => {
       channel('team');
       const res = await put(server, id, { alertChannels: [make()] });
       expect(res.status).toBe(400);
-      expect(res.body.error.details).toMatchObject({
-        field: 'alertChannels',
-        reason,
-        index: 0,
+      expect(res.body.error).toEqual({
+        code: 'INVALID_REQUEST',
+        message:
+          'alertChannels: channel 1 cannot be used: give the name of an e-mail channel of the channel project that may be linked',
+        details: { field: 'alertChannels', reason, index: 0 },
       });
       expect(await knex('spend_project_policies')).toEqual([]);
       expect(await knex('spend_alert_contacts')).toEqual([]);
@@ -345,6 +346,29 @@ describeWithPostgres('alert contacts of the plugin on PostgreSQL 16', () => {
       });
       expect(res.status).toBe(400);
       expect(res.body.error.details.reason).toBe('too_many');
+    });
+
+    it('counts once a channel already on the budget that is then referred to', async () => {
+      const { server } = await start();
+      const id = await aProject(server);
+      channel('team');
+      await put(server, id, { alertContacts: [] });
+      await knex('spend_alert_contacts')
+        .insert({
+          project_id: id,
+          emails: '[]',
+          foreign_channels: 1,
+          foreign_channel_ids: JSON.stringify(['team']),
+          updated_by: 'dev@example.com',
+          updated_at: new Date(),
+        })
+        .onConflict('project_id')
+        .merge(['foreign_channels', 'foreign_channel_ids']);
+      const res = await put(server, id, {
+        alertContacts: [1, 2, 3, 4].map(i => `u${i}@example.com`),
+        alertChannels: ['projects/demo-project-001/notificationChannels/team'],
+      });
+      expect(res.status).toBe(200);
     });
 
     it('lets only FinOps disable or re-enable the default recipients', async () => {

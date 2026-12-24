@@ -178,14 +178,22 @@ Who may use them is the plugin's proposal, not yet an operator decision (`docs/D
   It is refused without a contact or channel that can work, and the same reference asks that a budget with thresholds
   keeps at least one e-mail option. The plugin writes it only while one of the project's channels exists, is enabled and
   is not `UNVERIFIED`. Removing the last contact and channel removes the wish too.
-- **It never stays off with nobody else to alert.** Each `budget-sync` run reads the channels of the projects whose
-  defaults are disabled, saved or not. When none works (deleted, disabled, not verified), or once `alerts.contacts` is
-  removed, the defaults come back, the sync says `FAILED` with the reason, and they are disabled again at a retry
-  (at most 6 hours later) once a channel works. A failed channel write brings them back too.
+- **It never stays off with nobody else to alert.** Each `budget-sync` run compares, saved or not, what the budget of
+  each project with contacts or channels really carries with what is wanted: a channel unlinked in the console, or
+  dropped by an instance of an older version, is linked again. When no channel works (deleted, disabled, not verified),
+  when Monitoring cannot be read, or once `alerts.contacts` is removed, the defaults come back, the sync says `FAILED`
+  with the reason, and they are disabled again at a retry once a channel works. A budget or a Monitoring that cannot be
+  read is `FAILED`, never `SYNCED`. Between a change made outside the plugin and the next run
+  (`budgetSync.scheduleCron`) the budget and its state still read as before. The check costs one listing of the
+  channels and one of each billing account's budgets per run.
 - **What the plugin cannot see or write.** A mailbox that bounces or is not read looks like a working channel. In
-  shadow mode, with `mutationMode: gitops`, or with the backend stopped, the budget is not written: save every project
-  with `disableDefaultRecipients: false` and let it sync **before** switching to either, or before rolling back to a
-  version without this setting. A channel unlinked by hand in the console is not watched.
+  shadow mode (a difference is only logged), with `mutationMode: gitops`, or with the backend stopped, the budget is
+  not written: save every project with `disableDefaultRecipients: false` and let it sync **before** switching to any of
+  these, or before rolling back.
+- **Rolling back.** An older version does not start on a database that holds this version's migration
+  (`20261225000000_alert_recipients.js`): with this version's files, run its `down` (Knex, table
+  `spend_knex_migrations`) before starting the older one. The `down` forgets the referred channels and the choice to
+  disable the defaults.
 
 ## Phase 5. CI jobs (GitOps mode only)
 

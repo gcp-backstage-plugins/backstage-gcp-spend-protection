@@ -263,6 +263,41 @@ export async function ensureContactChannels(
 }
 
 /**
+ * Which channels a project's recipients stand on as Monitoring has them now, and which channels work. Writes nothing to
+ * Google.
+ */
+export async function viewRecipientChannels(
+  ctx: ChannelWriteContext,
+  allowedDomains: readonly string[],
+) {
+  const channels = await readChannels(ctx);
+  const byId = new Map(channels.all.map(c => [idOf(c), c]));
+  return {
+    working: new Set(
+      channels.all.filter(c => isWorkingState(channelStateOf(c))).map(idOf),
+    ),
+    /** `absent`: a recipient that no channel which may be linked stands for. */
+    wanted(emails: readonly string[], refs: readonly string[]) {
+      const found = [
+        ...emails
+          .filter(e => checkAlertContacts([e], allowedDomains).ok)
+          .map(e => pick(channels, e, ctx.installation.addressHash(e))),
+        ...refs.map(ref => {
+          const channel = byId.get(notificationChannelId(ref));
+          return channel && !referenceRefusal(channel, allowedDomains)
+            ? channel
+            : undefined;
+        }),
+      ];
+      return {
+        ids: found.flatMap(c => (c ? [idOf(c)] : [])),
+        absent: found.some(c => !c),
+      };
+    },
+  };
+}
+
+/**
  * Deletes this installation's channels that nothing uses: not on a budget the plugin linked, not the channel of an
  * address a project still lists (a second channel of an address is removed once another one is linked), and named by no
  * budget of the billing accounts. A listing that fails deletes nothing; Monitoring itself refuses a channel an alerting

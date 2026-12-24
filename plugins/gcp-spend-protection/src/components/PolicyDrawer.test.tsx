@@ -572,6 +572,90 @@ describe('PolicyDrawer existing channels and default recipients', () => {
     expect(screen.getByText(/still receive/i)).toBeInTheDocument();
   });
 
+  /** The drawer as the page shows it: the project is read again after a save. */
+  function reloadable(s: SpendSettings, before: object, after: object) {
+    const api = fakeApi();
+    const page: { show?: (p: ProjectSpend) => void } = {};
+    const ui = (p: ProjectSpend) => (
+      <TestApiProvider apis={[[gcpSpendApiRef, api]]}>
+        <PolicyDrawer
+          project={p}
+          settings={s}
+          onClose={jest.fn()}
+          onSaved={async () => page.show!(project(after))}
+        />
+      </TestApiProvider>
+    );
+    const view = render(ui(project(before)));
+    page.show = p => view.rerender(ui(p));
+    return api;
+  }
+
+  // The owner has no switch; removing the last contact makes the backend drop what FinOps chose.
+  it('never sends the switch of a caller who does not have it, also after the stored value changed', async () => {
+    const contact = { email: 'ana@example.com', state: 'ACTIVE' as const };
+    const api = reloadable(
+      owner,
+      {
+        ...stored,
+        alertContacts: [contact],
+        disableDefaultRecipients: true,
+        defaultRecipientsDisabled: true,
+      },
+      stored,
+    );
+    await userEvent.clear(screen.getByLabelText(/alert contacts/i));
+    await save();
+    await save();
+    expect(api.updatePolicy).toHaveBeenCalledTimes(2);
+    expect(api.updatePolicy.mock.calls[1][1]).not.toHaveProperty(
+      'disableDefaultRecipients',
+    );
+  });
+
+  it('sends nothing again that was saved, and shows what is stored', async () => {
+    const api = reloadable(admin, stored, {
+      ...stored,
+      alertContacts: [{ email: 'ana@example.com', state: null }],
+      alertChannels: [{ name: TEAM, state: null }],
+    });
+    await userEvent.type(
+      screen.getByLabelText(/alert contacts/i),
+      'Ana@Example.com',
+    );
+    await userEvent.type(channels(), ` ${TEAM} `);
+    await userEvent.click(off()!);
+    await save();
+    expect(screen.getByLabelText(/alert contacts/i)).toHaveValue(
+      'ana@example.com',
+    );
+    expect(channels()).toHaveValue(TEAM);
+    expect(off()).not.toBeChecked();
+    await save();
+    const [, change] = api.updatePolicy.mock.calls[1];
+    expect(change).not.toHaveProperty('alertContacts');
+    expect(change).not.toHaveProperty('alertChannels');
+    expect(change).not.toHaveProperty('disableDefaultRecipients');
+  });
+
+  it('marks the field of the refused channel, not the contacts', async () => {
+    const api = fakeApi({
+      updatePolicy: jest.fn(async () => {
+        throw new GcpSpendApiError(400, 'INVALID_REQUEST', 'alertChannels: no', {
+          field: 'alertChannels',
+        });
+      }),
+    });
+    renderDrawer(api, project(stored), jest.fn(), admin);
+    await userEvent.type(channels(), TEAM);
+    await save();
+    expect(channels()).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByLabelText(/alert contacts/i)).not.toHaveAttribute(
+      'aria-invalid',
+      'true',
+    );
+  });
+
   it('says which channels receive nothing', () => {
     renderDrawer(
       fakeApi(),

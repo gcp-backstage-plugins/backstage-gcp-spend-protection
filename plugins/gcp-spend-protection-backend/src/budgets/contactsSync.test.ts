@@ -537,6 +537,7 @@ describeWithPostgres('alert contacts in the budget-sync job', () => {
       await set([BOB], {});
       expect(await run()).toMatchObject({ status: 'failed' });
       expect(disabled()).toBe(false);
+      expect((await stored())?.defaultsOffChannels).toBeNull();
     });
 
     it('never writes a budget with the defaults off and no channel, whoever turned them off', async () => {
@@ -551,6 +552,26 @@ describeWithPostgres('alert contacts in the budget-sync job', () => {
       expect(disabled()).toBe(false);
     });
 
+    it.each([
+      ['works: left off', true, true],
+      ['is disabled: the defaults come back', false, false],
+    ])(
+      'where someone else turned the defaults off and their channel %s',
+      async (_, enabled, off) => {
+        await set([ANA], {});
+        await run();
+        addTeam({ enabled });
+        budgetOf(P1).notificationsRule = {
+          disableDefaultIamRecipients: true,
+          monitoringNotificationChannels: [...linked(P1), TEAM],
+        };
+        await set([], {});
+        await run();
+        expect(linked(P1)).toEqual([TEAM]);
+        expect(disabled()).toBe(off);
+      },
+    );
+
     it('does not link a referred channel whose address is of a domain no longer accepted', async () => {
       addTeam({ labels: { email_address: 'team@other.test' } });
       await set([ANA], { channelRefs: [TEAM] });
@@ -559,6 +580,123 @@ describeWithPostgres('alert contacts in the budget-sync job', () => {
       expect(linked(P1)).not.toContain(TEAM);
       expect((await stored())?.channelStates[TEAM]).toBe('NOT_ACCEPTED');
       expect((await stateOf(P1)).lastError).not.toContain('team@');
+    });
+
+    /**
+     * What an instance from before #100 does on a save: it keeps the rule as read but for the channels it added and no
+     * longer knows of, records its own links and says `SYNCED`.
+     */
+    async function olderInstanceRewrites(left: string[]) {
+      const budget = budgetOf(P1);
+      budget.notificationsRule = {
+        ...budget.notificationsRule,
+        monitoringNotificationChannels: left,
+      };
+      budgets.touch(budget.name!);
+      await createContactsStore(knex).recordSync(P1, { linkedChannels: left });
+      expect((await stateOf(P1)).status).toBe('SYNCED');
+    }
+    const monitoringDown = () => {
+      channels.listEmail = async () => {
+        throw new GcpCoreError('UPSTREAM_UNAVAILABLE', 'monitoring list');
+      };
+    };
+    const patches = () => budgets.calls.filter(c => c.startsWith('patch'));
+
+    it.each([
+      ['no channel', () => []],
+      ['one of its two channels', () => linked(P1).slice(0, 1)],
+    ])(
+      'puts back what an older instance dropped, with no new save, when it left %s',
+      async (_, leftOf) => {
+        addTeam();
+        await set([ANA], { channelRefs: [TEAM], disableDefaults: true });
+        await run();
+        const wanted = linked(P1);
+        expect(wanted).toHaveLength(2);
+        await olderInstanceRewrites(leftOf());
+        expect(await run()).toMatchObject({ status: 'succeeded', synced: 1 });
+        expect([...linked(P1)].sort()).toEqual([...wanted].sort());
+        expect(disabled()).toBe(true);
+      },
+    );
+
+    it('brings the defaults back when the channels were deleted while Monitoring cannot be read', async () => {
+      await set([ANA], { disableDefaults: true });
+      await run();
+      channels.channels.clear();
+      monitoringDown();
+      expect(await run()).toMatchObject({ status: 'failed' });
+      expect(disabled()).toBe(false);
+      expect((await stored())?.defaultsOffChannels).toBeNull();
+      expect((await stateOf(P1)).status).toBe('FAILED');
+    });
+
+    it('is not SYNCED while Monitoring cannot be read', async () => {
+      await set([ANA], {});
+      await run();
+      monitoringDown();
+      expect(await run()).toMatchObject({ status: 'failed' });
+      expect((await stateOf(P1)).status).toBe('FAILED');
+    });
+
+    it('is not SYNCED while the budget cannot be read', async () => {
+      await set([ANA], {});
+      await run();
+      const unreadable = async () => {
+        throw new GcpCoreError('FORBIDDEN', 'billingbudgets: permission denied');
+      };
+      budgets.get = unreadable;
+      budgets.listAll = unreadable;
+      expect(await run()).toMatchObject({ status: 'failed' });
+      expect((await stateOf(P1)).status).toBe('FAILED');
+    });
+
+    it('links again a channel someone unlinked, and audits it without the address', async () => {
+      await set([ANA], {});
+      await run();
+      const wanted = linked(P1);
+      budgetOf(P1).notificationsRule = {};
+      budgets.touch(budgetOf(P1).name!);
+      const before = (await audit.list({ action: 'budget.sync' })).items.length;
+      expect(await run()).toMatchObject({ status: 'succeeded', synced: 1 });
+      expect(linked(P1)).toEqual(wanted);
+      const { items } = await audit.list({ action: 'budget.sync' });
+      expect(items.length).toBe(before + 1);
+      expect(JSON.stringify(items)).toContain('recipientsRewritten');
+      expect(everythingSaid()).not.toContain(ANA);
+    });
+
+    it('neither queues nor writes while the budget has what is wanted', async () => {
+      addTeam();
+      await set([ANA], { channelRefs: [TEAM], disableDefaults: true });
+      await run();
+      const written = patches().length;
+      expect(await run()).toMatchObject({ status: 'succeeded', synced: 0 });
+      expect(patches()).toHaveLength(written);
+    });
+
+    it('in shadow mode reports a missing channel and writes nothing', async () => {
+      await set([ANA], {});
+      await run();
+      budgetOf(P1).notificationsRule = {};
+      const written = patches().length;
+      await run({ mode: 'shadow' });
+      expect(patches()).toHaveLength(written);
+      expect(linked(P1)).toEqual([]);
+      expect(JSON.stringify(logger.warn.mock.calls)).toContain(P1);
+      expect(everythingSaid()).not.toContain(ANA);
+    });
+
+    it('records the channels of the budget that no contact asked for', async () => {
+      await set([ANA], {});
+      await run();
+      const budget = budgetOf(P1);
+      budget.notificationsRule!.monitoringNotificationChannels!.push(TEAM);
+      budgets.touch(budget.name!);
+      await set([ANA], {}, 900);
+      await run();
+      expect((await stored())?.foreignChannelIds).toEqual(['team']);
     });
 
     it('applies neither on a budget with a spend cap, and says so', async () => {
