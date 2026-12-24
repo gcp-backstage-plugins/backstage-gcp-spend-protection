@@ -93,6 +93,7 @@ class AuditCase(unittest.TestCase):
         "1251052", "1251100", "1251101", "1251102", "1251103", "1251104", "1251105", "1251106", "1251107", "1251110",
         "1251111", "1251112", "1251113", "1251114", "1251115", "1251116", "1251117", "1251319", "1251320", "1251643",
         "1251785", "1251786",
+        "1253684",  # added on 2026-12-24
     }
     # The dated G5 exceptions of 2026-12-09: advisories with no fixed version inside the range their dependents
     # declare (docs/DECISIONS.md `deps.audit`); the list is identical in every suite repository.
@@ -104,12 +105,14 @@ class AuditCase(unittest.TestCase):
         "1102256", "1112248", "1102898",  # @octokit/request-error 3, request 6, plugin-paginate-rest 6 (@octokit/rest 19)
         "1250194",  # i18next 22: fixed only in i18next 26.3.4
         "1252497", "1252498", "1252499",  # css-what 6: fixed only in css-what 8.1.0 (ESM, outside ^6)
+        "1254456", "1254458", "1254459", "1254460", "1254538",  # domutils 2: fixed only in 4.1.0 (ESM, outside ^2)
     }
     # Fixed by a root resolution: never ignored, so a regression of the resolution fails the gate.
     FIXED = {
         "1251118",  # tar 7.5.24
         "1251593",  # minimatch 11.0.10
         "1105770",  # prismjs 1.30.0
+        "1253786",  # mysql2 3.25.0 (lockfile refresh inside ^3.0.0)
     }
 
     def test_only_the_dated_exceptions_are_ignored(self):

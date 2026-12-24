@@ -20,6 +20,7 @@ tar_accepted=(
   1251052 1251100 1251101 1251102 1251103 1251104 1251105 1251106 1251107 1251110
   1251111 1251112 1251113 1251114 1251115 1251116 1251117 1251319 1251320 1251643
   1251785 1251786
+  1253684 # added on 2026-12-24, same case: <= 7.5.24, which is the last 7.x release; fixed only in 8.0.0
 )
 # Dated G5 exceptions of 2026-12-09, css-what added on 2026-12-10 (operator decision on backstage-gcp-core #47, docs/DECISIONS.md `deps.audit`):
 # no fixed version exists inside the range the dependents declare (Backstage packages and their build and test
@@ -34,6 +35,9 @@ g5_accepted=(
   1102256 1112248 1102898 # @octokit/request-error 3, request 6, plugin-paginate-rest 6 (@octokit/rest ^19 of Backstage)
   1250194                 # i18next 22: fixed only in 26.3.4 (@backstage/core-app-api declares ^22.4.15)
   1252497 1252498 1252499 # css-what 6: fixed only in 8.1.0, ESM (css-select 4 declares ^6.0.1: renderkid, svgo; build tooling)
+  # Added on 2026-12-24: domutils 2, fixed only in 4.1.0, an ES module (css-select 4 declares ^2.8.0, htmlparser2 6
+  # declares ^2.5.2: renderkid, svgo; build tooling of the Backstage CLI).
+  1254456 1254458 1254459 1254460 1254538
 )
 ignore=()
 for id in "${tar_accepted[@]}" "${g5_accepted[@]}"; do ignore+=(--ignore "$id"); done
