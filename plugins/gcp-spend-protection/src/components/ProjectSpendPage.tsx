@@ -21,7 +21,6 @@ import {
   TableHeader,
   TableRoot,
   Text,
-  VisuallyHidden,
 } from '@backstage/ui';
 import {
   EmptyState,
@@ -39,6 +38,8 @@ import {
   percentOfThreshold,
   ProjectFilters,
   safeHref,
+  splitLinks,
+  statusLabel,
 } from './view';
 
 type Loaded = {
@@ -190,7 +191,11 @@ export function ProjectSpendPage() {
       label={label}
       options={[
         { value: ALL, label: 'All' },
-        ...options.map(o => ({ value: o, label: o })),
+        ...options.map(o => ({
+          value: o,
+          // An environment is a configuration key, not a status.
+          label: key === 'environment' ? o : statusLabel(o),
+        })),
       ]}
       value={filters[key] ?? ALL}
       onChange={v =>
@@ -232,9 +237,6 @@ export function ProjectSpendPage() {
                       {h}
                     </Column>
                   ))}
-                  <Column id="actions">
-                    <VisuallyHidden>Actions</VisuallyHidden>
-                  </Column>
                 </TableHeader>
                 <TableBody>
                   {shown.map(p => (
@@ -250,7 +252,13 @@ export function ProjectSpendPage() {
             </Box>
           </>
         )}
-        <MyRequests requests={requests} />
+        <MyRequests
+          requests={requests}
+          currencyOf={id =>
+            projects.find(p => p.projectId === id)?.policy?.currency ??
+            settings.currency
+          }
+        />
       </Flex>
       {editingProject && (
         <PolicyDrawer
@@ -294,6 +302,18 @@ function ProjectRow(props: {
             {p.projectId}
             {p.environment ? ` · ${p.environment}` : ''}
           </Note>
+          {/* Here, not in a last column: the table is wider than a screen beside a side navigation. */}
+          {p.accessLevel !== 'read' && (
+            <Box mt="2">
+              <Button
+                variant="secondary"
+                onPress={props.onConfigure}
+                aria-label={`Configure ${p.displayName}`}
+              >
+                Configure
+              </Button>
+            </Box>
+          )}
         </Box>
       </Cell>
       <Cell>
@@ -346,7 +366,7 @@ function ProjectRow(props: {
         {p.pacing ? (
           <StatusChip
             status={ragOf(p.pacing.indicator)}
-            label={p.pacing.indicator}
+            label={statusLabel(p.pacing.indicator)}
           />
         ) : (
           <Text>—</Text>
@@ -354,7 +374,7 @@ function ProjectRow(props: {
         {p.alertLevel && (
           <Text as="div" variant="body-small">
             {p.openAlerts} open alert{p.openAlerts === 1 ? '' : 's'} (
-            {p.alertLevel})
+            {statusLabel(p.alertLevel)})
           </Text>
         )}
       </Cell>
@@ -390,14 +410,28 @@ function ProjectRow(props: {
                 target="_blank"
                 rel="noreferrer"
               >
-                {sync.status}
+                {statusLabel(sync.status)}
               </Link>
             ) : (
-              <Text>{sync.status}</Text>
+              <Text>{statusLabel(sync.status)}</Text>
             ))}
           {sync?.lastError && (
             <Text as="div" variant="body-small">
-              {sync.lastError}
+              {splitLinks(sync.lastError).map((part, i) =>
+                part.href ? (
+                  <Link
+                    key={i}
+                    href={part.href}
+                    target="_blank"
+                    rel="noreferrer"
+                    variant="body-small"
+                  >
+                    {part.text}
+                  </Link>
+                ) : (
+                  part.text
+                ),
+              )}
             </Text>
           )}
           {p.pendingRequest && (
@@ -408,22 +442,14 @@ function ProjectRow(props: {
           )}
         </Box>
       </Cell>
-      <Cell>
-        {p.accessLevel !== 'read' && (
-          <Button
-            variant="secondary"
-            onPress={props.onConfigure}
-            aria-label={`Configure ${p.displayName}`}
-          >
-            Configure
-          </Button>
-        )}
-      </Cell>
     </Row>
   );
 }
 
-function MyRequests(props: { requests: MyRequest[] }) {
+function MyRequests(props: {
+  requests: MyRequest[];
+  currencyOf: (projectId: string) => string | null;
+}) {
   return (
     <Box as="section" aria-label="My requests" mt="4">
       <Flex direction="column" gap="2">
@@ -450,11 +476,15 @@ function MyRequests(props: { requests: MyRequest[] }) {
                     </Cell>
                     <Cell>
                       <Text style={NOWRAP}>
-                        {r.requestedThreshold} ({r.requestedCapMode})
+                        {formatMoney(
+                          r.requestedThreshold,
+                          props.currencyOf(r.projectId),
+                        )}{' '}
+                        ({statusLabel(r.requestedCapMode)})
                       </Text>
                     </Cell>
                     <Cell>
-                      <Text>{r.status}</Text>
+                      <Text>{statusLabel(r.status)}</Text>
                     </Cell>
                     <Cell>
                       <Box style={{ overflowWrap: 'anywhere' }}>

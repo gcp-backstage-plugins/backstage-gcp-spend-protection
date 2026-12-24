@@ -6,6 +6,8 @@ import {
   hardCapImpact,
   safeHref,
   percentOfThreshold,
+  splitLinks,
+  statusLabel,
 } from './view';
 import type { ProjectSpend } from '../api/types';
 
@@ -135,5 +137,52 @@ describe('view helpers', () => {
     expect(safeHref('data:text/html,x')).toBeUndefined();
     expect(safeHref('not a url')).toBeUndefined();
     expect(safeHref(null)).toBeUndefined();
+  });
+});
+
+describe('statusLabel (#104)', () => {
+  it.each([
+    ['ON_TRACK', 'On track'],
+    ['AHEAD', 'Ahead of pace'],
+    ['WARNING', 'Warning'],
+    ['CRITICAL', 'Critical'],
+    ['INFO', 'Information'],
+    ['NONE', 'None'],
+    ['PENDING', 'Pending'],
+    ['SHADOW', 'Simulated (shadow mode)'],
+    ['SYNCED', 'Up to date'],
+    ['FAILED', 'Failed'],
+    ['REFUSED', 'Change refused'],
+    ['AWAITING_MERGE', 'Waiting for merge'],
+    ['APPROVED', 'Approved'],
+    ['REJECTED', 'Rejected'],
+    ['SOFT', 'Soft'],
+    ['HARD', 'Hard'],
+  ])('says %s as %s', (status, words) => {
+    expect(statusLabel(status)).toBe(words);
+  });
+  it.each(['SOMETHING_NEW', 'toString'])('shows %s as it is', status => {
+    expect(statusLabel(status)).toBe(status);
+  });
+});
+
+describe('splitLinks (#104)', () => {
+  const url = 'https://git.example.com/cr/1';
+  it('separates the http links of a text, punctuation left outside', () => {
+    expect(splitLinks(`see ${url} (or ${url}), then ${url}.`)).toEqual([
+      { text: 'see ' },
+      { text: url, href: url },
+      { text: ' (or ' },
+      { text: url, href: url },
+      { text: '), then ' },
+      { text: url, href: url },
+      { text: '.' },
+    ]);
+  });
+  it('leaves a text without a link whole, and never links another scheme', () => {
+    const script = ['javascript', 'alert(1)'].join(':');
+    expect(splitLinks(`no link ${script}`)).toEqual([
+      { text: `no link ${script}` },
+    ]);
   });
 });

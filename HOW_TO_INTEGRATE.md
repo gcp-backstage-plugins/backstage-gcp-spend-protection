@@ -300,8 +300,10 @@ writes), opens a new one.
   changes while the job runs is not marked notified with the older amount: the new amount is sent on the next run,
   and an event already recorded for the older amount (and its ticket) is kept on the request.
 - The page `/gcp-spend` lists your projects (spend, threshold or environment default, pacing, cap, 30-day sparkline,
-  top 3 services, budget sync state) and shows the "Shadow mode" badge; **Configure** opens the drawer (hard cap only
-  where the environment allows it, with its impact warning and confirmation).
+  top 3 services, budget sync state) and shows the "Shadow mode" badge; **Configure**, under the project's name,
+  opens the drawer (hard cap only where the environment allows it, with its impact warning and confirmation). The page
+  says the sync states in words: `PENDING` "Pending", `SHADOW` "Simulated (shadow mode)", `SYNCED` "Up to date",
+  `FAILED` "Failed", `AWAITING_MERGE` "Waiting for merge", `REFUSED` "Change refused".
 - With `pubsub.enabled`, `POST /api/gcp-spend-protection/v1/pubsub/budget` without a Google OIDC token answers 401; a
   test budget message is accepted once and a redelivery (same `messageId`) is not counted twice. A notification of a
   budget the plugin does not know by id is tied to a project only in `mutationMode: gitops`, by its display name
