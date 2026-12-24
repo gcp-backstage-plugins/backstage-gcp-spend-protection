@@ -567,6 +567,17 @@ const sameChannels = (a: string[], b: string[]) => {
   );
 };
 
+const defaultsDiffer = (read: CloudBillingBudget, plan: ChannelPlan) =>
+  plan.defaults !== undefined &&
+  plan.defaults !== !!read.notificationsRule?.disableDefaultIamRecipients;
+
+/** Whether the channels or the default recipients of the budget are not those planned. */
+const recipientsDiffer = (read: CloudBillingBudget, plan: ChannelPlan) =>
+  !sameChannels(
+    read.notificationsRule?.monitoringNotificationChannels ?? [],
+    plan.channels,
+  ) || defaultsDiffer(read, plan);
+
 async function syncOne(
   deps: RunDeps,
   row: BudgetSyncState,
@@ -882,17 +893,6 @@ function withContacts(
     ? { ...desired, notificationsRule: rule }
     : desired;
 }
-
-const defaultsDiffer = (read: CloudBillingBudget, plan: ChannelPlan) =>
-  plan.defaults !== undefined &&
-  plan.defaults !== !!read.notificationsRule?.disableDefaultIamRecipients;
-
-/** Whether the channels or the default recipients of the budget are not those planned. */
-const recipientsDiffer = (read: CloudBillingBudget, plan: ChannelPlan) =>
-  !sameChannels(
-    read.notificationsRule?.monitoringNotificationChannels ?? [],
-    plan.channels,
-  ) || defaultsDiffer(read, plan);
 
 /**
  * The notification rule to write on an existing budget, or undefined when it stays: everything read from it, with the
