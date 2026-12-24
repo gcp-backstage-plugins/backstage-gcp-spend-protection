@@ -8,6 +8,7 @@ import {
 import { readSpendProtectionConfig } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import { Knex } from 'knex';
 import { applyMigrations } from '../store/migrations';
+import { createChannelStore } from '../store/ChannelStore';
 import { createContactsStore } from '../store/ContactsStore';
 import { createOutboxStore } from '../store/OutboxStore';
 import { createSpendStore } from '../store/SpendStore';
@@ -46,16 +47,30 @@ describeWithPostgres('alert contacts in the budget-sync job', () => {
     await knex('spend_budget_sync').del();
     await knex('spend_project_policies').del();
     await knex('spend_alert_contacts').del();
+    await forgetRecords();
     budgets = createSimulatedBudgetsClient();
     channels = createSimulatedNotificationChannelsClient();
     audit = createInMemoryAuditLog();
     logger = mockServices.logger.mock();
   });
 
+  /** The database forgets which channels it created (restored from before them). */
+  async function forgetRecords(db = knex) {
+    if (await db.schema.hasTable('spend_alert_channels')) {
+      await db('spend_alert_channels').del();
+    }
+  }
+
+  const URL_A = 'https://portal-a.example.com';
   const now = () => new Date(Date.UTC(2026, 10, 10, 10, ++minute));
 
-  async function save(projectId: string, emails?: string[], threshold = 500) {
-    const store = createSpendStore(knex);
+  async function save(
+    projectId: string,
+    emails?: string[],
+    threshold = 500,
+    db = knex,
+  ) {
+    const store = createSpendStore(db);
     const at = now();
     const current = await store.getPolicy(projectId);
     await store.upsertPolicy({
@@ -73,19 +88,27 @@ describeWithPostgres('alert contacts in the budget-sync job', () => {
       updatedAt: at,
     });
     if (emails) {
-      await createContactsStore(knex).setEmails(
+      await createContactsStore(db).setEmails(
         projectId,
         emails,
         'owner@example.com',
         at,
       );
     }
-    await createOutboxStore(knex).queueBudgetSync(projectId, at);
+    await createOutboxStore(db).queueBudgetSync(projectId, at);
   }
 
   function run(
-    over: { mode?: string; allowedDomains?: string[]; off?: boolean } = {},
+    over: {
+      mode?: string;
+      allowedDomains?: string[];
+      off?: boolean;
+      db?: Knex;
+      url?: string;
+      budgets?: typeof budgets;
+    } = {},
   ) {
+    const db = over.db ?? knex;
     const read = readSpendProtectionConfig({
       mode: over.mode ?? 'active',
       currency: 'EUR',
@@ -102,11 +125,13 @@ describeWithPostgres('alert contacts in the budget-sync job', () => {
     if (!read.configured) throw new Error('not configured');
     const at = now();
     return runBudgetSync({
-      store: createSpendStore(knex),
-      outbox: createOutboxStore(knex),
-      contacts: createContactsStore(knex),
+      store: createSpendStore(db),
+      outbox: createOutboxStore(db),
+      contacts: createContactsStore(db),
+      channelRecords: createChannelStore(db),
+      installationUrl: over.url ?? URL_A,
       channels,
-      budgets,
+      budgets: over.budgets ?? budgets,
       gitops: createSimulatedGitOpsProvider(),
       audit,
       config: read.config,
@@ -288,12 +313,14 @@ describeWithPostgres('alert contacts in the budget-sync job', () => {
   });
 
   it('removes a channel orphaned by a lost answer when its address is withdrawn', async () => {
-    channels.channels.set(channelName('lost'), {
-      name: channelName('lost'),
-      type: 'email',
-      labels: { email_address: ANA },
-      userLabels: OURS,
-    });
+    const create = channels.create.bind(channels);
+    channels.create = async (project, channel) => {
+      await create(project, channel);
+      throw new GcpCoreError('UPSTREAM_UNAVAILABLE', 'network error');
+    };
+    await save(P1, [ANA]);
+    await run();
+    expect(channels.channels.size).toBe(1);
     await save(P1, []);
     await run();
     expect(channels.channels.size).toBe(0);
@@ -367,17 +394,220 @@ describeWithPostgres('alert contacts in the budget-sync job', () => {
   });
 
   it('reports a channel that receives nothing', async () => {
-    channels.channels.set(channelName('pending'), {
-      name: channelName('pending'),
-      type: 'email',
-      labels: { email_address: ANA },
-      userLabels: OURS,
-      verificationStatus: 'UNVERIFIED',
-    });
     await save(P1, [ANA]);
+    channels.create = async (_project, c) => {
+      const name = channelName('mine');
+      channels.channels.set(name, {
+        ...c,
+        name,
+        verificationStatus: 'UNVERIFIED',
+      });
+      return channels.channels.get(name)!;
+    };
     await run();
     expect((await createContactsStore(knex).get(P1))?.channelStates).toEqual({
       [ANA]: 'UNVERIFIED',
     });
+  });
+
+  describe('ownership of the channels', () => {
+    /** Another Backstage on the same channel project: its own database and budgets. */
+    let other: { knex: Knex; drop: () => Promise<void> };
+    beforeAll(async () => {
+      other = await createTestDatabase();
+      await applyMigrations(other.knex);
+    });
+    afterAll(async () => other?.drop());
+
+    const warnings = () => JSON.stringify(logger.warn.mock.calls);
+
+    it('never uses, changes or deletes the channel of another installation', async () => {
+      await save(P1, [ANA]);
+      await run();
+      const [theirs] = linked(P1);
+      const elsewhere = createSimulatedBudgetsClient();
+      const b = { db: other.knex, budgets: elsewhere };
+      await save(P2, [ANA], 500, other.knex);
+      await run(b);
+      expect(channels.channels.size).toBe(2);
+      await save(P2, [], 500, other.knex);
+      expect(await run(b)).toMatchObject({ channelsRemoved: 1 });
+      expect([...channels.channels.keys()]).toEqual([theirs]);
+    });
+
+    it.each([
+      ['its records were lost (restored database)', true, URL_A],
+      [
+        'its address changed, or it is a copy elsewhere',
+        false,
+        'https://b.test',
+      ],
+    ])('keeps and reports a channel when %s', async (_, forget, url) => {
+      await save(P1, [ANA]);
+      await run();
+      const [name] = linked(P1);
+      if (forget) await forgetRecords();
+      await save(P1, []);
+      expect(await run({ url })).toMatchObject({
+        channelsRemoved: 0,
+        channelsKept: 1,
+      });
+      expect(channels.channels.has(name)).toBe(true);
+      expect(warnings()).toContain(name);
+    });
+
+    it('does not take over a channel that only carries the labels', async () => {
+      await save(P1, [ANA]);
+      await run();
+      const [mine] = channels.channels.values();
+      const copy = channelName('copied-by-hand');
+      channels.channels.set(copy, {
+        ...mine,
+        name: copy,
+        userLabels: { ...mine.userLabels, request: 'unknown' },
+      });
+      await save(P1, []);
+      await run();
+      expect([...channels.channels.keys()]).toEqual([copy]);
+    });
+
+    it('records on the next run a channel created just before a crash', async () => {
+      await save(P1, [ANA]);
+      const create = channels.create.bind(channels);
+      channels.create = async (project, channel) => {
+        await create(project, channel);
+        throw new Error('process stopped');
+      };
+      await run();
+      channels.create = create;
+      await save(P1, [ANA]);
+      await run();
+      expect(channels.channels.size).toBe(1);
+      await save(P1, []);
+      await run();
+      expect(channels.channels.size).toBe(0);
+    });
+
+    it('keeps a channel an alerting policy uses, and asks again only a day later', async () => {
+      await save(P1, [ANA]);
+      await run();
+      let asked = 0;
+      channels.delete = async () => {
+        asked++;
+        throw new GcpCoreError('UPSTREAM_ERROR', 'monitoring delete: HTTP 400');
+      };
+      await save(P1, []);
+      await run();
+      await run();
+      expect(asked).toBe(1);
+      minute += 25 * 60;
+      await run();
+      expect(asked).toBe(2);
+    });
+  });
+
+  it('never creates a channel again when Google masks the address it returns', async () => {
+    const list = channels.listEmail.bind(channels);
+    channels.listEmail = async project =>
+      (await list(project)).map(c => ({ ...c, labels: {} }));
+    await save(P1, [ANA]);
+    await run();
+    const first = linked(P1);
+    await save(P1, [ANA], 900);
+    await run();
+    expect(channels.calls.filter(c => c.startsWith('create'))).toHaveLength(1);
+    expect(linked(P1)).toEqual(first);
+  });
+
+  it('compares channel names by id when the budget names the project by number', async () => {
+    const three = [ANA, BOB, 'cy@example.com'];
+    await save(P1, three);
+    await run();
+    const budget = budgetOf(P1);
+    budget.notificationsRule = {
+      monitoringNotificationChannels: linked(P1).map(n =>
+        n.replace(HOST, '123456789'),
+      ),
+    };
+    budgets.touch(budget.name!);
+    await save(P1, three, 900);
+    expect(await run()).toMatchObject({ status: 'succeeded' });
+    expect(linked(P1)).toHaveLength(3);
+    await save(P1, [ANA, BOB], 900);
+    await run();
+    expect(linked(P1)).toHaveLength(2);
+    expect(channels.channels.size).toBe(2);
+  });
+
+  it('keeps the topic someone else set when none is configured', async () => {
+    await save(P1, [ANA]);
+    await run();
+    const theirs = `projects/${HOST}/topics/theirs`;
+    budgetOf(P1).notificationsRule!.pubsubTopic = theirs;
+    await save(P1, [ANA], 900);
+    await run();
+    expect(budgetOf(P1).notificationsRule?.pubsubTopic).toBe(theirs);
+  });
+
+  it('keeps an address a provider error quotes out of the status, the audit and the logs', async () => {
+    channels.create = async () => {
+      throw new GcpCoreError('UPSTREAM_ERROR', `invalid address ${ANA}`);
+    };
+    await save(P1, [ANA]);
+    await run();
+    const state = await stateOf(P1);
+    expect(state.lastError).toContain('UPSTREAM_ERROR');
+    expect(JSON.stringify(state)).not.toContain(ANA);
+    expect(everythingSaid()).not.toContain(ANA);
+  });
+
+  it('records a link before the budget is written', async () => {
+    const create = budgets.create.bind(budgets);
+    let recorded: string[] | undefined;
+    budgets.create = async (account, budget) => {
+      recorded = (await createContactsStore(knex).get(P1))?.linkedChannels;
+      return create(account, budget);
+    };
+    await save(P1, [ANA]);
+    await run();
+    expect(recorded).toEqual(linked(P1));
+  });
+
+  it('keeps a channel the plugin still records as linked', async () => {
+    await save(P1, [ANA]);
+    await run();
+    budgetOf(P1).notificationsRule = {};
+    await createContactsStore(knex).setEmails(P1, [], 'o@example.com', now());
+    expect(await run()).toMatchObject({ channelsRemoved: 0 });
+    expect(channels.channels.size).toBe(1);
+  });
+
+  it('looks at the billing account of each recorded budget before deleting', async () => {
+    await save(P1, [ANA]);
+    await run();
+    const [name] = linked(P1);
+    const moved = await budgets.create('111111-111111-111111', {
+      displayName: 'elsewhere',
+      budgetFilter: { projects: [] },
+      amount: {},
+      thresholdRules: [],
+      notificationsRule: { monitoringNotificationChannels: [name] },
+    });
+    await knex('spend_project_policies')
+      .where({ project_id: P1 })
+      .update({ budget_resource_name: moved.name });
+    budgetOf(P1).notificationsRule = {};
+    await createContactsStore(knex).recordSync(P1, { linkedChannels: [] });
+    await createContactsStore(knex).setEmails(P1, [], 'o@example.com', now());
+    await run();
+    expect(channels.channels.has(name)).toBe(true);
+  });
+
+  it('keeps the address out of the error of a failed save', async () => {
+    await expect(
+      createContactsStore(knex).setEmails('p'.repeat(80), [ANA], 'o', now()),
+    ).rejects.toThrow(
+      /^alert contacts of p+ not saved \(database error \w+\)$/,
+    );
   });
 });

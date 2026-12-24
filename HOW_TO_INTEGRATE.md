@@ -123,9 +123,8 @@ links them to the project's budget, next to the default billing recipients, whic
 
 **Stop and ask** the operator for:
 
-- the **channel project** (`alerts.contacts.channelProject`, Monitoring API enabled), used by one Backstage
-  deployment only: the plugin deletes there its own channels that no contact of its database and no budget of its
-  billing accounts uses;
+- the **channel project** (`alerts.contacts.channelProject`, Monitoring API enabled). Several Backstage
+  deployments may share it: each deletes only the channels it created itself;
 - the **accepted domains** (`alerts.contacts.allowedDomains`): whoever holds `gcp.spend.project.configure` on a
   project can have any address of these domains receive that budget's e-mails, without its owner's consent. Keep the
   list to the company's own domains. Empty, nothing is accepted and the form has no contact field;
@@ -135,10 +134,18 @@ What to know:
 
 - At most 5 e-mail channels per budget (Budgets API), those added outside the plugin included. The plugin keeps the
   channels it did not add, and the rule's other settings.
-- A channel that already exists for an address is reused; only channels carrying the label
-  `managed_by=gcp-spend-protection` are ever deleted, and none is changed. A channel an alerting policy uses is not
-  deleted by Monitoring. A budget on a billing account the plugin does not know cannot be seen: do not link the
-  plugin's channels there by hand.
+- A channel somebody made by hand for an address is reused. No channel is ever changed, and the plugin deletes only
+  the channels it created itself: their ids are in its database, and they carry an installation label derived from a
+  secret of that database and `backend.baseUrl`. When only one of the two proves it (database restored from before the
+  channel was created, `backend.baseUrl` changed, copy of the database served at another address), the channel is kept
+  and named in a warning of the `budget-sync` job (`channelsKept` in its summary): delete it by hand once no budget or
+  alerting policy uses it. After a `backend.baseUrl` change, new channels replace the old ones on the budgets at their
+  next sync. A copy of the database served at the **same** `backend.baseUrl` is the same installation: give a test copy
+  its own.
+- A channel an alerting policy uses is not deleted by Monitoring (asked again a day later). A budget on a billing
+  account the plugin does not know cannot be seen: do not link the plugin's channels there by hand.
+- A channel is found again by its recorded id, not by the address Google reads back (it may be partial). A channel made
+  by hand whose address cannot be read is not reused: the plugin creates its own, once.
 - A budget with a spend cap accepts no channel: the sync reports it (`FAILED`) and creates none.
 - A channel problem (quota, permission) leaves the budget's channels as they were, still writes the amount, and shows
   the sync `FAILED`, retried.

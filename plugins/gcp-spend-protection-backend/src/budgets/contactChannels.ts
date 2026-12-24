@@ -1,12 +1,24 @@
 /**
  * The Cloud Monitoring channels of the alert contacts (issue #95), used by the budget-sync job only (one instance at a
- * time). One channel per address in the configured project, found again by listing before any create, so a lost
- * answer makes no second one. Only a channel carrying the plugin's `userLabels` is ever deleted; none is ever changed.
- * Every create and delete goes through `shadowWrite()`.
+ * time). One channel per address in the configured project.
+ *
+ * Ownership: a channel is this installation's only when its id is recorded in the database (`ChannelStore`, written
+ * before the create call) and its `userLabels.installation` is this installation's label (keyed by a secret of the
+ * database and `backend.baseUrl`, so a copy of the database served elsewhere owns nothing). Only such a channel is
+ * ever deleted; no channel is ever changed. A channel whose create answer was lost is recorded when found again with the
+ * installation label and the request label of a recorded intent. In doubt a channel is kept and reported. A channel is
+ * recognised by its record, never by the address read back: the API reference says `labels` may be only partially
+ * populated on retrieval. Every create and delete goes through `shadowWrite()`.
  */
+import { createHmac, randomBytes } from 'node:crypto';
 import type { LoggerService } from '@backstage/backend-plugin-api';
-import { normalizeEmail } from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import {
+  GcpCoreError,
+  normalizeEmail,
+} from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { AuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import { notificationChannelId } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import type { ChannelRecord, ChannelStore } from '../store/ChannelStore';
 import type { AlertContacts, ContactState } from '../store/ContactsStore';
 import { errorSummary } from '../util/errorSummary';
 import { shadowWriteKeepingWrites } from '../util/shadowWriteKeepingWrites';
@@ -16,28 +28,47 @@ import type {
   NotificationChannelsClient,
 } from './notificationChannelsClient';
 
-/** `userLabels` of the channels the plugin created (lowercase letters, numerals, `_` and `-`: API reference). */
+/** `userLabels` of every channel the plugin creates (lowercase letters, numerals, `_` and `-`: API reference). */
 export const CHANNEL_USER_LABELS = { managed_by: 'gcp-spend-protection' };
+
+/** A refused deletion (an alerting policy uses the channel) is asked again after this delay. */
+const REFUSED_RETRY_MS = 24 * 3_600_000;
+
+export interface Installation {
+  /** `userLabels.installation`. */
+  label: string;
+  addressHash(address: string): string;
+}
+
+export function installationOf(secret: string, baseUrl: string): Installation {
+  const hmac = (text: string) =>
+    createHmac('sha256', secret).update(text).digest('hex');
+  return {
+    label: hmac(`installation\n${baseUrl}`).slice(0, 32),
+    addressHash: address => hmac(`address\n${address}`),
+  };
+}
 
 export interface ChannelWriteContext {
   channels: NotificationChannelsClient;
+  records: ChannelStore;
+  installation: Installation;
   project: string;
   shadow: boolean;
   logger: LoggerService;
   audit: AuditLog;
   actor: string;
+  now(): Date;
   onAuditFailure(): void;
 }
 
-const isOurs = (c: NotificationChannel) =>
-  c.userLabels?.managed_by === CHANNEL_USER_LABELS.managed_by;
 const addressOf = (c: NotificationChannel) =>
   normalizeEmail(c.labels?.email_address ?? '');
 const byName = (a: NotificationChannel, b: NotificationChannel) =>
   a.name!.localeCompare(b.name!);
-/** The channel id: the API may name the project by id or by number. */
-export const channelId = (name: string) =>
-  name.slice(name.lastIndexOf('/') + 1);
+const idOf = (c: NotificationChannel) => notificationChannelId(c.name!);
+const isManaged = (c: NotificationChannel) =>
+  c.userLabels?.managed_by === CHANNEL_USER_LABELS.managed_by;
 
 const stateOf = (c: NotificationChannel): ContactState => {
   if (c.enabled === false) return 'DISABLED';
@@ -45,21 +76,117 @@ const stateOf = (c: NotificationChannel): ContactState => {
   return c.verificationStatus === 'VERIFIED' ? 'VERIFIED' : 'ACTIVE';
 };
 
+/** A provider message may quote the address it was sent: none goes to the status, the audit or the logs. */
+async function withoutAddresses<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (e) {
+    if (!(e instanceof GcpCoreError)) throw e;
+    throw new GcpCoreError(
+      e.code,
+      e.message.replace(/[^\s"'<>]+@[^\s"'<>]+/g, '<address>'),
+    );
+  }
+}
+
+/** The channels of the project with what is recorded of them; lost create answers are recorded first. */
+async function readChannels(ctx: ChannelWriteContext) {
+  const all = await ctx.channels.listEmail(ctx.project);
+  const mine = (c: NotificationChannel) =>
+    c.userLabels?.installation === ctx.installation.label;
+  let records = await ctx.records.list(ctx.project);
+  const recorded = new Set(records.map(r => r.channelId));
+  let found = false;
+  for (const channel of all) {
+    if (!mine(channel) || recorded.has(idOf(channel))) continue;
+    const intent = records.find(r => r.request === channel.userLabels?.request);
+    if (!intent) continue;
+    await ctx.records.record(
+      ctx.project,
+      intent.request,
+      intent.addressHash,
+      idOf(channel),
+    );
+    found = true;
+  }
+  if (found) records = await ctx.records.list(ctx.project);
+  const byId = new Map<string, ChannelRecord>(
+    records.filter(r => r.channelId).map(r => [r.channelId!, r]),
+  );
+  const recordOf = (c: NotificationChannel) => byId.get(idOf(c));
+  return {
+    all,
+    records,
+    recordOf,
+    mine,
+    owned: (c: NotificationChannel) => !!recordOf(c) && mine(c),
+  };
+}
+
+type Channels = Awaited<ReturnType<typeof readChannels>>;
+
 /**
- * The channel of an address: the plugin's working one, else anyone's working one, else the plugin's own that does not
- * work (reported, never changed). Someone else's channel that does not work is left alone and not used.
+ * The channel of an address: this installation's working one, else a working one that reads that address and belongs
+ * to no other installation, else this installation's own that does not work (reported, never changed).
  */
 function pick(
-  candidates: NotificationChannel[],
+  channels: Channels,
+  address: string,
+  hash: string,
 ): NotificationChannel | undefined {
-  const sorted = [...candidates].sort(byName);
+  const sorted = [...channels.all].sort(byName);
+  const own = sorted.filter(
+    c => channels.owned(c) && channels.recordOf(c)!.addressHash === hash,
+  );
+  const readable = sorted.filter(
+    c => addressOf(c) === address && (!isManaged(c) || channels.mine(c)),
+  );
   const works = (c: NotificationChannel) =>
     c.enabled !== false && c.verificationStatus !== 'UNVERIFIED';
-  return (
-    sorted.find(c => isOurs(c) && works(c)) ??
-    sorted.find(works) ??
-    sorted.find(isOurs)
-  );
+  return own.find(works) ?? readable.find(works) ?? own[0];
+}
+
+async function createChannel(
+  ctx: ChannelWriteContext,
+  address: string,
+  records: ChannelRecord[],
+): Promise<NotificationChannel | undefined> {
+  const hash = ctx.installation.addressHash(address);
+  // An unanswered create of this address keeps its request label, so whichever attempt succeeded is found again.
+  let request = records.find(
+    r => r.addressHash === hash && !r.channelId,
+  )?.request;
+  if (!request) {
+    request = randomBytes(16).toString('hex');
+    await ctx.records.intend(ctx.project, request, hash);
+  }
+  const userLabels = {
+    ...CHANNEL_USER_LABELS,
+    installation: ctx.installation.label,
+    request,
+  };
+  const result = await shadowWriteKeepingWrites({
+    onAuditFailure: ctx.onAuditFailure,
+    shadowMode: ctx.shadow,
+    logger: ctx.logger,
+    action: 'alert_channel.create',
+    target: ctx.project,
+    actor: ctx.actor,
+    audit: ctx.audit,
+    write: () =>
+      withoutAddresses(() =>
+        ctx.channels.create(ctx.project, {
+          type: 'email',
+          displayName: 'gcp-spend-protection alert contact',
+          labels: { email_address: address },
+          userLabels,
+          enabled: true,
+        }),
+      ),
+  });
+  if (!result.executed) return undefined;
+  await ctx.records.record(ctx.project, request, hash, idOf(result.result));
+  return result.result;
 }
 
 export async function ensureContactChannels(
@@ -69,30 +196,12 @@ export async function ensureContactChannels(
   const names: string[] = [];
   const states: Record<string, ContactState> = {};
   if (addresses.length === 0) return { names, states };
-  const existing = await ctx.channels.listEmail(ctx.project);
+  const channels = await readChannels(ctx);
   for (const address of addresses) {
-    let channel = pick(existing.filter(c => addressOf(c) === address));
-    if (!channel) {
-      const result = await shadowWriteKeepingWrites({
-        onAuditFailure: ctx.onAuditFailure,
-        shadowMode: ctx.shadow,
-        logger: ctx.logger,
-        action: 'alert_channel.create',
-        target: ctx.project,
-        actor: ctx.actor,
-        audit: ctx.audit,
-        write: () =>
-          ctx.channels.create(ctx.project, {
-            type: 'email',
-            displayName: 'gcp-spend-protection alert contact',
-            labels: { email_address: address },
-            userLabels: { ...CHANNEL_USER_LABELS },
-            enabled: true,
-          }),
-      });
-      if (!result.executed) continue;
-      channel = result.result;
-    }
+    const channel =
+      pick(channels, address, ctx.installation.addressHash(address)) ??
+      (await createChannel(ctx, address, channels.records));
+    if (!channel) continue;
     names.push(channel.name!);
     states[address] = stateOf(channel);
   }
@@ -100,10 +209,11 @@ export async function ensureContactChannels(
 }
 
 /**
- * Deletes the plugin's channels that nothing uses: not on a budget the plugin linked, not the channel of an address a
- * project still lists (a second channel of an address is removed once another one is linked), and named by no budget of
- * the billing accounts. A listing that fails deletes nothing; Monitoring itself refuses a channel an alerting policy
- * uses. Returns how many were deleted.
+ * Deletes this installation's channels that nothing uses: not on a budget the plugin linked, not the channel of an
+ * address a project still lists (a second channel of an address is removed once another one is linked), and named by no
+ * budget of the billing accounts. A listing that fails deletes nothing; Monitoring itself refuses a channel an alerting
+ * policy uses. A plugin channel that is this installation's by only one of its record and its label is kept and
+ * reported.
  */
 export async function removeUnusedChannels(
   ctx: ChannelWriteContext,
@@ -112,33 +222,54 @@ export async function removeUnusedChannels(
     budgets: BudgetsClient;
     billingAccountIds: string[];
   },
-): Promise<number> {
-  if (ctx.shadow || input.billingAccountIds.length === 0) return 0;
+): Promise<{ removed: number; kept: number }> {
+  if (ctx.shadow || input.billingAccountIds.length === 0) {
+    return { removed: 0, kept: 0 };
+  }
   const linked = new Set(
-    input.contacts.flatMap(c => c.linkedChannels).map(channelId),
+    input.contacts.flatMap(c => c.linkedChannels).map(notificationChannelId),
   );
-  const wanted = new Set(input.contacts.flatMap(c => c.emails));
-  const all = await ctx.channels.listEmail(ctx.project);
+  const wanted = new Set(
+    input.contacts.flatMap(c => c.emails).map(ctx.installation.addressHash),
+  );
+  const channels = await readChannels(ctx);
+  const { all, recordOf, owned, mine } = channels;
+  const doubtful = all.filter(c => isManaged(c) && mine(c) !== !!recordOf(c));
+  if (doubtful.length) {
+    ctx.logger.warn(
+      `notification channels kept, not proven to be created by this installation (restored database, or backend.baseUrl changed): ${doubtful
+        .map(c => c.name)
+        .join(', ')}`,
+    );
+  }
+  const kept = doubtful.length;
   const served = new Set(
-    all.filter(c => linked.has(channelId(c.name!))).map(addressOf),
+    all
+      .filter(c => linked.has(idOf(c)))
+      .map(
+        c =>
+          recordOf(c)?.addressHash ??
+          ctx.installation.addressHash(addressOf(c)),
+      ),
   );
-  let candidates = all.filter(
-    c =>
-      isOurs(c) &&
-      !linked.has(channelId(c.name!)) &&
-      (!wanted.has(addressOf(c)) || served.has(addressOf(c))),
-  );
-  if (candidates.length === 0) return 0;
+  const since = ctx.now().getTime() - REFUSED_RETRY_MS;
+  let candidates = all.filter(c => {
+    if (!owned(c) || linked.has(idOf(c))) return false;
+    const { addressHash, deleteRefusedAt } = recordOf(c)!;
+    if (deleteRefusedAt && deleteRefusedAt.getTime() > since) return false;
+    return !wanted.has(addressHash) || served.has(addressHash);
+  });
+  if (candidates.length === 0) return { removed: 0, kept };
   const used = new Set<string>();
   for (const account of input.billingAccountIds) {
     for (const budget of await input.budgets.listAll(account)) {
       for (const name of budget.notificationsRule
         ?.monitoringNotificationChannels ?? []) {
-        used.add(channelId(name));
+        used.add(notificationChannelId(name));
       }
     }
   }
-  candidates = candidates.filter(c => !used.has(channelId(c.name!)));
+  candidates = candidates.filter(c => !used.has(idOf(c)));
   let removed = 0;
   for (const channel of candidates) {
     try {
@@ -150,16 +281,20 @@ export async function removeUnusedChannels(
         target: channel.name!,
         actor: ctx.actor,
         audit: ctx.audit,
-        write: () => ctx.channels.delete(channel.name!),
+        write: () => withoutAddresses(() => ctx.channels.delete(channel.name!)),
       });
-      if (result.executed) removed++;
+      if (result.executed) {
+        removed++;
+        await ctx.records.forget(ctx.project, idOf(channel));
+      }
     } catch (e) {
+      await ctx.records.deleteRefused(ctx.project, idOf(channel), ctx.now());
       ctx.logger.warn(
-        `unused notification channel ${channel.name} not deleted (an alerting policy may use it): ${errorSummary(
-          e,
-        )}`,
+        `unused notification channel ${
+          channel.name
+        } not deleted (an alerting policy may use it): ${errorSummary(e)}`,
       );
     }
   }
-  return removed;
+  return { removed, kept };
 }

@@ -25,7 +25,10 @@ describeWithPostgres('alert contacts of the plugin on PostgreSQL 16', () => {
     ]),
   );
 
-  async function start(config: Record<string, unknown> = {}) {
+  async function start(
+    config: Record<string, unknown> = {},
+    denied: string[] = [],
+  ) {
     const logger = mockServices.logger.mock();
     const { server } = await startTestBackend({
       features: [
@@ -57,7 +60,14 @@ describeWithPostgres('alert contacts of the plugin on PostgreSQL 16', () => {
             },
           ],
         }),
-        mockServices.permissions.factory({ result: AuthorizeResult.ALLOW }),
+        mockServices.permissions.mock({
+          authorize: async requests =>
+            requests.map(r => ({
+              result: denied.includes(r.permission.name)
+                ? AuthorizeResult.DENY
+                : AuthorizeResult.ALLOW,
+            })),
+        }).factory,
       ],
     });
     return { server, logger };
@@ -177,13 +187,16 @@ describeWithPostgres('alert contacts of the plugin on PostgreSQL 16', () => {
     const { server } = await start();
     const id = await aProject(server);
     await put(server, id, { alertContacts: [] });
-    await knex('spend_alert_contacts').insert({
-      project_id: id,
-      emails: '[]',
-      foreign_channels: 4,
-      updated_by: 'dev@example.com',
-      updated_at: new Date(),
-    }).onConflict('project_id').merge(['foreign_channels']);
+    await knex('spend_alert_contacts')
+      .insert({
+        project_id: id,
+        emails: '[]',
+        foreign_channels: 4,
+        updated_by: 'dev@example.com',
+        updated_at: new Date(),
+      })
+      .onConflict('project_id')
+      .merge(['foreign_channels']);
     const res = await put(server, id, {
       alertContacts: ['a@example.com', 'b@example.com'],
     });
@@ -191,4 +204,24 @@ describeWithPostgres('alert contacts of the plugin on PostgreSQL 16', () => {
     expect(res.body.error.details.reason).toBe('too_many');
   });
 
+  it('gives no address to a caller who may not configure, on any route', async () => {
+    const writer = await start();
+    const id = await aProject(writer.server);
+    await put(writer.server, id, { alertContacts: ['ana@example.com'] });
+    const reader = await start({}, ['gcp.spend.project.configure']);
+    const get = (path: string) =>
+      request(reader.server)
+        .get(`${BASE}${path}`)
+        .set(...AUTH);
+    const answers = [
+      await get('/projects'),
+      await get(`/projects/${id}`),
+      await get('/settings'),
+      await get('/requests'),
+      await put(reader.server, id, { alertContacts: ['bob@example.com'] }),
+    ];
+    expect(answers.map(a => a.status)).toEqual([200, 200, 200, 200, 403]);
+    expect(JSON.stringify(answers.map(a => a.body))).not.toContain('ana@');
+    expect(answers[1].body.project).not.toHaveProperty('alertContacts');
+  });
 });

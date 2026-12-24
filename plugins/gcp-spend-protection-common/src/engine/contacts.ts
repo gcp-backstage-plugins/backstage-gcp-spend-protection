@@ -63,9 +63,18 @@ export interface BudgetChannelsMerge {
 }
 
 /**
+ * The id of a notification channel name: Google may name its project by id or by number, so channels are compared by
+ * this id only.
+ * @public
+ */
+export function notificationChannelId(name: string): string {
+  return name.slice(name.lastIndexOf('/') + 1);
+}
+
+/**
  * `current`: the channels of the budget as read. `linked`: those the plugin added to it. `desired`: the channels of the
- * contacts. A channel someone else linked is never removed and never counts as the plugin's, even when a contact has
- * the same address.
+ * contacts. Compared by channel id; a channel already on the budget keeps the name read from it. A channel someone else
+ * linked is never removed and never counts as the plugin's, even when a contact has the same address.
  * @public
  */
 export function mergeBudgetChannels(input: {
@@ -73,21 +82,29 @@ export function mergeBudgetChannels(input: {
   linked: readonly string[];
   desired: readonly string[];
 }): BudgetChannelsMerge {
-  const current = new Set(input.current);
-  const linked = new Set(input.linked);
-  const desired = new Set(input.desired);
-  const linkedAhead = new Set([
-    ...linked,
-    ...[...desired].filter(c => !current.has(c)),
-  ]);
-  const channels = new Set([
-    ...[...current].filter(c => !linked.has(c) || desired.has(c)),
-    ...desired,
-  ]);
+  const byId = (names: readonly string[]) =>
+    new Map(names.map(n => [notificationChannelId(n), n]));
+  const current = byId(input.current);
+  const linked = byId(input.linked);
+  const desired = byId(input.desired);
+  const name = (id: string) =>
+    (current.get(id) ?? desired.get(id) ?? linked.get(id))!;
+  const linkedAhead = [
+    ...new Set([
+      ...linked.keys(),
+      ...[...desired.keys()].filter(id => !current.has(id)),
+    ]),
+  ];
+  const channels = [
+    ...new Set([
+      ...[...current.keys()].filter(id => !linked.has(id) || desired.has(id)),
+      ...desired.keys(),
+    ]),
+  ];
   return {
-    channels: [...channels],
-    linkedAhead: [...linkedAhead],
-    linkedAfter: [...linkedAhead].filter(c => desired.has(c)),
-    foreign: [...channels].filter(c => !desired.has(c)).length,
+    channels: channels.map(name),
+    linkedAhead: linkedAhead.map(name),
+    linkedAfter: linkedAhead.filter(id => desired.has(id)).map(name),
+    foreign: channels.filter(id => !desired.has(id)).length,
   };
 }

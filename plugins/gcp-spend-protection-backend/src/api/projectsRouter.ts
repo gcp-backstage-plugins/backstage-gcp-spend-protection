@@ -140,8 +140,8 @@ export interface ProjectSummary {
     changeRequestUrl: string | null;
   } | null;
   /**
-   * Alert contacts, only for whoever may configure the project; `state` is that of the address' notification channel
-   * at the latest sync (null: not synced).
+   * Alert contacts, only for a holder of `gcp.spend.project.configure` who may save this project's policy; `state` is
+   * that of the address' notification channel at the latest sync (null: not synced).
    */
   alertContacts?: Array<{ email: string; state: ContactState | null }>;
   pendingRequest: {
@@ -200,8 +200,14 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
   const router = Router();
   router.use(express.json({ limit: '64kb' }));
 
-  async function scopedProjects(req: express.Request) {
-    return (await scope(req)).projects;
+  /** The projects whose alert addresses the caller may read: those whose policy they may save (as PUT decides). */
+  async function addressReader(req: express.Request, isAdmin: boolean) {
+    const configure = await deps.access.isAllowed(
+      req,
+      gcpSpendProjectConfigurePermission,
+    );
+    return (p: ScopedGcpProject) =>
+      configure && (isAdmin || p.accessLevel !== 'read');
   }
 
   async function scope(req: express.Request): Promise<{
@@ -243,7 +249,10 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
     return { who, isAdmin: true, projects: [...byId.values()] };
   }
 
-  async function summarize(list: ScopedGcpProject[]) {
+  async function summarize(
+    list: ScopedGcpProject[],
+    readsAddresses: (p: ScopedGcpProject) => boolean,
+  ) {
     const now = deps.now();
     const progress = monthProgress(now);
     const from = `${progress.periodKey}-01`;
@@ -368,7 +377,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         hardCapMarginPct: policy?.hardCapMarginPct ?? null,
         dailySpend,
         topServices: top[p.projectId] ?? [],
-        ...(deps.contacts && p.accessLevel !== 'read'
+        ...(deps.contacts && readsAddresses(p)
           ? {
               alertContacts: (contacts.get(p.projectId)?.emails ?? []).map(
                 email => ({
@@ -432,8 +441,10 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
 
   router.get('/v1/projects', (req, res) =>
     guarded(req, res, async () => {
+      const { isAdmin, projects } = await scope(req);
       const { periodKey, summaries } = await summarize(
-        await scopedProjects(req),
+        projects,
+        await addressReader(req, isAdmin),
       );
       res.json({ periodKey, projects: summaries });
     }),
@@ -486,14 +497,16 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
 
   router.get('/v1/projects/:projectId', (req, res) =>
     guarded(req, res, async () => {
-      const project = (await scopedProjects(req)).find(
-        p => p.projectId === req.params.projectId,
-      );
+      const { isAdmin, projects } = await scope(req);
+      const project = projects.find(p => p.projectId === req.params.projectId);
       if (!project) {
         sendError(res, 404, 'NOT_FOUND', 'project not found');
         return;
       }
-      const { periodKey, summaries } = await summarize([project]);
+      const { periodKey, summaries } = await summarize(
+        [project],
+        await addressReader(req, isAdmin),
+      );
       res.json({ periodKey, project: summaries[0] });
     }),
   );
@@ -611,9 +624,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
               updatedPending: r.updated,
               requestedThreshold: body.data.monthlyThreshold,
               ceiling: decision.ceiling,
-              ...(contactChange
-                ? { alertContacts: contactChange.audit }
-                : {}),
+              ...(contactChange ? { alertContacts: contactChange.audit } : {}),
             },
           });
           return r;

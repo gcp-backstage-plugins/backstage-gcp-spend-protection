@@ -92,7 +92,7 @@ gcpSpendProtection:
     # E-mail addresses project owners type to be warned about their budget (mutationMode: api). The plugin creates the
     # Cloud Monitoring e-mail channels in channelProject. Off until both keys are set.
     contacts:
-      channelProject: ${SPEND_ALERT_CHANNEL_PROJECT} # one per Backstage deployment
+      channelProject: ${SPEND_ALERT_CHANNEL_PROJECT} # the plugin deletes there only what it created
       allowedDomains: # exact domains; a subdomain is its own entry; empty: nothing is accepted
         - example.com
 

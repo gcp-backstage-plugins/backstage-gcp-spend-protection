@@ -23,6 +23,7 @@ import { runSpendScan, SPEND_SCAN_JOB } from './billing/spendScan';
 import { createLockedTask } from './jobs/lockedTask';
 import { createOidcVerifier } from './pubsub/oidcVerifier';
 import { createPushRouter } from './pubsub/pushRouter';
+import { createChannelStore } from './store/ChannelStore';
 import { createContactsStore } from './store/ContactsStore';
 import { applyMigrations, AUDIT_TABLE } from './store/migrations';
 import { createOutboxStore } from './store/OutboxStore';
@@ -261,6 +262,9 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                   budgets,
                   contacts,
                   channels,
+                  channelRecords: createChannelStore(knex),
+                  installationUrl:
+                    deps.config.getOptionalString('backend.baseUrl') ?? '',
                   gitops: gcpCore.gitops,
                   audit,
                   config,

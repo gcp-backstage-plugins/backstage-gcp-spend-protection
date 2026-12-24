@@ -36,8 +36,10 @@ import {
   CloudBillingBudget,
   MAX_ALERT_CHANNELS,
   mergeBudgetChannels,
+  notificationChannelId,
   SpendProtectionConfig,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import type { ChannelStore } from '../store/ChannelStore';
 import type { ContactsStore } from '../store/ContactsStore';
 import type {
   BudgetSyncOutcome,
@@ -51,6 +53,7 @@ import type { BudgetsClient } from './budgetsClient';
 import {
   ChannelWriteContext,
   ensureContactChannels,
+  installationOf,
   removeUnusedChannels,
 } from './contactChannels';
 import type { NotificationChannelsClient } from './notificationChannelsClient';
@@ -73,6 +76,10 @@ export interface BudgetSyncDeps {
   /** Alert contacts (#95), `mutationMode: api` only. */
   contacts: ContactsStore;
   channels: NotificationChannelsClient;
+  /** The channels this installation created: only those are deleted. */
+  channelRecords: ChannelStore;
+  /** `backend.baseUrl`: with the database's secret, it identifies this installation. */
+  installationUrl: string;
   gitops: GcpGitOpsProvider;
   audit: AuditLog;
   config: SpendProtectionConfig;
@@ -100,6 +107,8 @@ export type BudgetSyncSummary =
       auditFailures: number;
       /** Notification channels of the plugin deleted because nothing used them any more. */
       channelsRemoved: number;
+      /** Channels kept because this installation cannot prove it created them (their names are logged). */
+      channelsKept: number;
     }
   | { status: 'failed'; error: string };
 
@@ -165,7 +174,8 @@ export async function runBudgetSync(
         );
       } else counts.waiting++;
     }
-    const channelsRemoved = await cleanUpChannels(run, shadow);
+    const { removed: channelsRemoved, kept: channelsKept } =
+      await cleanUpChannels(run, shadow);
     const status: 'succeeded' | 'failed' =
       counts.failed > 0 ? 'failed' : 'succeeded';
     const summary = {
@@ -174,6 +184,7 @@ export async function runBudgetSync(
       failedProjects,
       auditFailures: run.auditFailures.n,
       channelsRemoved,
+      channelsKept,
     };
     await deps.store.finishJobRun(runId, status, deps.now(), summary);
     return summary;
@@ -195,12 +206,18 @@ export function contactsProject(
     : undefined;
 }
 
-const channelContext = (
+const channelContext = async (
   deps: RunDeps,
   project: string,
   shadow: boolean,
-): ChannelWriteContext => ({
+): Promise<ChannelWriteContext> => ({
   channels: deps.channels,
+  records: deps.channelRecords,
+  installation: installationOf(
+    await deps.channelRecords.installationSecret(),
+    deps.installationUrl,
+  ),
+  now: deps.now,
   project,
   shadow,
   logger: deps.logger,
@@ -215,12 +232,13 @@ const channelContext = (
 async function cleanUpChannels(
   deps: RunDeps,
   shadow: boolean,
-): Promise<number> {
+): Promise<{ removed: number; kept: number }> {
+  const none = { removed: 0, kept: 0 };
   const project = contactsProject(deps.config);
-  if (!project || shadow) return 0;
+  if (!project || shadow) return none;
   try {
     const contacts = await deps.contacts.list();
-    if (contacts.length === 0) return 0; // the plugin never had a contact to create a channel for
+    if (contacts.length === 0) return none; // the plugin never had a contact to create a channel for
     const accounts = new Set<string>();
     const configured = billingAccountIdOf(deps.config.billingAccountId);
     if (configured) accounts.add(configured);
@@ -232,7 +250,8 @@ async function cleanUpChannels(
       if (account) accounts.add(account);
     }
     const domains = deps.config.alerts.contacts!.allowedDomains;
-    return await removeUnusedChannels(channelContext(deps, project, shadow), {
+    const context = await channelContext(deps, project, shadow);
+    return await removeUnusedChannels(context, {
       // An address of a domain no longer accepted wants no channel.
       contacts: contacts.map(c => ({
         ...c,
@@ -247,7 +266,7 @@ async function cleanUpChannels(
         e,
       )}`,
     );
-    return 0;
+    return none;
   }
 }
 
@@ -297,7 +316,7 @@ async function planChannels(
       e => checkAlertContacts([e], domains).ok,
     );
     const ensured = await ensureContactChannels(
-      channelContext(deps, project, false),
+      await channelContext(deps, project, false),
       accepted,
     );
     const merge = mergeBudgetChannels({
@@ -348,12 +367,11 @@ function withNotifications(
   current: CloudBillingBudget | undefined,
   channels: string[],
 ): CloudBillingBudget {
-  const {
-    pubsubTopic: _topic,
-    schemaVersion: _version,
-    monitoringNotificationChannels: _channels,
-    ...kept
-  } = current?.notificationsRule ?? {};
+  const { monitoringNotificationChannels: _channels, ...others } =
+    current?.notificationsRule ?? {};
+  const { pubsubTopic: _topic, schemaVersion: _version, ...noTopic } = others;
+  // Without a topic of its own, the plugin leaves the one that is there.
+  const kept = desired.notificationsRule?.pubsubTopic ? noTopic : others;
   const rule = current?.spendCap
     ? current.notificationsRule ?? {}
     : {
@@ -364,13 +382,15 @@ function withNotifications(
           : {}),
       };
   const { notificationsRule: _rule, ...rest } = desired;
-  return Object.keys(rule).length
-    ? { ...rest, notificationsRule: rule }
-    : rest;
+  return Object.keys(rule).length ? { ...rest, notificationsRule: rule } : rest;
 }
 
-const sameChannels = (a: string[], b: string[]) =>
-  a.length === b.length && a.every(c => b.includes(c));
+const sameChannels = (a: string[], b: string[]) => {
+  const ids = new Set(b.map(notificationChannelId));
+  return (
+    a.length === b.length && a.every(c => ids.has(notificationChannelId(c)))
+  );
+};
 
 async function syncOne(
   deps: RunDeps,

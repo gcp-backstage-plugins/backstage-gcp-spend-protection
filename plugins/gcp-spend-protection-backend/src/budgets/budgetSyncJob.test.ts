@@ -13,6 +13,7 @@ import {
 import { Knex } from 'knex';
 import { applyMigrations } from '../store/migrations';
 import { createOutboxStore, OutboxStore } from '../store/OutboxStore';
+import { createChannelStore } from '../store/ChannelStore';
 import { createContactsStore } from '../store/ContactsStore';
 import { createSpendStore, SpendStore } from '../store/SpendStore';
 import {
@@ -91,6 +92,8 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
         budgets,
         contacts: createContactsStore(knex),
         channels: createSimulatedNotificationChannelsClient(),
+        channelRecords: createChannelStore(knex),
+        installationUrl: 'https://portal.example.com',
         gitops,
         audit,
         config: config(),

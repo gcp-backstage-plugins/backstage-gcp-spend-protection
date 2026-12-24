@@ -116,8 +116,11 @@ No configuration key is added.
 
 Operator decision `alerts.contacts` adds one write path: Cloud Monitoring `projects.notificationChannels` create and
 delete in one configured project, `mutationMode: api` only, from the `budget-sync` job only (locked, so the calls of a
-project are single-threaded, as the API asks), each through `shadowWrite()`. A channel is found by listing before any
-create; only those labelled `managed_by=gcp-spend-protection` are deleted, and only when no project lists the address,
-no link of the plugin and no budget of a known billing account names it. The budget's `notificationsRule` is merged
+project are single-threaded, as the API asks), each through `shadowWrite()`. **Ownership** is proven by the database: a
+row is written before each create and completed with the channel id, and the channel carries an installation label (a
+keyed hash of a database secret and `backend.baseUrl`) and a request label that finds it again after a lost answer. Only
+a channel proven by both is deleted, and only when no project lists the address, no link of the plugin and no budget of a
+known billing account names it; in doubt it is kept and reported. Channels are recognised by their record, never by the
+address read back ("partially populated on retrieval"), and compared by channel id. The budget's `notificationsRule` is merged
 with the one read, never replaced. The links the plugin makes are recorded before the budget write, so a lost answer
 neither orphans a link nor takes over someone else's.

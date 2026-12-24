@@ -744,16 +744,33 @@ describe('alert contacts', () => {
     expect(contacts.size).toBe(0);
   });
 
-  it('shows the addresses only to whoever may configure the project', async () => {
-    const { app, contacts } = setup();
-    contacts.set('demo-project-001', ['ana@example.com']);
-    contacts.set('demo-project-002', ['bob@example.com']);
-    const res = await request(app).get('/v1/projects');
-    const [configure, read] = res.body.projects;
-    expect(configure.alertContacts).toEqual([
-      { email: 'ana@example.com', state: null },
-    ]);
-    expect(read.accessLevel).toBe('read');
-    expect(read).not.toHaveProperty('alertContacts');
-  });
+  const READ = [gcpSpendProjectReadPermission.name];
+  const ADMIN = [...READ, gcpSpendAdminManagePermission.name];
+  it.each([
+    ['the read permission only', READ, []],
+    ['the configure permission', CONFIGURE, ['demo-project-001']],
+    ['the admin permission without configure', ADMIN, []],
+    [
+      'the admin and configure permissions',
+      [...CONFIGURE, gcpSpendAdminManagePermission.name],
+      ['demo-project-001', 'demo-project-002'],
+    ],
+  ])(
+    'shows the addresses, with %s, only where the policy may be saved',
+    async (_, allowed, shown) => {
+      const { app, contacts } = setup({ allowed });
+      contacts.set('demo-project-001', ['ana@example.com']);
+      contacts.set('demo-project-002', ['bob@example.com']);
+      const list = await request(app).get('/v1/projects');
+      expect(
+        list.body.projects
+          .filter((p: any) => p.alertContacts?.length)
+          .map((p: any) => p.projectId),
+      ).toEqual(shown);
+      for (const id of ['demo-project-001', 'demo-project-002']) {
+        const detail = await request(app).get(`/v1/projects/${id}`);
+        expect(!!detail.body.project?.alertContacts).toBe(shown.includes(id));
+      }
+    },
+  );
 });

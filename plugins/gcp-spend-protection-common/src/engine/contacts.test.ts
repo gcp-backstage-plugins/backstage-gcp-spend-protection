@@ -60,6 +60,30 @@ describe('checkAlertContacts', () => {
 });
 
 describe('mergeBudgetChannels', () => {
+  it('compares by channel id: the budget may name the project by number', () => {
+    const read = 'projects/env-b/notificationChannels/a';
+    const written = 'projects/env-a/notificationChannels/a';
+    expect(
+      mergeBudgetChannels({
+        current: [read],
+        linked: [written],
+        desired: [written],
+      }),
+    ).toEqual({
+      channels: [read],
+      linkedAhead: [read],
+      linkedAfter: [read],
+      foreign: 0,
+    });
+    expect(
+      mergeBudgetChannels({
+        current: [read],
+        linked: [written],
+        desired: [],
+      }).channels,
+    ).toEqual([]);
+  });
+
   it('keeps the channels the plugin did not add, adds the wanted ones', () => {
     expect(
       mergeBudgetChannels({ current: ['x'], linked: [], desired: ['a'] }),
