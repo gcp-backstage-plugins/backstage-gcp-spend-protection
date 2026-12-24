@@ -45,7 +45,7 @@ describe('ProjectSpendPage', () => {
     expect(r.getByText(/€50\.00/)).toBeInTheDocument();
     expect(r.getByText(/€200\.00/)).toBeInTheDocument();
     expect(r.getByRole('progressbar', { name: /25%/ })).toBeInTheDocument();
-    expect(r.getByText('ON_TRACK')).toBeInTheDocument();
+    expect(r.getByText('On track')).toBeInTheDocument();
     expect(r.getByText('Soft')).toBeInTheDocument();
     expect(
       r.getByRole('img', { name: /Demo A.*daily spend/ }),
@@ -141,10 +141,10 @@ describe('ProjectSpendPage', () => {
     expect(screen.queryByRole('row', { name: /Demo A/ })).toBeNull();
     expect(screen.getByRole('row', { name: /Demo B/ })).toBeInTheDocument();
     choose('Environment', 'All');
-    choose('Pacing', 'ON_TRACK');
+    choose('Pacing', 'On track');
     expect(screen.queryByRole('row', { name: /Demo B/ })).toBeNull();
     choose('Pacing', 'All');
-    choose('Alert level', 'CRITICAL');
+    choose('Alert level', 'Critical');
     expect(screen.queryByRole('row', { name: /Demo A/ })).toBeNull();
     expect(screen.getByRole('row', { name: /Demo B/ })).toBeInTheDocument();
   });
@@ -230,7 +230,7 @@ describe('ProjectSpendPage', () => {
     );
     const row = await screen.findByRole('row', { name: /Demo A/ });
     expect(
-      within(row).getByRole('link', { name: /AWAITING_MERGE/ }),
+      within(row).getByRole('link', { name: /Waiting for merge/ }),
     ).toHaveAttribute('href', 'https://git.example.com/cr/1');
     expect(within(row).getByText(/request pending/i)).toBeInTheDocument();
   });
@@ -262,6 +262,12 @@ describe('ProjectSpendPage', () => {
       expect(
         within(row).getByText(/waiting for the open change request/),
       ).toBeVisible();
+      expect(within(row).getByText('Pending')).toBeInTheDocument();
+      expect(
+        within(row).getByRole('link', {
+          name: 'https://git.example.com/cr/1',
+        }),
+      ).toHaveAttribute('href', 'https://git.example.com/cr/1');
     },
   );
 
@@ -285,8 +291,35 @@ describe('ProjectSpendPage', () => {
       }),
     );
     const section = await screen.findByRole('region', { name: /my requests/i });
-    expect(within(section).getByText('REJECTED')).toBeInTheDocument();
+    expect(within(section).getByText('Rejected')).toBeInTheDocument();
+    expect(within(section).getByText('€900.00 (Soft)')).toBeInTheDocument();
     expect(within(section).getByText(/not this month/)).toBeInTheDocument();
+  });
+
+  it('says alert levels in words, and an unknown status as it is (#104)', async () => {
+    renderPage(
+      fakeApi({
+        listProjects: jest.fn(async () => ({
+          periodKey: '2026-12',
+          projects: [
+            project({
+              alertLevel: 'WARNING',
+              openAlerts: 2,
+              budgetSync: {
+                status: 'SOMETHING_NEW',
+                lastError: null,
+                changeRequestUrl: null,
+              },
+            }),
+          ],
+        })),
+      }),
+    );
+    const row = await screen.findByRole('row', { name: /Demo A/ });
+    expect(
+      within(row).getByText('2 open alerts (Warning)'),
+    ).toBeInTheDocument();
+    expect(within(row).getByText('SOMETHING_NEW')).toBeInTheDocument();
   });
 
   it('reloads quietly after a save (rows stay on screen), and a failed reload still shows the error', async () => {
@@ -393,7 +426,7 @@ describe('ProjectSpendPage', () => {
     );
     const row = await screen.findByRole('row', { name: /Demo A/ });
     expect(within(row).queryByRole('link')).toBeNull();
-    expect(within(row).getByText('AWAITING_MERGE')).toBeInTheDocument();
+    expect(within(row).getByText('Waiting for merge')).toBeInTheDocument();
   });
 
   it('keeps the newest load when an older one answers last (reload after a save, then Refresh)', async () => {
