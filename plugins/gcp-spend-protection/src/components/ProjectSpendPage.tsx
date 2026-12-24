@@ -21,7 +21,6 @@ import {
   TableHeader,
   TableRoot,
   Text,
-  VisuallyHidden,
 } from '@backstage/ui';
 import {
   EmptyState,
@@ -238,9 +237,6 @@ export function ProjectSpendPage() {
                       {h}
                     </Column>
                   ))}
-                  <Column id="actions">
-                    <VisuallyHidden>Actions</VisuallyHidden>
-                  </Column>
                 </TableHeader>
                 <TableBody>
                   {shown.map(p => (
@@ -306,6 +302,18 @@ function ProjectRow(props: {
             {p.projectId}
             {p.environment ? ` · ${p.environment}` : ''}
           </Note>
+          {/* Here, not in a last column: the table is wider than a screen beside a side navigation. */}
+          {p.accessLevel !== 'read' && (
+            <Box mt="2">
+              <Button
+                variant="secondary"
+                onPress={props.onConfigure}
+                aria-label={`Configure ${p.displayName}`}
+              >
+                Configure
+              </Button>
+            </Box>
+          )}
         </Box>
       </Cell>
       <Cell>
@@ -433,17 +441,6 @@ function ProjectRow(props: {
             </Text>
           )}
         </Box>
-      </Cell>
-      <Cell>
-        {p.accessLevel !== 'read' && (
-          <Button
-            variant="secondary"
-            onPress={props.onConfigure}
-            aria-label={`Configure ${p.displayName}`}
-          >
-            Configure
-          </Button>
-        )}
       </Cell>
     </Row>
   );

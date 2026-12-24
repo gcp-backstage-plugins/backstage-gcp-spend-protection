@@ -352,6 +352,66 @@ describe('ProjectSpendPage', () => {
     );
   });
 
+  // A column of its own, last of ten, is outside the visible table at 1280 px beside a side navigation (#104).
+  it('puts Configure under the project name, in the first column', async () => {
+    renderPage(fakeApi());
+    const row = await screen.findByRole('row', { name: /Demo A/ });
+    expect(
+      within(within(row).getByRole('rowheader')).getByRole('button', {
+        name: 'Configure Demo A',
+      }),
+    ).toBeInTheDocument();
+    const table = screen.getByRole('grid', { name: 'Project spend' });
+    expect(
+      within(table).queryByRole('columnheader', { name: 'Actions' }),
+    ).toBeNull();
+  });
+
+  // An environment is a configuration key: one spelled like a status keeps its spelling.
+  it('lists the environment names as they are configured', async () => {
+    renderPage(
+      fakeApi({
+        listProjects: jest.fn(async () => ({
+          periodKey: '2026-12',
+          projects: [project({ environment: 'NONE' })],
+        })),
+      }),
+    );
+    await screen.findByRole('row', { name: /Demo A/ });
+    fireEvent.click(screen.getByRole('button', { name: /Environment/ }));
+    expect(screen.getByRole('option', { name: 'NONE' })).toBeInTheDocument();
+  });
+
+  // The configured default is EUR (testData).
+  it('writes a requested amount in the currency of the project policy, before the default one', async () => {
+    renderPage(
+      fakeApi({
+        listProjects: jest.fn(async () => ({
+          periodKey: '2026-12',
+          projects: [
+            project({ policy: { ...project().policy!, currency: 'USD' } }),
+          ],
+        })),
+        listMyRequests: jest.fn(async () => [
+          {
+            id: 3,
+            projectId: 'demo-project-001',
+            requestedThreshold: 900,
+            requestedCapMode: 'SOFT',
+            requestedMarginPct: null,
+            justification: 'launch',
+            status: 'PENDING' as const,
+            decisionReason: null,
+            createdAt: '2026-12-01T00:00:00Z',
+            decidedAt: null,
+          },
+        ]),
+      }),
+    );
+    const section = await screen.findByRole('region', { name: /my requests/i });
+    expect(within(section).getByText('$900.00 (Soft)')).toBeInTheDocument();
+  });
+
   it('offers Configure only on projects the user may configure, and opens the drawer', async () => {
     renderPage(
       fakeApi({
