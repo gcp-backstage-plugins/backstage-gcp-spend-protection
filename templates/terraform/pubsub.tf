@@ -22,9 +22,28 @@ variable "push_sa_email" {
   type        = string
 }
 
+variable "existing_topic_name" {
+  description = "Name (not the full path) of a budget notification topic that already exists in pubsub_project_id: no topic is created, the plugin gets a push subscription of its own on it. Empty: one is created."
+  type        = string
+  default     = ""
+}
+
 resource "google_pubsub_topic" "budget" {
+  count   = var.existing_topic_name == "" ? 1 : 0
   project = var.pubsub_project_id
   name    = "spend-protection-budget"
+}
+
+# A state made before existing_topic_name keeps its topic.
+moved {
+  from = google_pubsub_topic.budget
+  to   = google_pubsub_topic.budget[0]
+}
+
+# gcpSpendProtection.pubsub.topic is this topic's id.
+locals {
+  budget_topic_name = var.existing_topic_name != "" ? var.existing_topic_name : google_pubsub_topic.budget[0].name
+  budget_topic_id   = "projects/${var.pubsub_project_id}/topics/${local.budget_topic_name}"
 }
 
 # Dead-letter topic (https://docs.cloud.google.com/pubsub/docs/handling-failures). The plugin answers 400 to a message it can
@@ -67,7 +86,7 @@ resource "google_pubsub_subscription_iam_member" "dead_letter_subscriber" {
 resource "google_pubsub_subscription" "budget_push" {
   project = var.pubsub_project_id
   name    = "spend-protection-budget-push"
-  topic   = google_pubsub_topic.budget.id
+  topic   = local.budget_topic_id
 
   push_config {
     push_endpoint = var.push_endpoint

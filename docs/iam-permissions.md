@@ -30,6 +30,15 @@ read through a web search on 2026-12-09); granted on the topic, it adds no trust
 whoever may set the topic's IAM policy can already grant themselves any role on it. Never grant it on the project.
 Report the refusal upstream.
 
+Who needs it is whoever writes the budget that carries the topic: the backend's service account in
+`mutationMode: api` (`gcpSpendProtection.pubsub.topic` set), the IaC pipeline's identity in `gitops` (table below). The
+same applies to a topic that existed before the plugin.
+
+**A refused budget write.** The project's budget sync is `FAILED` with
+`FORBIDDEN: billingbudgets budgets.create: permission denied` (or `budgets.patch`, `budgets.get`, `budgets.list`), and
+is retried. The answer does not name the missing permission: check the `billing.budgets.*` rows on the billing account
+and, for `create` and `patch` with a topic, `pubsub.topics.setIamPolicy` on that topic.
+
 ## Alert contacts (`mutationMode: api`, `alerts.contacts` set)
 
 | Permission or role | Resource | Why | Source |
@@ -116,6 +125,8 @@ plugin** for budget alerts, and will be for any enforcement a later lot wires to
 - Budget notifications raise alerts only. A later enforcement lot never caps a project on a notification alone: it
   re-reads the project's spend from the billing export first (ADR 0003, amendment of 2026-12-14).
 - Review the topic's IAM policy (`projects.topics.getIamPolicy`) when you review the billing account's.
+- A topic you share with other uses widens that set to everyone who can publish on it for them, and lets everyone
+  subscribed to it read the notifications of the plugin's budgets (project id in the display name, amounts).
 
 ## Enforcement (only with a hard-cap provider, `mode: active`)
 

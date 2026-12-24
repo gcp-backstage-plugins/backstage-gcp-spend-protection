@@ -68,6 +68,59 @@ Rules for the agent, all phases:
   where every value is a variable; adapt names, never copy values from this repo.
 - **Stop and ask** before creating anything in a shared landing zone.
 
+### A notification topic you already have
+
+Do not create a second one: keep it, and give the plugin a push subscription of its own on it. Each subscription of a
+topic receives its own copy of every message, so what already consumes the topic keeps receiving
+([Pub/Sub basics](https://docs.cloud.google.com/pubsub/docs/pubsub-basics)).
+
+1. Set `gcpSpendProtection.pubsub.topic` to `projects/<project>/topics/<topic>`: the plugin puts it on the budgets it
+   writes (`mutationMode: api`) or in the budget files (`gitops`). Without this key its budgets carry no topic.
+2. In `templates/terraform/`, set `existing_topic_name` to the topic's name and `pubsub_project_id` to its project: no
+   topic is created, and the OIDC push subscription, its dead-letter topic and the binding below are made for the
+   existing one.
+3. Grant: whoever applies that Terraform needs `pubsub.subscriptions.create` on the subscription's project,
+   `pubsub.topics.attachSubscription` on the existing topic, and publish on the dead-letter topic
+   ([access control](https://docs.cloud.google.com/pubsub/docs/access-control)). Whoever writes a budget with that
+   topic needs `pubsub.topics.setIamPolicy` on it (the Budgets API requires it,
+   [docs/iam-permissions.md](docs/iam-permissions.md)): the Backstage backend's service account in
+   `mutationMode: api`, your IaC pipeline's identity in `gitops`.
+
+**Stop and ask** the topic's owner first, because of what sharing it means:
+
+- everyone who can publish on the topic can write notifications the plugin trusts
+  ([docs/iam-permissions.md](docs/iam-permissions.md) › "The budget topic is a trust boundary");
+- every subscriber of the topic receives the notifications of the plugin's budgets: the budget's display name, which
+  holds the project id, and its amounts;
+- the plugin receives every message of the topic. A budget notification of a budget it cannot tie to a project is
+  acknowledged and stored without an alert; a message that is not a budget notification is answered 400, so Pub/Sub redelivers it
+  and, with the template's dead-letter policy, moves it to the dead-letter topic after 10 attempts. Use a topic that
+  carries budget notifications only.
+
+### Budgets that already exist
+
+In `mutationMode: api`, `mode: active`, the plugin writes a project's budget only when its saved policy is synced:
+
+- It takes the budget it recorded for the project, if that budget is on the resolved billing account and tracks exactly
+  that project. Otherwise it looks on that account for a budget of the project named
+  `gcp-spend-protection <project-id>` and **adopts** it if it tracks exactly that project. Otherwise it creates one.
+- A recorded or adopted budget is **rewritten** as soon as its name, projects, period, credit treatment, amount,
+  thresholds or topic differ from the plugin's: the whole budget filter (a filter on services or labels is removed),
+  the amount (a fixed amount replaces "last period's spend"), the five thresholds, and the notification rule, where
+  the channels and recipient settings already there are kept and the topic is replaced when `pubsub.topic` is set.
+- Any other budget is never written. The project then has two budgets and two sets of e-mails.
+
+So, before the first save of a project that already has a budget, choose: let it be adopted (rename it to
+`gcp-spend-protection <project-id>`, only if it tracks that project alone and you accept the rewrite above), or keep it
+apart and delete it once the plugin's budget exists. Never give two budgets that name, and never give it to a spend cap
+budget: its amount, which is the cap, would be overwritten.
+
+In `mutationMode: gitops` the plugin writes no budget and `templates/terraform/budgets.tf` creates one for each budget
+file: an existing budget stays next to it. To manage it through the file instead, import it before the first apply
+([`google_billing_budget` import](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/billing_budget#import)):
+`terraform import 'google_billing_budget.gcp_spend["<project-id>"]' billingAccounts/<billing-account-id>/budgets/<budget-id>`,
+and read the plan: what the file does not carry is removed.
+
 ## Phase 3. IAM
 
 Grant exactly what [docs/iam-permissions.md](docs/iam-permissions.md) lists, on the resources it names, to the
