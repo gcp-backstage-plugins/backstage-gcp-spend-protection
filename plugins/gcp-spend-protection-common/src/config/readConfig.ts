@@ -44,6 +44,11 @@ export interface SpendProtectionConfig {
      */
     verifyBudget: boolean;
   };
+  /**
+   * `api` mode: the existing budgets the plugin may take over, one per project, named by their resource name (#117).
+   * No other budget it did not create is ever written.
+   */
+  budgets: { adopt: { projectId: string; budget: string }[] };
   /** The budget-sync job (Cloud Billing budgets in `api` mode, merge requests in `gitops` mode). */
   budgetSync: { scheduleCron: string };
   /** Where `gitops` mode writes one budget file per project, through gcp-core GitOps. */
@@ -220,6 +225,30 @@ const billingExportSchema = z
       });
   });
 
+const budgetsSchema = z.object({
+  adopt: z
+    .array(
+      z.object({
+        projectId: z
+          .string()
+          .regex(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/, 'must be a project id'),
+        budget: z
+          .string()
+          .regex(
+            /^billingAccounts\/[A-Za-z0-9-]+\/budgets\/[A-Za-z0-9_-]+$/,
+            'must be billingAccounts/<id>/budgets/<id>',
+          ),
+      }),
+    )
+    .default([])
+    .refine(
+      list =>
+        new Set(list.map(e => e.projectId)).size === list.length &&
+        new Set(list.map(e => e.budget)).size === list.length,
+      { message: 'names a project or a budget twice' },
+    ),
+});
+
 const budgetSyncSchema = z.object({
   scheduleCron: z.string().min(1).default('*/10 * * * *'),
 });
@@ -333,6 +362,7 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
     'growthDetection',
     'alerts',
     'enforcement',
+    'budgets',
     'budgetSync',
     'gitops',
     'notifications',
@@ -400,6 +430,10 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
     if (r.success) alerts.contacts = r.data;
     else report(`${ROOT}.alerts.contacts`, r.error, rawContacts);
   }
+  // Fatal when wrong: an entry ignored for a typo would give its project a second budget instead of the one named.
+  const before = issues.length;
+  const budgets = parse('budgets', budgetsSchema, { adopt: [] });
+  for (const issue of issues.slice(before)) issue.fatal = true;
   const budgetSync = parse('budgetSync', budgetSyncSchema, {
     scheduleCron: '*/10 * * * *',
   });
@@ -450,6 +484,7 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
       currency,
       billingAccountId,
       pubsub,
+      budgets,
       budgetSync,
       gitops,
       notifications,

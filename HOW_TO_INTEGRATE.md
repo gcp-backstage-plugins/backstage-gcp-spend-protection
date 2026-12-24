@@ -68,6 +68,66 @@ Rules for the agent, all phases:
   where every value is a variable; adapt names, never copy values from this repo.
 - **Stop and ask** before creating anything in a shared landing zone.
 
+### Budgets that already exist
+
+`mutationMode: api`. A budget is **the plugin's own** when this installation created it (it records which). Any other
+budget is never written unless `budgets.adopt` names it: its name, even `gcp-spend-protection <project-id>`, is never
+enough.
+
+```yaml
+gcpSpendProtection:
+  budgets:
+    adopt:
+      - projectId: <gcp-project-id>
+        budget: billingAccounts/<billing-account-id>/budgets/<budget-id>
+```
+
+A mistyped entry stops the backend from starting: ignored, it would give the project a second budget.
+
+**Adoption is refused**, with the reason in the project's sync state and nothing written, when the budget does not
+exist, is not on the project's billing account, does not track exactly that project, has a spend cap, or would not
+measure what the plugin shows (the whole monthly spend of the project in the policy's currency): a filter on services,
+labels, subaccounts or folders, a custom, quarterly or yearly period, a credit treatment other than "include all
+credits", another currency, or another Pub/Sub topic. Fix the budget in the console (or keep it apart). It is also
+refused while the project already has a budget recorded: delete the one you do not want.
+
+**What a write changes on an adopted budget**, with an update mask naming only that
+([`budgets.patch`](https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets/patch)):
+
+- the amount, set to the project's saved threshold (a fixed amount replaces "last period's spend");
+- the Pub/Sub topic of `pubsub.topic`, only if the budget has none;
+- the alert contacts and default recipients, only as set in the plugin (the notification rule is sent whole, with
+  everything read from it).
+
+Its name, filter, period, thresholds (forecasted ones included) and other channels stay. The plugin does not add its
+five thresholds: a budget without any crossed threshold in its rules reports none.
+
+**After adoption**, a hand change to the name or thresholds stays. **The amount saved in Backstage wins**: the next
+sync of the project writes it over an amount changed by hand (the audit row says `900 EUR → 600 EUR`). A filter,
+period or credit change added by hand stays, the amount is then no longer written and the sync says `FAILED`; the same
+for another topic, except that the amount is still written. A spend cap added by hand: nothing is written any more.
+On the plugin's own budget, name, thresholds, amount and topic are restored; its filter is never rewritten.
+
+The plugin never deletes a budget, and has no way to delete a policy. Removing an `adopt` entry does not give the
+budget back: a budget once adopted stays recorded for the project and keeps receiving its amount.
+
+**Before going live**, save the threshold of each project in `mode: shadow`. The project's sync state then says what
+the first live write would do (`go-live would adopt budget <id>: amount 42 EUR → 500 EUR; kept: …`), would create
+(naming the budgets that already track the project and stay untouched: two budgets then send two sets of e-mails), or
+why it refuses (`FAILED`). The same text is in the `budget.sync` audit row. The list is made again every 24 hours, and
+on each save. It reads Google, so shadow mode needs `billing.budgets.get` and `.list` too. A project with no saved
+threshold is not listed and nothing of its budgets is written.
+
+**Upgrading** from an earlier version: a budget recorded before this one has no proof of who created it, so it is
+treated as adopted (only the amount, a missing topic and the contacts are written); one that carries the plugin's name
+but was never recorded is refused until `budgets.adopt` names it. An older backend instance still rewrites whole
+budgets: upgrade all instances together.
+
+In `mutationMode: gitops` the plugin writes no budget and `budgets.adopt` is ignored: `templates/terraform/budgets.tf`
+creates one per budget file, next to any existing one. To manage an existing one through the file, import it first
+([`google_billing_budget` import](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/billing_budget#import))
+and read the plan: Terraform removes what its resource does not carry.
+
 ## Phase 3. IAM
 
 Grant exactly what [docs/iam-permissions.md](docs/iam-permissions.md) lists, on the resources it names, to the
@@ -147,8 +207,8 @@ What to know:
   account the plugin does not know cannot be seen: do not link the plugin's channels there by hand.
 - A channel is found again by its recorded id, not by the address Google reads back (it may be partial). A channel made
   by hand whose address cannot be read is not reused: the plugin creates its own, once.
-- A budget with a spend cap accepts no channel and keeps its default recipients: the sync reports it (`FAILED`) and
-  creates none.
+- A budget with a spend cap is never written ("Budgets that already exist"): the sync reports it (`FAILED`) and
+  creates no channel.
 - A channel problem (quota, permission) leaves the budget's channels as they were, still writes the amount, and shows
   the sync `FAILED`, retried.
 - In shadow mode nothing is created or linked. Contacts apply at the project's next budget sync, that is when its
@@ -286,10 +346,8 @@ writes), opens a new one.
 - The `budget-sync` job runs on `budgetSync.scheduleCron` (default every 10 minutes, one instance at a time). In shadow
   mode it writes nothing and audits `budget.sync` as `shadow_skip` (state `SHADOW`). In `mode: active` with
   `mutationMode: api` it creates or updates one budget per project (state `SYNCED`; a failure is retried with a
-  growing delay, 5 minutes up to 6 hours; before creating it looks for the project's budget by display name,
-  `gcp-spend-protection <project-id>`, so a budget whose name could not be recorded is adopted, never duplicated;
-  it updates a budget only when it is on the resolved billing account and tracks that one project, otherwise it
-  leaves that budget untouched and creates the project's own);
+  growing delay, 5 minutes up to 6 hours). Which budget it may write, and what of it, is in phase 2 › "Budgets that
+  already exist";
   with `mutationMode: gitops` it opens one change request (state `AWAITING_MERGE`, then `SYNCED` once merged,
   `REFUSED` once closed without merge; a GitOps provider error is `FAILED`, retried with the same delays, and named
   in the job run). A change request is audited twice, in two logs: `budget.sync` in `spend_audit_log` (the plugin's

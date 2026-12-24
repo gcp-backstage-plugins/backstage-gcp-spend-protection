@@ -57,3 +57,8 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   typing an address needs (`gcp.spend.project.configure` on the project), limited to channels of the channel project,
   not created by the plugin, with an address of an accepted domain. Source: Agent proposal from #100, 2026-12-24. Status:
   proposed.
+- 2026-12-24 · `budgets.adoption` · A budget the plugin did not create is written only when `budgets.adopt` names it,
+  and then only its amount, a missing topic and the alert contacts; adoption is refused when the budget would not
+  measure the project's whole monthly spend in the policy's currency, has a spend cap or another topic; the saved
+  amount wins over a hand change. A project with hand-made budgets under other names still gets its own budget, and
+  shadow mode names them. Source: Agent proposal from #117, 2026-12-24. Status: proposed.

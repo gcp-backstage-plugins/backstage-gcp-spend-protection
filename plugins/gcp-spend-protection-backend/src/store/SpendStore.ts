@@ -1,3 +1,4 @@
+import type { CloudBillingBudget } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import {
   acknowledgeAlert as acknowledgeTransition,
   AlertSignal,
@@ -119,6 +120,15 @@ export interface SpendStore {
    * project's record held it and was then replaced (#41).
    */
   budgetWasTiedTo(projectId: string, budgetId: string): Promise<boolean>;
+  /** The latest budget the plugin created, or was about to create (`name` null), for the project (#117). */
+  budgetCreation(
+    projectId: string,
+  ): Promise<{ name: string | null; body: CloudBillingBudget } | undefined>;
+  saveBudgetCreation(
+    projectId: string,
+    creation: { name: string | null; body: CloudBillingBudget },
+    at: Date,
+  ): Promise<void>;
   findPolicyByBudgetId(budgetId: string): Promise<ProjectPolicy | undefined>;
   hasBudgetEvent(messageId: string): Promise<boolean>;
   recordBudgetEvent(
@@ -489,6 +499,23 @@ export function createSpendStore(knex: Knex): SpendStore {
         }
         return true;
       });
+    },
+    async budgetCreation(projectId) {
+      const row = await knex('spend_budget_creations')
+        .where({ project_id: projectId })
+        .first();
+      return row ? { name: row.budget_name, body: row.body } : undefined;
+    },
+    async saveBudgetCreation(projectId, creation, at) {
+      await knex('spend_budget_creations')
+        .insert({
+          project_id: projectId,
+          budget_name: creation.name,
+          body: JSON.stringify(creation.body),
+          updated_at: at,
+        })
+        .onConflict('project_id')
+        .merge(['budget_name', 'body', 'updated_at']);
     },
     async budgetWasTiedTo(projectId, budgetId) {
       const replaced = await knex('spend_budget_replaced')

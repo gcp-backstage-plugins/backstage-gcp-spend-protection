@@ -182,7 +182,9 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
         await savePolicy('demo-project-001', 500, T0);
         const { base, budgets, audit } = deps(variant);
         await runBudgetSync(base);
-        expect(budgets.calls).toEqual([]);
+        expect(budgets.calls.filter(c => /^(create|patch)/.test(c))).toEqual(
+          [],
+        );
         expect(audit.entries).toContainEqual(
           expect.objectContaining({
             action: 'budget.sync',
@@ -400,18 +402,20 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
         ).not.toBe(name);
       });
 
-      it('a listed budget reported by project number is adopted when gcp-core does not know the number', async () => {
+      it('a listed budget of the display name reported by project number is refused, never adopted by name', async () => {
         await savePolicy('demo-project-001', 500, T0);
         const { base, budgets } = deps();
         const name = `billingAccounts/${ACCOUNT}/budgets/by-number`;
         foreign(budgets, name, [`projects/${10 ** 11 + 7}`]);
         // The list is scoped server-side: the simulated one matches the scope the job asks for.
-        budgets.findByDisplayName = async () => budgets.budgets.get(name);
-        await runBudgetSync(base);
-        expect(budgets.calls.filter(c => c.startsWith('create'))).toEqual([]);
+        budgets.listForScope = async () => [budgets.budgets.get(name)!];
+        expect(await runBudgetSync(base)).toMatchObject({ failed: 1 });
+        expect(budgets.calls.filter(c => /^(create|patch)/.test(c))).toEqual(
+          [],
+        );
         expect(
           (await store.getPolicy('demo-project-001'))?.budgetResourceName,
-        ).toBe(name);
+        ).toBeNull();
       });
 
       it('a budget recorded by another writer during the run is kept, and the run fails the project', async () => {

@@ -30,7 +30,9 @@ export interface BudgetSyncState {
 }
 
 export type BudgetSyncOutcome =
-  | { status: 'SYNCED' | 'SHADOW' }
+  | { status: 'SYNCED' }
+  /** `error`: what the first live write would change (#117), shown with the status. */
+  | { status: 'SHADOW'; error?: string }
   | { status: 'FAILED'; error: string }
   | { status: 'AWAITING_MERGE'; changeRequest: GitOpsChangeRequestRef }
   | { status: 'REFUSED'; error: string }
@@ -78,7 +80,7 @@ export interface OutboxStore {
   dueBudgetSyncs(
     now: Date,
     limit: number,
-    options?: { includeShadow?: boolean },
+    options?: { includeShadow?: boolean; refreshShadowBefore?: Date },
   ): Promise<BudgetSyncState[]>;
   /**
    * Counts an attempt of `due` and pushes its next attempt back by the retry delay, before any external write: an
@@ -193,8 +195,16 @@ export function createOutboxStore(knex: Knex): OutboxStore {
     async dueBudgetSyncs(now, limit, options = {}) {
       const statuses = ['PENDING', 'FAILED', 'AWAITING_MERGE'];
       if (options.includeShadow) statuses.push('SHADOW');
+      const refresh = options.refreshShadowBefore;
       const rows = await knex('spend_budget_sync')
-        .whereIn('status', statuses)
+        .where(q => {
+          q.whereIn('status', statuses);
+          if (refresh) {
+            q.orWhere(s =>
+              s.where('status', 'SHADOW').andWhere('updated_at', '<=', refresh),
+            );
+          }
+        })
         .andWhere('next_attempt_at', '<=', now)
         .orderBy('next_attempt_at')
         .limit(limit);

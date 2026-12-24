@@ -182,6 +182,14 @@ describeWithPostgres('alert contacts in the budget-sync job', () => {
     });
   });
 
+  it('lists the contacts in shadow mode by number, never by address', async () => {
+    await save(P1, [ANA]);
+    await run({ mode: 'shadow' });
+    expect((await stateOf(P1)).lastError).toContain('1 address');
+    expect((await stateOf(P1)).lastError).not.toContain(ANA);
+    expect(everythingSaid()).not.toContain(ANA);
+  });
+
   it('creates nothing in shadow mode', async () => {
     await save(P1, [ANA]);
     expect(await run({ mode: 'shadow' })).toMatchObject({ shadow: 1 });
@@ -330,8 +338,8 @@ describeWithPostgres('alert contacts in the budget-sync job', () => {
     await save(P1, []);
     await run();
     const patch = budgets.patch.bind(budgets);
-    budgets.patch = async b => {
-      await patch(b);
+    budgets.patch = async (b, mask) => {
+      await patch(b, mask);
       throw new GcpCoreError('UPSTREAM_UNAVAILABLE', 'network error');
     };
     await save(P1, [ANA]);

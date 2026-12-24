@@ -2,7 +2,8 @@ import {
   BUDGET_THRESHOLD_RULES,
   budgetDisplayName,
   budgetFileSchema,
-  budgetNeedsUpdate,
+  budgetFieldsToWrite,
+  budgetReadingProblems,
   budgetPath,
   budgetIsOwnedBy,
   billingAccountIdOf,
@@ -90,50 +91,59 @@ describe('buildBudget', () => {
   });
 });
 
-describe('budgetNeedsUpdate', () => {
+describe('budgetFieldsToWrite (#117)', () => {
   const desired = buildBudget({
     projectId: 'demo-project-001',
     amount: 500,
     currency: 'EUR',
-    topic: 'projects/demo-project-001/topics/spend-budgets',
   });
+  const changed = {
+    ...desired,
+    displayName: 'x',
+    thresholdRules: [],
+    amount: { specifiedAmount: toMoney(1, 'EUR') },
+    budgetFilter: {
+      projects: ['projects/demo-project-001'],
+      services: ['services/1'],
+    },
+  };
 
-  it('is false for the same budget as read back (name, etag and output-only fields ignored)', () => {
-    expect(
-      budgetNeedsUpdate(desired, {
-        ...desired,
-        name: 'billingAccounts/000000-000000-000000/budgets/b1',
-        etag: 'e1',
-        notificationsRule: {
-          ...desired.notificationsRule!,
-          disableDefaultIamRecipients: false,
-        },
-      }),
-    ).toBe(false);
-  });
-
-  it.each([
-    [
+  it('writes only the amount of a budget the plugin did not create', () => {
+    expect(budgetFieldsToWrite(desired, changed, { created: false })).toEqual([
       'amount',
-      {
-        amount: {
-          specifiedAmount: { currencyCode: 'EUR', units: '600', nanos: 0 },
-        },
-      },
-    ],
-    ['thresholds', { thresholdRules: [] }],
-    [
-      'scope',
-      {
-        budgetFilter: {
-          ...desired.budgetFilter,
-          projects: ['projects/demo-project-002'],
-        },
-      },
-    ],
-    ['topic', { notificationsRule: undefined }],
-  ])('is true when the %s differs', (_label, change) => {
-    expect(budgetNeedsUpdate(desired, { ...desired, ...change })).toBe(true);
+    ]);
+  });
+
+  it('restores name and thresholds on its own, never the filter', () => {
+    expect(budgetFieldsToWrite(desired, changed, { created: true })).toEqual([
+      'displayName',
+      'amount',
+      'thresholdRules',
+    ]);
+    expect(budgetFieldsToWrite(desired, desired, { created: true })).toEqual(
+      [],
+    );
+  });
+});
+
+describe('budgetReadingProblems (#117)', () => {
+  const budget = (filter: Record<string, unknown>) => ({
+    ...buildBudget({
+      projectId: 'demo-project-001',
+      amount: 500,
+      currency: 'EUR',
+    }),
+    budgetFilter: { projects: ['projects/demo-project-001'], ...filter },
+  });
+
+  it('accepts the defaults of the API, empty lists included', () => {
+    expect(budgetReadingProblems(budget({ services: [] }), 'EUR')).toEqual([]);
+  });
+
+  it('names a filter it does not know, never its value', () => {
+    expect(
+      budgetReadingProblems(budget({ somethingNew: ['secret'] }), 'EUR'),
+    ).toEqual(['it has a filter on somethingNew']);
   });
 });
 

@@ -1,0 +1,146 @@
+/** Existing budgets through the really started plugin (issue #117): the listing of shadow mode, then the live write. */
+import { mockServices, startTestBackend } from '@backstage/backend-test-utils';
+import { catalogServiceMock } from '@backstage/plugin-catalog-node/testUtils';
+import { AuthorizeResult } from '@backstage/plugin-permission-common';
+import { Knex } from 'knex';
+import request from 'supertest';
+import { gcpSpendProtectionPlugin } from './plugin';
+import { createTestDatabase, describeWithPostgres } from './store/testDatabase';
+import type { createSimulatedBudgetsClient } from './budgets/budgetsClient';
+
+/** The budgets the plugin's simulated Billing holds, across restarts of the backend. */
+const mockBudgets: {
+  client?: ReturnType<typeof createSimulatedBudgetsClient>;
+} = {};
+jest.mock('./budgets/budgetsClient', () => {
+  const actual = jest.requireActual('./budgets/budgetsClient');
+  return {
+    ...actual,
+    createSimulatedBudgetsClient: () =>
+      (mockBudgets.client ??= actual.createSimulatedBudgetsClient()),
+  };
+});
+
+// The live write goes to the simulated Billing: the guard that forbids that in production is stood down here.
+jest.mock('./budgets/writerGuard', () => ({
+  assertBudgetWritersAreReal: () => {},
+}));
+
+const BASE = '/api/gcp-spend-protection/v1';
+const AUTH = ['authorization', 'Bearer mock-user-token'] as const;
+const ACCOUNT = '000000-000000-000000';
+
+describeWithPostgres('existing budgets of the plugin on PostgreSQL 16', () => {
+  let knex: Knex;
+  let drop: () => Promise<void>;
+  beforeAll(async () => {
+    ({ knex, drop } = await createTestDatabase());
+  });
+  afterAll(async () => drop?.());
+
+  async function start(config: Record<string, unknown>) {
+    const scheduler = mockServices.scheduler.mock();
+    const backend = await startTestBackend({
+      features: [
+        gcpSpendProtectionPlugin,
+        mockServices.database.factory({ knex }),
+        scheduler.factory,
+        mockServices.rootConfig.factory({
+          data: {
+            gcpCore: { shadowMode: false },
+            gcpSpendProtection: {
+              currency: 'EUR',
+              billingAccountId: ACCOUNT,
+              environments: Object.fromEntries(
+                ['dev', 'staging', 'prod', 'sandbox'].map(name => [
+                  name,
+                  { maxSelfServiceThreshold: 500 },
+                ]),
+              ),
+              ...config,
+            },
+          },
+        }),
+        catalogServiceMock.factory({
+          entities: [
+            {
+              apiVersion: 'backstage.io/v1alpha1',
+              kind: 'User',
+              metadata: { name: 'mock', namespace: 'default' },
+              spec: { profile: { email: 'dev@example.com' }, memberOf: [] },
+            },
+          ],
+        }),
+        mockServices.permissions.mock({
+          authorize: async requests =>
+            requests.map(() => ({ result: AuthorizeResult.ALLOW })),
+        }).factory,
+      ],
+    });
+    const tasks = scheduler.scheduleTask.mock.calls.map(c => c[0]);
+    const sync = tasks.find(t => t.id === 'budget-sync')!;
+    return {
+      server: backend.server,
+      stop: () => backend.stop(),
+      sync: () => (sync.fn as () => Promise<void>)(),
+    };
+  }
+
+  const projects = async (server: any) =>
+    (
+      await request(server)
+        .get(`${BASE}/projects`)
+        .set(...AUTH)
+    ).body.projects;
+
+  it('lists in shadow mode what would change on a configured budget, then writes only that', async () => {
+    const first = await start({ mode: 'shadow' });
+    const projectId = (await projects(first.server))[0].projectId;
+    await first.stop();
+
+    const name = `billingAccounts/${ACCOUNT}/budgets/hand`;
+    const config = { budgets: { adopt: [{ projectId, budget: name }] } };
+    const shadow = await start({ mode: 'shadow', ...config });
+    mockBudgets.client!.budgets.set(name, {
+      name,
+      etag: 'e',
+      displayName: 'Team budget',
+      budgetFilter: { projects: [`projects/${projectId}`] },
+      amount: {
+        specifiedAmount: { currencyCode: 'EUR', units: '42', nanos: 0 },
+      },
+      thresholdRules: [],
+    });
+    await request(shadow.server)
+      .put(`${BASE}/projects/${projectId}/policy`)
+      .set(...AUTH)
+      .send({ monthlyThreshold: 100, capMode: 'SOFT' })
+      .expect(200);
+    await shadow.sync();
+    const listed = (await projects(shadow.server)).find(
+      (p: any) => p.projectId === projectId,
+    ).budgetSync;
+    expect(listed.status).toBe('SHADOW');
+    expect(listed.lastError).toContain('42 EUR → 100 EUR');
+    expect(mockBudgets.client!.budgets.get(name)!.etag).toBe('e');
+    await shadow.stop();
+
+    const live = await start({ mode: 'active', ...config });
+    await live.sync();
+    expect(mockBudgets.client!.budgets.size).toBe(1);
+    expect(mockBudgets.client!.budgets.get(name)).toMatchObject({
+      displayName: 'Team budget',
+      amount: { specifiedAmount: { units: '100' } },
+      thresholdRules: [],
+    });
+    await live.stop();
+  });
+
+  it('refuses to start on a mistyped entry, rather than make a second budget', async () => {
+    await expect(
+      start({
+        budgets: { adopt: [{ projectId: 'demo-project-001', budget: 'x' }] },
+      }),
+    ).rejects.toThrow();
+  });
+});

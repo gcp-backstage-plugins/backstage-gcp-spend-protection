@@ -194,15 +194,56 @@ const sameMoney = (a?: Money, b?: Money) =>
   String(a.units ?? '0') === String(b.units ?? '0') &&
   (a.nanos ?? 0) === (b.nanos ?? 0);
 
+const FILTER_KEYS = new Set([
+  'projects',
+  'calendarPeriod',
+  'creditTypesTreatment',
+]);
+
+const isSet = (v: unknown) =>
+  v !== undefined &&
+  v !== null &&
+  !(typeof v === 'object' && Object.keys(v).length === 0);
+
 /**
- * Whether the budget read from the API differs from the desired one on a field this plugin manages (amount, scope,
- * period, thresholds, topic). Output-only fields, the etag and fields the plugin does not set are ignored.
+ * Why the plugin's reading of this budget would not be the project's monthly spend in the policy's currency: a filter
+ * on part of the spend (services, labels, subaccounts, folders, or a filter this version does not know), another period,
+ * another credit treatment or another currency. Only the names are returned, never the values.
  * @public
  */
-export function budgetNeedsUpdate(
+export function budgetReadingProblems(
+  budget: CloudBillingBudget,
+  currency: string,
+): string[] {
+  const filter = budget.budgetFilter;
+  const problems = Object.keys(filter)
+    .filter(k => !FILTER_KEYS.has(k) && isSet(filter[k]))
+    .map(k => `it has a filter on ${k}`);
+  // Unset is the month, unless a custom period replaces it (already reported above).
+  const period = filter.calendarPeriod ?? 'MONTH';
+  if (period !== 'MONTH') problems.push(`its calendarPeriod is ${period}`);
+  const credits = filter.creditTypesTreatment ?? 'INCLUDE_ALL_CREDITS';
+  if (credits !== 'INCLUDE_ALL_CREDITS') {
+    problems.push(`its creditTypesTreatment is ${credits}`);
+  }
+  const other = budget.amount?.specifiedAmount?.currencyCode;
+  if (other && other !== currency) problems.push(`its amount is in ${other}`);
+  return problems;
+}
+
+/** A field of an existing budget the sync may write, the notification rule apart. @public */
+export type BudgetField = 'displayName' | 'amount' | 'thresholdRules';
+
+/**
+ * The fields of an existing budget that differ from what the plugin would write. On a budget it did not create, only the
+ * amount (the saved threshold); on its own, the name and the thresholds too. The filter is never rewritten.
+ * @public
+ */
+export function budgetFieldsToWrite(
   desired: CloudBillingBudget,
   actual: CloudBillingBudget,
-): boolean {
+  options: { created: boolean },
+): BudgetField[] {
   const rules = (b: CloudBillingBudget) =>
     JSON.stringify(
       (b.thresholdRules ?? []).map(r => [
@@ -210,19 +251,19 @@ export function budgetNeedsUpdate(
         r.spendBasis ?? 'CURRENT_SPEND',
       ]),
     );
-  return !(
-    actual.displayName === desired.displayName &&
-    JSON.stringify(actual.budgetFilter?.projects ?? []) ===
-      JSON.stringify(desired.budgetFilter.projects) &&
-    (actual.budgetFilter?.calendarPeriod ?? 'MONTH') ===
-      desired.budgetFilter.calendarPeriod &&
-    (actual.budgetFilter?.creditTypesTreatment ?? 'INCLUDE_ALL_CREDITS') ===
-      desired.budgetFilter.creditTypesTreatment &&
-    sameMoney(actual.amount?.specifiedAmount, desired.amount.specifiedAmount) &&
-    rules(actual) === rules(desired) &&
-    (actual.notificationsRule?.pubsubTopic ?? null) ===
-      (desired.notificationsRule?.pubsubTopic ?? null)
-  );
+  const fields: BudgetField[] = [];
+  if (options.created && actual.displayName !== desired.displayName) {
+    fields.push('displayName');
+  }
+  if (
+    !sameMoney(actual.amount?.specifiedAmount, desired.amount.specifiedAmount)
+  ) {
+    fields.push('amount');
+  }
+  if (options.created && rules(actual) !== rules(desired)) {
+    fields.push('thresholdRules');
+  }
+  return fields;
 }
 
 /**

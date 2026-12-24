@@ -28,6 +28,12 @@ gcpSpendProtection:
     verifyBudget: true
 
   # The budget-sync job mirrors each saved threshold into one Cloud Billing budget (api) or a budget file (gitops).
+  # mutationMode api: existing budgets the plugin takes over, one per project (HOW_TO_INTEGRATE.md › Budgets that
+  # already exist). It never takes a budget over by its name.
+  # budgets:
+  #   adopt:
+  #     - projectId: <gcp-project-id>
+  #       budget: billingAccounts/<billing-account-id>/budgets/<budget-id>
   budgetSync:
     scheduleCron: '*/10 * * * *'
 
