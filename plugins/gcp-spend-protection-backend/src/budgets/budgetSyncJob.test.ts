@@ -406,7 +406,7 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
         ).not.toBe(name);
       });
 
-      it('a listed budget of the display name reported by project number is refused, never adopted by name', async () => {
+      it('a listed budget of the display name reported by project number is never adopted by name, and no second one is made', async () => {
         await savePolicy('demo-project-001', 500, T0);
         const { base, budgets } = deps();
         const name = `billingAccounts/${ACCOUNT}/budgets/by-number`;

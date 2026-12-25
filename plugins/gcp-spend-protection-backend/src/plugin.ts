@@ -294,7 +294,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                 });
                 if (found.length) {
                   logger.warn(
-                    `Recorded budgets with no proof that this installation created them are not written until named. Add to ${GCP_SPEND_PROTECTION_CONFIG_ROOT}.budgets.adopt:\n${adoptLines(
+                    `Recorded budgets with no proof that this installation created them are not written until named, and no second budget is made (budgets.allowSecond asks for one). Add to ${GCP_SPEND_PROTECTION_CONFIG_ROOT}.budgets.adopt:\n${adoptLines(
                       found,
                     )}`,
                   );
@@ -633,6 +633,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                   coreShadowMode: gcpCore.settings.shadowMode,
                   simulatedClients: gcpCore.settings.clientsMode !== 'google',
                   lookupProject,
+                  notifications: gcpCore.notifications,
                   logger,
                   now: () => new Date(),
                 }),

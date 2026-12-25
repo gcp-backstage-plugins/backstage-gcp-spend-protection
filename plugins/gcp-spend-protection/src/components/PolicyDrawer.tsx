@@ -169,6 +169,29 @@ export function PolicyDrawer(props: {
         marginPct >= 0)) &&
     (!aboveCeiling || justification.trim() !== '');
 
+  async function restoreAmount() {
+    setBusy(true);
+    setResult(undefined);
+    try {
+      await api.restoreBudgetAmount(project.projectId);
+      setResult({
+        kind: 'ok',
+        text: "Asked: the next budget sync writes Backstage's amount.",
+      });
+      await props.onSaved();
+    } catch (e) {
+      setResult({
+        kind: 'error',
+        text:
+          e instanceof GcpSpendApiError
+            ? e.message
+            : 'The amount could not be put back.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function save() {
     setBusy(true);
     setFieldError(undefined);
@@ -189,7 +212,6 @@ export function PolicyDrawer(props: {
         ? { alertChannels: lines(channels) }
         : {}),
       ...(offered &&
-      isFinOps &&
       edits.disableDefaults !== undefined &&
       disableDefaults !== storedDisable
         ? { disableDefaultRecipients: disableDefaults }
@@ -282,6 +304,25 @@ export function PolicyDrawer(props: {
       <DialogHeader>Spend policy of {project.displayName}</DialogHeader>
       <DialogBody style={{ overflowWrap: 'anywhere' }}>
         <Flex direction="column" gap="3">
+          {project.budgetDifference && (
+            <Flex direction="column" gap="1">
+              <Alert
+                status="warning"
+                title={`Google's budget holds ${
+                  project.budgetDifference.google
+                }, changed outside Backstage. Backstage holds ${money(
+                  project.budgetDifference.backstage,
+                )}: the plugin's alerts and hard cap use that amount, Google's own alert e-mails, and the budget alerts raised from Google's Pub/Sub notifications follow Google's. Saving a new amount replaces Google's.`}
+              />
+              <Button
+                variant="secondary"
+                isPending={busy}
+                onPress={restoreAmount}
+              >
+                Put Backstage&apos;s amount back
+              </Button>
+            </Flex>
+          )}
           {/* Whatever the form says: what Google can still do to this project. */}
           {!!project.armedAtGoogle?.length && (
             <Alert
@@ -545,15 +586,20 @@ export function PolicyDrawer(props: {
                           />
                         </div>
                       )}
-                      {isFinOps && (
-                        <Checkbox
-                          isSelected={disableDefaults}
-                          onChange={v => edit({ disableDefaults: v })}
-                        >
-                          Stop e-mailing the billing account administrators and
-                          users
-                        </Checkbox>
-                      )}
+                      <Checkbox
+                        isSelected={disableDefaults}
+                        onChange={v => edit({ disableDefaults: v })}
+                      >
+                        Stop e-mailing the billing account administrators and
+                        users
+                      </Checkbox>
+                      <Text as="p" variant="body-small">
+                        Without them, no billing administrator will be told by
+                        e-mail when this project overspends: only the contacts
+                        and channels above receive the budget&apos;s alerts.
+                        FinOps sees that they are off, and the change is
+                        audited.
+                      </Text>
                       {defaultsError && (
                         <Alert
                           role="alert"

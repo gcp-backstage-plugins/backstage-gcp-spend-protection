@@ -57,7 +57,8 @@ export interface SpendProtectionConfig {
   budgets: {
     adopt: { projectId: string; budget: string }[];
     /**
-     * Projects (or `true`: all) for which the plugin creates its own budget although another one already tracks them.
+     * Projects (or `true`: all) for which the plugin makes its own budget although the one recorded for them has no
+     * proof of origin.
      */
     allowSecond: boolean | string[];
     /** Why the section cannot be read, by key path. Any entry stops every budget write of the plugin. */

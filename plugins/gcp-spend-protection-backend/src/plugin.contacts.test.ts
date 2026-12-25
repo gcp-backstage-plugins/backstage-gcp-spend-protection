@@ -370,34 +370,84 @@ describeWithPostgres('alert contacts of the plugin on PostgreSQL 16', () => {
       expect(res.status).toBe(200);
     });
 
-    it('lets only FinOps disable or re-enable the default recipients', async () => {
+    it('lets whoever may set the project disable and re-enable the default recipients, audited (question 8)', async () => {
       const owner = await startOwner();
       const id = await ownedProject(owner.server);
-      const refused = await put(owner.server, id, {
-        alertContacts: ['ana@example.com'],
-        disableDefaultRecipients: true,
-      });
-      expect(refused.status).toBe(403);
-      expect(await knex('spend_project_policies')).toEqual([]);
-      const admin = await start();
-      const res = await put(admin.server, id, {
+      const audited = async () =>
+        (
+          await knex('spend_audit_log')
+            .where('action', 'like', 'alerts.default_recipients.%')
+            .orderBy('id')
+        ).map(r => r.action);
+      const before = (await audited()).length;
+      const res = await put(owner.server, id, {
         alertContacts: ['ana@example.com'],
         disableDefaultRecipients: true,
       });
       expect(res.status).toBe(200);
+      // FinOps sees it in the list.
+      const admin = await start();
       expect(await projectOf(admin.server, id)).toMatchObject({
         disableDefaultRecipients: true,
-        defaultRecipientsDisabled: false,
       });
-      // The owner saves other things, the unchanged value included.
-      const again = await put(owner.server, id, {
+      expect(
+        (await put(owner.server, id, { disableDefaultRecipients: false }))
+          .status,
+      ).toBe(200);
+      expect((await audited()).slice(before)).toEqual([
+        'alerts.default_recipients.disable',
+        'alerts.default_recipients.enable',
+      ]);
+    });
+
+    it('audits the switch also when it comes with a request above the ceiling', async () => {
+      const owner = await startOwner();
+      const id = await ownedProject(owner.server);
+      const count = async () =>
+        (
+          await knex('spend_audit_log').where({
+            action: 'alerts.default_recipients.disable',
+          })
+        ).length;
+      const before = await count();
+      const res = await put(owner.server, id, {
+        monthlyThreshold: 5000,
+        justification: 'launch',
+        alertContacts: ['ana@example.com'],
         disableDefaultRecipients: true,
       });
-      expect(again.status).toBe(200);
-      const back = await put(owner.server, id, {
-        disableDefaultRecipients: false,
+      expect(res.status).toBe(202);
+      expect(await count()).toBe(before + 1);
+    });
+
+    it('shows FinOps that the default e-mails are off, also without the configure permission (question 8)', async () => {
+      const owner = await startOwner();
+      const id = await ownedProject(owner.server);
+      await put(owner.server, id, {
+        alertContacts: ['ana@example.com'],
+        disableDefaultRecipients: true,
       });
-      expect(back.status).toBe(403);
+      const finops = await start({}, ['gcp.spend.project.configure']);
+      const seen = await projectOf(finops.server, id);
+      expect(seen).toMatchObject({ disableDefaultRecipients: true });
+      expect(seen).not.toHaveProperty('alertContacts');
+      expect(JSON.stringify(seen)).not.toContain('ana@');
+    });
+
+    it('does not show the switch to somebody who is neither FinOps nor may configure', async () => {
+      const owner = await startOwner();
+      const id = await ownedProject(owner.server);
+      await put(owner.server, id, {
+        alertContacts: ['ana@example.com'],
+        disableDefaultRecipients: true,
+      });
+      const reader = await start({}, [
+        'gcp.spend.project.configure',
+        'gcp.spend.admin.manage',
+      ]);
+      const seen = await projectOf(reader.server, id);
+      expect(seen).not.toHaveProperty('disableDefaultRecipients');
+      expect(seen).not.toHaveProperty('defaultRecipientsDisabled');
     });
 
     it.each([

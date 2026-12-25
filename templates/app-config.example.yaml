@@ -34,7 +34,8 @@ gcpSpendProtection:
   #   adopt:
   #     - projectId: <gcp-project-id>
   #       budget: billingAccounts/<billing-account-id>/budgets/<budget-id>
-  #   # A project whose budget (it alone, its whole spend) exists gets no second one unless named here (or true).
+  #   # A budget that may be the plugin's own (recorded without proof that this installation created it, or carrying the
+  #   # plugin's name or one of its channels) gets no second one unless the project is named here (or true).
   #   allowSecond: [<gcp-project-id>]
   budgetSync:
     scheduleCron: '*/10 * * * *'
@@ -99,7 +100,7 @@ gcpSpendProtection:
     quietHoursToResolve: 48
     # E-mail addresses project owners type to be warned about their budget. api: the plugin creates the Cloud Monitoring
     # e-mail channels in channelProject; off until both keys are set; the same two keys offer existing channels of
-    # channelProject (by name) and, to FinOps, disabling a budget's default billing recipients.
+    # channelProject (by name) and disabling a budget's default billing recipients, to whoever may set the project.
     # gitops: off unless writeToGit is true too; THE ADDRESSES ARE THEN WRITTEN TO THE GIT REPOSITORY of the budget
     # files and stay in its history; your Terraform creates the channels (HOW_TO_INTEGRATE.md > Alert contacts in
     # gitops mode).

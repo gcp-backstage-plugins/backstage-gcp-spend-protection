@@ -33,6 +33,10 @@ export interface ProjectPolicy {
   /** The last save was FinOps' (`gcp.spend.admin.manage`). */
   savedByAdmin?: boolean;
   updatedAt: Date;
+  /** The next budget sync may write the saved amount: it is not the one last written. Read only. */
+  amountToWrite?: boolean;
+  /** What Google's budget holds instead of the saved amount, changed outside Backstage. */
+  googleAmount?: string | null;
 }
 
 /**
@@ -44,6 +48,8 @@ export interface BudgetProof {
   body: CloudBillingBudget;
   installation: string;
   adopted: boolean;
+  /** When it was recorded (read only). */
+  at?: Date;
 }
 
 export interface BudgetEventRecord {
@@ -119,6 +125,19 @@ export interface SpendStore {
   knownProjectIds(): Promise<string[]>;
   /** Saves a policy. The budget resource name is only set on insert: afterwards only the budget-sync job sets it. */
   upsertPolicy(policy: ProjectPolicy): Promise<void>;
+  /**
+   * What the budget sync knows of the amount. `written`: the saved amount it wrote; null asks for the saved amount to
+   * be written again. A save made meanwhile holds another amount, so it stays to be written.
+   */
+  amountState(
+    projectId: string,
+    state: {
+      written?: { amount: number; currency: string | null } | null;
+      googleAmount?: string | null;
+    },
+  ): Promise<void>;
+  /** Forgets the record of a creation that Google refused outright: nothing was made. */
+  forgetBudgetCreation(projectId: string): Promise<void>;
   /**
    * Records the Cloud Billing budget of the project. With `expected` (the value the caller read, `null` for none) it
    * is a compare-and-set: false, and nothing written, when another writer changed it meanwhile.
@@ -247,6 +266,11 @@ function toPolicy(r: any): ProjectPolicy {
     updatedBy: r.updated_by,
     savedByAdmin: r.saved_by_admin,
     updatedAt: r.updated_at,
+    amountToWrite:
+      r.synced_amount === null ||
+      Number(r.synced_amount) !== Number(r.monthly_threshold) ||
+      r.synced_currency !== r.currency,
+    googleAmount: r.google_amount,
   };
 }
 
@@ -477,11 +501,29 @@ export function createSpendStore(knex: Knex): SpendStore {
           'enforcement_provider',
           'pacing_enabled',
           'pacing_config_json',
-          // Not `is_capped` / `capped_at`: only enforcement writes them, a save from an older read must not undo it.
           'updated_by',
           'saved_by_admin',
           'updated_at',
         ]);
+    },
+    async amountState(projectId, { written, googleAmount }) {
+      const patch = {
+        ...(written === undefined
+          ? {}
+          : {
+              synced_amount: written?.amount ?? null,
+              synced_currency: written?.currency ?? null,
+            }),
+        ...(googleAmount === undefined ? {} : { google_amount: googleAmount }),
+      };
+      await knex('spend_project_policies')
+        .where({ project_id: projectId })
+        .update(patch);
+    },
+    async forgetBudgetCreation(projectId) {
+      await knex('spend_budget_creations')
+        .where({ project_id: projectId })
+        .delete();
     },
     async setBudgetResource(projectId, resourceName, expected) {
       return knex.transaction(async trx => {
@@ -534,6 +576,7 @@ export function createSpendStore(knex: Knex): SpendStore {
             body: row.body,
             installation: row.installation,
             adopted: row.adopted,
+            at: row.updated_at,
           }
         : undefined;
     },

@@ -17,6 +17,8 @@ export interface GcpSpendApi {
     projectId: string,
     change: PolicyChange,
   ): Promise<PolicyChangeResult>;
+  /** Writes the saved amount over the one Google's budget holds, at the next budget sync. */
+  restoreBudgetAmount(projectId: string): Promise<void>;
   /** Writes the plugin's amounts over Google spend caps changed by hand. */
   restoreCapAmount(projectId: string): Promise<unknown>;
 }
@@ -84,6 +86,13 @@ export class GcpSpendClient implements GcpSpendApi {
 
   async listMyRequests() {
     return (await this.call<{ requests: MyRequest[] }>('/requests')).requests;
+  }
+
+  async restoreBudgetAmount(projectId: string) {
+    await this.call<unknown>(
+      `/projects/${encodeURIComponent(projectId)}/budget/restore-amount`,
+      { method: 'POST' },
+    );
   }
 
   restoreCapAmount(projectId: string) {

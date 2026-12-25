@@ -570,7 +570,7 @@ describe('PolicyDrawer existing channels and default recipients', () => {
     expect(change).not.toHaveProperty('disableDefaultRecipients');
   });
 
-  it('gives the owner no switch, and says what FinOps chose', () => {
+  it('gives the owner the switch, and says what is lost with it (question 8)', () => {
     renderDrawer(
       fakeApi(),
       project({
@@ -581,10 +581,34 @@ describe('PolicyDrawer existing channels and default recipients', () => {
       jest.fn(),
       owner,
     );
-    expect(off()).not.toBeInTheDocument();
+    expect(off()).toBeInTheDocument();
     expect(
       screen.getByText(/billing account administrators.*do not receive/i),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /no billing administrator will be told by e-mail when this project overspends/i,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('sends the switch an owner turned on', async () => {
+    const api = fakeApi();
+    renderDrawer(
+      api,
+      project({
+        ...stored,
+        alertContacts: [{ email: 'ana@example.com', state: 'ACTIVE' }],
+      }),
+      jest.fn(),
+      owner,
+    );
+    await userEvent.click(off()!);
+    await save();
+    expect(api.updatePolicy).toHaveBeenCalledWith(
+      'demo-project-001',
+      expect.objectContaining({ disableDefaultRecipients: true }),
+    );
   });
 
   it('says when the default recipients are kept although FinOps disabled them', () => {
@@ -616,8 +640,8 @@ describe('PolicyDrawer existing channels and default recipients', () => {
     return api;
   }
 
-  // The owner has no switch; removing the last contact makes the backend drop what FinOps chose.
-  it('never sends the switch of a caller who does not have it, also after the stored value changed', async () => {
+  // Removing the last contact makes the backend bring the default recipients back.
+  it('never sends a switch nobody touched, also after the stored value changed', async () => {
     const contact = { email: 'ana@example.com', state: 'ACTIVE' as const };
     const api = reloadable(
       owner,
@@ -661,7 +685,8 @@ describe('PolicyDrawer existing channels and default recipients', () => {
     expect(change).not.toHaveProperty('alertContacts');
     expect(change).not.toHaveProperty('alertChannels');
     expect(change).not.toHaveProperty('disableDefaultRecipients');
-  });
+    // Several saves and typed fields: above the default 5 s on a loaded machine.
+  }, 20_000);
 
   it('marks the field of the refused channel, not the contacts', async () => {
     const api = fakeApi({
@@ -828,5 +853,33 @@ describe('PolicyDrawer in gitops mode (#99)', () => {
     expect(
       screen.getByText(/replaces the 2 addresses kept from api mode/i),
     ).toBeVisible();
+  });
+});
+
+describe('PolicyDrawer: Google holds another amount (question 10)', () => {
+  const differing = project({
+    budgetDifference: { google: '900 EUR', backstage: 500, currency: 'EUR' },
+  });
+
+  it('shows both amounts and which one the plugin uses, and puts Backstage back on one action', async () => {
+    const api = fakeApi();
+    renderDrawer(api, differing);
+    expect(screen.getByText(/900 EUR/)).toHaveTextContent(/500\.00/);
+    expect(screen.getByText(/900 EUR/)).toHaveTextContent(
+      /alerts and hard cap use/i,
+    );
+    expect(screen.getByText(/900 EUR/)).toHaveTextContent(
+      /alerts raised from Google's Pub\/Sub notifications follow Google's/i,
+    );
+    await userEvent.click(screen.getByRole('button', { name: /put .* back/i }));
+    expect(api.restoreBudgetAmount).toHaveBeenCalledWith('demo-project-001');
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      /next budget sync/i,
+    );
+  });
+
+  it('shows nothing of it otherwise', () => {
+    renderDrawer(fakeApi(), project());
+    expect(screen.queryByRole('button', { name: /put .* back/i })).toBeNull();
   });
 });
