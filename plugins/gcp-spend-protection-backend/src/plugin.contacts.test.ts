@@ -400,6 +400,26 @@ describeWithPostgres('alert contacts of the plugin on PostgreSQL 16', () => {
       ]);
     });
 
+    it('audits the switch also when it comes with a request above the ceiling', async () => {
+      const owner = await startOwner();
+      const id = await ownedProject(owner.server);
+      const count = async () =>
+        (
+          await knex('spend_audit_log').where({
+            action: 'alerts.default_recipients.disable',
+          })
+        ).length;
+      const before = await count();
+      const res = await put(owner.server, id, {
+        monthlyThreshold: 5000,
+        justification: 'launch',
+        alertContacts: ['ana@example.com'],
+        disableDefaultRecipients: true,
+      });
+      expect(res.status).toBe(202);
+      expect(await count()).toBe(before + 1);
+    });
+
     it.each([
       ['no recipient', () => ({}), 'no_recipient'],
       [

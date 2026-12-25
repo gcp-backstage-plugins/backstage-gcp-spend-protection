@@ -566,6 +566,20 @@ describeWithPostgres('hard caps of the started plugin', () => {
     expect(
       await knex('spend_audit_log').where({ action: 'budget.amount_restore' }),
     ).toHaveLength(1);
+    await knex('spend_project_policies').update({
+      google_amount: '900 EUR',
+      amount_to_write: false,
+    });
+    const noPermission = await start({
+      permissions: ['gcp.spend.project.read'],
+    });
+    expect(
+      (
+        await request(noPermission.server)
+          .post(`${BASE}/projects/${PROJECT}/budget/restore-amount`)
+          .set(AUTH)
+      ).status,
+    ).toBe(403);
     const reader = await start({ level: 'read' });
     expect(
       (

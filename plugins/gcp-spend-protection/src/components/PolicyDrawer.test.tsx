@@ -592,6 +592,25 @@ describe('PolicyDrawer existing channels and default recipients', () => {
     ).toBeInTheDocument();
   });
 
+  it('sends the switch an owner turned on', async () => {
+    const api = fakeApi();
+    renderDrawer(
+      api,
+      project({
+        ...stored,
+        alertContacts: [{ email: 'ana@example.com', state: 'ACTIVE' }],
+      }),
+      jest.fn(),
+      owner,
+    );
+    await userEvent.click(off()!);
+    await save();
+    expect(api.updatePolicy).toHaveBeenCalledWith(
+      'demo-project-001',
+      expect.objectContaining({ disableDefaultRecipients: true }),
+    );
+  });
+
   it('says when the default recipients are kept although FinOps disabled them', () => {
     renderDrawer(
       fakeApi(),

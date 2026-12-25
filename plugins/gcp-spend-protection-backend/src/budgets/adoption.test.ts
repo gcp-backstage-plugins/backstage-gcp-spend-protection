@@ -1254,4 +1254,87 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
       expect((await state()).lastError).toContain('keeps the amount 900 EUR');
     });
   });
+
+  describe('what must not slip through', () => {
+    it('a creation whose answer was lost, then changed: no second budget while one of its name may be it', async () => {
+      const create = budgets.create.bind(budgets);
+      budgets.create = async (account, body) => {
+        await create(account, body);
+        throw new GcpCoreError('UPSTREAM_UNAVAILABLE', 'answer lost');
+      };
+      await save(500);
+      await run();
+      budgets.create = create;
+      const [made] = [...budgets.budgets.values()];
+      made.thresholdRules = [
+        { thresholdPercent: 0.3, spendBasis: 'CURRENT_SPEND' },
+      ];
+      await save(500);
+      expect(await run()).toMatchObject({ failed: 1 });
+      expect(budgets.budgets.size).toBe(1);
+      expect((await state()).lastError).toContain("may be the plugin's own");
+    });
+
+    it('an adoption interrupted after its record still writes the saved amount', async () => {
+      // The saved amount was synced before: nothing but the adoption asks for it to be written.
+      await save(500);
+      await run();
+      budgets.budgets.delete((await recorded())!);
+      hand('theirs');
+      const patch = budgets.patch.bind(budgets);
+      budgets.patch = async () => {
+        throw new GcpCoreError('UPSTREAM_UNAVAILABLE', 'down');
+      };
+      await outbox.queueBudgetSync(P, at(clock));
+      await run({ adopt: nameOf('theirs') });
+      expect(await recorded()).toBe(nameOf('theirs'));
+      budgets.patch = patch;
+      await run({ adopt: nameOf('theirs'), later: 7 * 60 });
+      expect(read('theirs').amount).toEqual(eur('500'));
+    });
+
+    it('a new amount not synced yet is no difference', async () => {
+      await save(500);
+      await run();
+      await save(600);
+      await run();
+      expect(await rows('budget.amount_difference')).toEqual([]);
+      expect(mail.outbox).toEqual([]);
+    });
+
+    it('the amount of a recorded budget without proof is not compared', async () => {
+      hand('tied');
+      await save(500);
+      await store.setBudgetResource(P, nameOf('tied'), null);
+      await run();
+      await store.amountState(P, { amountToWrite: false });
+      await run();
+      expect(await rows('budget.amount_difference')).toEqual([]);
+      expect(await store.getPolicy(P)).toMatchObject({ googleAmount: null });
+    });
+
+    it('the shadow run does not announce a write of an amount it keeps', async () => {
+      await save(500);
+      await run();
+      budgets.budgets.get((await recorded())!)!.amount = eur('900');
+      await save(500);
+      await run({ mode: 'shadow' });
+      expect((await state()).lastError).not.toContain('900 EUR \u2192');
+    });
+
+    it('a change of currency asks for the amount to be written; a sync of an older save does not undo that', async () => {
+      await save(500);
+      await run();
+      const before = (await store.getPolicy(P))!;
+      expect(before.amountToWrite).toBe(false);
+      await store.upsertPolicy({
+        ...before,
+        currency: 'USD',
+        updatedAt: at(9000),
+      });
+      expect(await store.getPolicy(P)).toMatchObject({ amountToWrite: true });
+      await store.amountState(P, { amountToWrite: false }, before.updatedAt);
+      expect(await store.getPolicy(P)).toMatchObject({ amountToWrite: true });
+    });
+  });
 });
