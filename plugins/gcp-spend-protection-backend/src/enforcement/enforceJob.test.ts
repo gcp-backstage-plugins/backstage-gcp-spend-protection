@@ -525,25 +525,57 @@ describeWithPostgres('hard-cap enforcement on PostgreSQL 16', () => {
       },
     );
 
-    it('holds the stored margin to the maximum the environment allows today', async () => {
+    const limits = (over: object) => ({
+      environments: {
+        'env-a': {
+          maxSelfServiceThreshold: 5000,
+          allowedCapModes: 'soft_or_hard',
+          ...over,
+        },
+      },
+    });
+
+    it.each([
+      [
+        'margin_above_maximum',
+        { defaultHardCapMarginPct: 10, maxHardCapMarginPct: 10 },
+      ],
+      ['below_minimum', { minSelfServiceThreshold: 200 }],
+      ['hard_admin_only', { allowedCapModes: 'hard_admin_only' }],
+    ])(
+      'caps nothing once a limit moved under the saved policy: %s',
+      async (gap, over) => {
+        await policy();
+        const { deps, calls } = setup({
+          spend: { [PROJECT]: 900 },
+          config: limits(over),
+        });
+        expect(await runEnforcement(deps)).toMatchObject({ environment: 1 });
+        expect(calls.enforce).toEqual([]);
+        expect(deps.logger.warn).toHaveBeenCalledWith(
+          expect.stringContaining(`is not capped: ${gap}`),
+        );
+      },
+    );
+
+    it.each([
+      ['below_minimum', { minSelfServiceThreshold: 200 }],
+      ['hard_admin_only', { allowedCapModes: 'hard_admin_only' }],
+    ])('does not ask that of a policy FinOps saved: %s', async (_g, over) => {
+      await policy();
+      await knex('spend_project_policies').update({ saved_by_admin: true });
+      const { deps, calls } = setup({ config: limits(over) });
+      await runEnforcement(deps);
+      expect(calls.enforce).toMatchObject([{ capAmount: 120 }]);
+    });
+
+    it('keeps the confirmed amount when only the self-service ceiling dropped', async () => {
       await policy();
       const { deps, calls } = setup({
-        spend: { [PROJECT]: 111 },
-        config: {
-          environments: {
-            'env-a': {
-              maxSelfServiceThreshold: 5000,
-              allowedCapModes: 'soft_or_hard',
-              defaultHardCapMarginPct: 10,
-              maxHardCapMarginPct: 10,
-            },
-          },
-        },
+        config: limits({ maxSelfServiceThreshold: 50 }),
       });
       await runEnforcement(deps);
-      expect(calls.enforce).toMatchObject([
-        { capAmount: 110, hardCapMarginPct: 20 },
-      ]);
+      expect(calls.enforce).toMatchObject([{ capAmount: 120 }]);
     });
   });
 
@@ -642,7 +674,7 @@ describeWithPostgres('hard-cap enforcement on PostgreSQL 16', () => {
       expect(await caps()).toMatchObject([{ status: 'unknown' }]);
     });
 
-    it('not even for a cap the provider had refused', async () => {
+    it('a later crossing of a refused cap gets a new id', async () => {
       await policy();
       const { deps, calls, at } = setup({
         enforce: async () => ({
@@ -659,7 +691,8 @@ describeWithPostgres('hard-cap enforcement on PostgreSQL 16', () => {
       });
       at(later(400));
       await runEnforcement(deps);
-      expect(calls.enforce).toHaveLength(1);
+      expect(calls.enforce).toHaveLength(2);
+      expect(calls.enforce[1].capId).not.toBe(calls.enforce[0].capId);
     });
   });
 
@@ -702,8 +735,9 @@ describeWithPostgres('hard-cap enforcement on PostgreSQL 16', () => {
         expect(before).toMatchObject({ ok: true });
         late.open({ status: 'enforced', actions: [], preState: 'late' });
         await until(async () => (await caps())[0].status === 'enforced');
+        // Capped, or after a lift: not confirmed.
         expect(await store.getPolicy(PROJECT)).toMatchObject({
-          isCapped: true,
+          isCapped: !liftFirst,
         });
         expect(await liftIt(deps)).toMatchObject({ ok: true });
         expect(calls.lift.at(-1)).toMatchObject({ preState: 'late' });
@@ -839,5 +873,212 @@ describeWithPostgres('hard-cap enforcement on PostgreSQL 16', () => {
       expect(await lifted).toMatchObject({ ok: true });
       await until(async () => (await caps())[0].status === 'enforced');
     });
+  });
+
+  describe('a lift whose outcome is not known', () => {
+    const failing = () => {
+      const state = { fail: true };
+      return {
+        state,
+        lift: async () => {
+          if (state.fail) throw new Error('lost');
+          return { status: 'lifted' as const, actions: [] };
+        },
+      };
+    };
+
+    it('is not said to be enforced, and is asked again with the same id until confirmed', async () => {
+      await policy();
+      const { state, lift } = failing();
+      const { deps, calls, at } = setup({ lift });
+      await runEnforcement(deps);
+      await liftIt(deps);
+      expect(await store.getPolicy(PROJECT)).toMatchObject({
+        isCapped: false,
+      });
+      await runEnforcement(deps); // not due yet
+      expect(calls.lift).toHaveLength(1);
+      state.fail = false;
+      at(later(6));
+      expect(await runEnforcement(deps)).toMatchObject({ liftsRetried: 1 });
+      expect(calls.lift).toHaveLength(2);
+      expect(calls.lift[1]).toMatchObject({
+        capId: calls.lift[0].capId,
+        actor: 'admin@example.com',
+        preState: { instances: ['vm-1'] },
+      });
+      expect(await caps()).toMatchObject([{ status: 'lifted' }]);
+    });
+
+    it('is asked again a bounded number of times, also while the export is not readable', async () => {
+      await policy();
+      const { lift } = failing();
+      await runEnforcement(setup().deps);
+      const { deps, calls, at } = setup({ lift, queryFails: true });
+      await liftIt(deps);
+      for (let i = 1; i < 10; i++) {
+        at(later(i * 400));
+        await runEnforcement(deps);
+      }
+      expect(calls.lift).toHaveLength(5);
+      expect(await caps()).toMatchObject([
+        { status: 'enforced', liftAttempts: 5 },
+      ]);
+    });
+
+    it('holds back the next cap out loud: logged each run, mailed once a month', async () => {
+      await policy();
+      const { lift } = failing();
+      const { deps, calls, notifications } = setup({ lift });
+      await runEnforcement(deps);
+      await liftIt(deps);
+      await knex('spend_caps').update({ period_key: '2026-10' });
+      expect(await runEnforcement(deps)).toMatchObject({ blocked: 1 });
+      expect(await runEnforcement(deps)).toMatchObject({ blocked: 1 });
+      expect(calls.enforce).toHaveLength(1);
+      expect(deps.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('is not confirmed'),
+      );
+      expect(
+        notifications.outbox.filter(m => m.text.includes('not confirmed')),
+      ).toHaveLength(1);
+    });
+
+    it('a provider that is not available any more leaves it not confirmed', async () => {
+      await policy();
+      await runEnforcement(setup().deps);
+      const { deps } = setup();
+      deps.providers = createProviderRegistry([]);
+      expect(await liftIt(deps)).toMatchObject({
+        reason: 'provider_unavailable',
+      });
+      expect(await caps()).toMatchObject([
+        { liftRequestedAt: expect.any(Date), status: 'enforced' },
+      ]);
+      expect(await store.getPolicy(PROJECT)).toMatchObject({
+        isCapped: false,
+      });
+    });
+
+    it('a dry_run answer to a call asked again keeps the cap in doubt', async () => {
+      await policy();
+      let answer: () => Promise<any> = async () => {
+        throw new Error('lost');
+      };
+      const { deps, at } = setup({ enforce: () => answer() });
+      await runEnforcement(deps);
+      answer = async () => ({ status: 'dry_run', actions: [] });
+      at(later(6));
+      await runEnforcement(deps);
+      expect(await caps()).toMatchObject([{ status: 'unknown', attempts: 2 }]);
+    });
+  });
+
+  describe('a lift with nothing in force', () => {
+    it('asks the provider and switches no cap off', async () => {
+      await policy();
+      let answer = false;
+      const { deps, calls, at } = setup({
+        enforce: async () =>
+          answer
+            ? { status: 'enforced', actions: [] }
+            : { status: 'failed', actions: [], nothingApplied: true },
+      });
+      await runEnforcement(deps);
+      expect(await liftIt(deps)).toMatchObject({ ok: true });
+      expect(calls.lift).toHaveLength(1);
+      answer = true;
+      at(later(6));
+      await runEnforcement(deps);
+      expect(calls.enforce).toHaveLength(2);
+    });
+
+    it('does not move the hold of a cap lifted earlier', async () => {
+      await policy();
+      const { deps, at } = setup();
+      await runEnforcement(deps);
+      await liftIt(deps);
+      const [first] = await caps();
+      at(new Date('2026-12-02T12:00:00Z'));
+      await liftIt(deps);
+      expect((await caps())[0].liftedAt).toEqual(first.liftedAt);
+    });
+
+    it('asks every call never answered, also an older one', async () => {
+      await policy();
+      let lost = true;
+      const { deps, calls, at } = setup({
+        enforce: async () => {
+          if (lost) throw new Error('lost');
+          return { status: 'enforced', actions: [] };
+        },
+      });
+      await runEnforcement(deps);
+      await liftIt(deps);
+      lost = false;
+      await policy({ threshold: 101 });
+      at(later(10));
+      await runEnforcement(deps);
+      const older = calls.enforce[0].capId;
+      const newer = calls.enforce[1].capId;
+      calls.lift.length = 0;
+      await liftIt(deps);
+      expect(calls.lift.map(c => c.capId)).toEqual([newer, older]);
+      calls.lift.length = 0;
+      await liftIt(deps);
+      expect(calls.lift.map(c => c.capId).sort()).toEqual(
+        [older, newer].sort(),
+      );
+    });
+  });
+
+  it('records a late stop after a lift that held the project for more than thirty tries', async () => {
+    await policy();
+    const late = gate<any>();
+    const hold = gate<void>();
+    let lifting = false;
+    const { deps } = setup({
+      providerTimeoutMs: 50,
+      enforce: () => late.wait,
+      lift: async () => {
+        lifting = true;
+        await hold.wait;
+        return { status: 'lifted', actions: [] };
+      },
+    });
+    deps.lateRetryMs = 5;
+    await runEnforcement(deps);
+    deps.providerTimeoutMs = 4000;
+    const lifted = liftIt(deps);
+    await until(async () => lifting);
+    late.open({ status: 'enforced', actions: [] });
+    await new Promise(r => setTimeout(r, 1000));
+    hold.open();
+    await lifted;
+    await until(async () => (await caps())[0].status === 'enforced');
+    expect(deps.logger.error).not.toHaveBeenCalledWith(
+      expect.stringContaining('not recorded'),
+    );
+  });
+
+  it('a late stop gives the lift its attempts back', async () => {
+    await policy();
+    const late = gate<any>();
+    const { deps, calls, at } = setup({
+      providerTimeoutMs: 50,
+      enforce: () => late.wait,
+      lift: async () => ({ status: 'failed', actions: [] }),
+    });
+    await runEnforcement(deps);
+    await liftIt(deps);
+    for (let i = 1; i < 7; i++) {
+      at(later(i * 400));
+      await runEnforcement(deps);
+    }
+    expect(calls.lift).toHaveLength(5);
+    late.open({ status: 'enforced', actions: [] });
+    await until(async () => (await caps())[0].status === 'enforced');
+    await runEnforcement(deps);
+    expect(calls.lift).toHaveLength(6);
   });
 });

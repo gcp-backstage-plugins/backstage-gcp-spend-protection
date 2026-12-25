@@ -30,20 +30,33 @@ exports.up = async function up(knex) {
     t.decimal('held_up_to', 18, 4);
     // A call for this record ended without an answer: it may still be running.
     t.boolean('unanswered').notNullable().defaultTo(false);
+    // A lift whose outcome is not known is asked again, a bounded number of times, for who asked it.
+    t.integer('lift_attempts').notNullable().defaultTo(0);
+    t.string('lift_requested_by', 320);
+    // The month FinOps was told that such a record holds back a new cap.
+    t.string('blocked_period', 7);
   });
   await knex.raw(
     "ALTER TABLE spend_caps ADD CONSTRAINT spend_cap_status CHECK (status IN ('applying','enforced','unknown','failed','dry_run','lifted'))",
   );
-  // One record per crossing, and one record at most that stops (or may stop) a project, whatever the replicas do.
   await knex.raw(
-    'CREATE UNIQUE INDEX spend_caps_crossing ON spend_caps (project_id, period_key, cap_amount)',
+    'CREATE INDEX spend_caps_project ON spend_caps (project_id, period_key)',
   );
+  // One record at most that stops (or may stop) a project, whatever the replicas do.
   await knex.raw(
     "CREATE UNIQUE INDEX spend_caps_in_force ON spend_caps (project_id) WHERE status IN ('applying','enforced','unknown')",
   );
+
+  // Whether the policy was saved by FinOps: the limits that hold for owners are then not asked of it again.
+  await knex.schema.alterTable('spend_project_policies', t => {
+    t.boolean('saved_by_admin').notNullable().defaultTo(false);
+  });
 };
 
 /** @param {import('knex').Knex} knex */
 exports.down = async function down(knex) {
+  await knex.schema.alterTable('spend_project_policies', t => {
+    t.dropColumn('saved_by_admin');
+  });
   await knex.schema.dropTableIfExists('spend_caps');
 };

@@ -46,10 +46,16 @@ describeWithPostgres('hard caps of the started plugin', () => {
       enforcement?: object;
       reversible?: boolean;
       providerId?: string;
+      devModes?: string;
+      currency?: string;
+      minimum?: number;
+      liftFails?: boolean;
     } = {},
   ) {
     const tasks = new Map<string, () => Promise<void>>();
     const lifted: unknown[] = [];
+    const logger = mockServices.logger.mock();
+    logger.child.mockReturnValue(logger);
     const enforced: unknown[] = [];
     const scheduler = mockServices.scheduler.mock();
     scheduler.scheduleTask.mockImplementation(async task => {
@@ -65,7 +71,7 @@ describeWithPostgres('hard caps of the started plugin', () => {
           {
             project_id: PROJECT,
             month_to_date_net_cost: 900,
-            currency: 'EUR',
+            currency: opts.currency ?? 'EUR',
           },
         ],
       },
@@ -94,7 +100,10 @@ describeWithPostgres('hard caps of the started plugin', () => {
               },
               liftCap: async (_projectId, actor, context) => {
                 lifted.push({ actor, preState: context.preState });
-                return { status: 'lifted', actions: [] };
+                return {
+                  status: opts.liftFails ? 'failed' : 'lifted',
+                  actions: [],
+                };
               },
             });
           },
@@ -104,6 +113,7 @@ describeWithPostgres('hard caps of the started plugin', () => {
     const { server } = await startTestBackend({
       features: [
         gcpSpendProtectionPlugin,
+        logger.factory,
         module,
         // gcp-core's own service, with a billing export that holds spend and clients declared real.
         createServiceFactory({
@@ -112,8 +122,8 @@ describeWithPostgres('hard caps of the started plugin', () => {
             config: coreServices.rootConfig,
             logger: coreServices.logger,
           },
-          factory({ config, logger }) {
-            const core = createGcpCoreService({ config, logger });
+          factory({ config, logger: coreLogger }) {
+            const core = createGcpCoreService({ config, logger: coreLogger });
             const projects = createSimulatedProjectAccessResolver({
               everyoneReads: false,
               projects: [
@@ -137,7 +147,7 @@ describeWithPostgres('hard caps of the started plugin', () => {
                     {
                       projectId: PROJECT,
                       displayName: 'Project',
-                      environment: opts.environment?.() ?? 'dev',
+                      environment: (opts.environment?.() ?? 'dev') || undefined,
                       labels: {},
                     },
                   ],
@@ -175,7 +185,9 @@ describeWithPostgres('hard caps of the started plugin', () => {
                 },
                 dev: {
                   maxSelfServiceThreshold: 5000,
-                  allowedCapModes: opts.capModes ?? 'soft_or_hard',
+                  minSelfServiceThreshold: opts.minimum ?? 0,
+                  allowedCapModes:
+                    opts.devModes ?? opts.capModes ?? 'soft_or_hard',
                 },
                 staging: {
                   maxSelfServiceThreshold: 5000,
@@ -214,7 +226,7 @@ describeWithPostgres('hard caps of the started plugin', () => {
         }).factory,
       ],
     });
-    return { server, tasks, lifted, enforced };
+    return { server, tasks, lifted, enforced, logger };
   }
 
   it('caps, says so, and lifts with the state the provider returned', async () => {
@@ -409,6 +421,124 @@ describeWithPostgres('hard caps of the started plugin', () => {
     await expect(start({ providerId: 'webhook' })).rejects.toThrow(
       /starts with 'custom-'/,
     );
+  });
+
+  const liftOf = (server: any) =>
+    request(server)
+      .post(`${BASE}/projects/${PROJECT}/lift-cap`)
+      .set(AUTH)
+      .send({});
+
+  it.each([
+    [
+      'the environment cannot be read',
+      {
+        environment: () => {
+          throw new Error('inventory down');
+        },
+      },
+    ],
+    ['the inventory gives no environment', { environment: () => '' }],
+    ['the environment is not configured', { environment: () => 'gone' }],
+  ])('keeps the lift to FinOps when %s', async (_n, opts) => {
+    await reset();
+    const t = await start(opts);
+    // Saved where an owner may lift: it is today's environment that cannot say.
+    await knex('spend_project_policies').insert({
+      project_id: PROJECT,
+      environment: 'dev',
+      monthly_threshold: 500,
+      cap_mode: 'HARD',
+      updated_by: OWNER,
+      updated_at: new Date(),
+    });
+    const res = await liftOf(t.server);
+    expect([res.status, res.body.error.message]).toEqual([
+      403,
+      'gcp.spend.admin.manage is required to lift a cap in this environment',
+    ]);
+  });
+
+  it('keeps the lift to FinOps for a policy saved where only FinOps caps, whatever the environment is now', async () => {
+    await reset();
+    let environment = 'staging';
+    const t = await start({
+      environment: () => environment,
+      devModes: 'hard_admin_only',
+    });
+    await knex('spend_project_policies').insert({
+      project_id: PROJECT,
+      environment: 'dev',
+      monthly_threshold: 500,
+      cap_mode: 'HARD',
+      updated_by: 'finops@example.com',
+      updated_at: new Date(),
+    });
+    const res = await liftOf(t.server);
+    expect(res.status).toBe(403);
+    environment = 'dev';
+    await knex('spend_project_policies').update({ environment: 'staging' });
+    expect((await liftOf(t.server)).status).toBe(403);
+  });
+
+  it('says that the billing export is in another currency', async () => {
+    await reset();
+    const t = await start({ currency: 'USD' });
+    await save(t.server);
+    await t.tasks.get('enforce-caps')!();
+    expect(t.enforced).toEqual([]);
+    expect((await projectOf(t.server)).hardCap).toEqual({
+      enforced: false,
+      reason: 'currency',
+    });
+  });
+
+  it.each([
+    ['no environment', '', 'environment_unknown'],
+    ['another environment', 'prod', 'environment_changed'],
+  ])(
+    'warns before a save when the inventory gives %s',
+    async (_n, env, blocker) => {
+      await reset();
+      const t = await start({ environment: () => env });
+      expect((await projectOf(t.server)).hardCapBlocker).toBe(blocker);
+    },
+  );
+
+  it('says at start that no project of the inventory has an environment', async () => {
+    const t = await start({ environment: () => '' });
+    await new Promise(r => setTimeout(r, 50));
+    expect(t.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('has an environment: no hard cap can be applied'),
+    );
+  });
+
+  it('does not ask the minimum of a policy FinOps saved', async () => {
+    await reset();
+    const t = await start({
+      minimum: 1000,
+      permissions: [
+        'gcp.spend.project.read',
+        'gcp.spend.project.configure',
+        'gcp.spend.admin.manage',
+      ],
+    });
+    expect((await save(t.server)).status).toBe(200);
+    await t.tasks.get('enforce-caps')!();
+    expect(t.enforced).toHaveLength(1);
+  });
+
+  it('says of a lift the provider did not confirm that it is not confirmed', async () => {
+    await reset();
+    const t = await start({ liftFails: true });
+    await save(t.server);
+    await t.tasks.get('enforce-caps')!();
+    expect((await liftOf(t.server)).status).toBe(502);
+    expect(await projectOf(t.server)).toMatchObject({
+      cap: { status: 'lift_unconfirmed' },
+      hardCap: { enforced: false, reason: 'lift_unconfirmed' },
+      policy: { isCapped: false },
+    });
   });
 
   it('refuses a provider that is not reversible', async () => {

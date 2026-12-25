@@ -81,11 +81,20 @@ describe('planCap: one cap per crossing', () => {
     });
   });
 
-  it.each(['applying', 'unknown', 'failed'] as const)(
+  it.each(['applying', 'unknown'] as const)(
     'never asks to enforce a %s record again once its lift was asked',
     status => {
       expect(plan([cap({ status, liftRequestedAt: now })])).toEqual({
         action: 'none',
+      });
+    },
+  );
+
+  it.each(['failed', 'dry_run'] as const)(
+    'leaves a %s record whose lift was asked, and uses a new one for a later crossing',
+    status => {
+      expect(plan([cap({ status, liftRequestedAt: now })])).toEqual({
+        action: 'create',
       });
     },
   );
@@ -184,6 +193,22 @@ describe('hardCapStatus: a hard cap is never read as active when nothing enforce
       }),
     ).toEqual({ enforced: false, reason });
   });
+
+  it.each(['enforced', 'unknown'] as const)(
+    'a %s cap whose lift was asked is not said to be enforced',
+    status => {
+      expect(
+        hardCapStatus({
+          ...ok,
+          crossing: {
+            records: [cap({ status, liftRequestedAt: now })],
+            periodKey: '2026-11',
+            capAmount: 120,
+          },
+        }),
+      ).toEqual({ enforced: false, reason: 'lift_unconfirmed' });
+    },
+  );
 
   it('a provider that answered dry_run while active stops nothing', () => {
     expect(

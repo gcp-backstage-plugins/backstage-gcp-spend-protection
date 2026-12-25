@@ -345,7 +345,6 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                 knex,
                 store,
                 caps,
-                config,
                 providers,
                 shadowMode: capShadowMode,
                 audit,
@@ -356,6 +355,28 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             ),
         };
         const channelProject = config && contactsProject(config);
+        // Not awaited: it reads Google, and the backend starts without it.
+        if (
+          config &&
+          Object.values(config.environments).some(
+            e => e.allowedCapModes !== 'soft_only',
+          )
+        ) {
+          void deps.gcpCore.inventory
+            .listProjects()
+            .then(projects => {
+              if (projects.length && !projects.some(p => p.environment)) {
+                logger.warn(
+                  "No project of gcp-core's inventory has an environment: no hard cap can be applied (gcpCore.inventory.environmentLabel)",
+                );
+              }
+            })
+            .catch(e =>
+              logger.warn(
+                `gcp-core inventory not read at start: ${errorSummary(e)}`,
+              ),
+            );
+        }
         const router = Router();
         router.get('/v1/health', (_req, res) => {
           // Key paths only: the route is not authenticated.
@@ -511,7 +532,8 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           });
         }
 
-        if (config?.billingExport.enabled) {
+        // With any configuration: the job also asks again the lifts whose outcome is not known.
+        if (config) {
           const enforceAt = (cron: string) => ({
             id: ENFORCE_JOB,
             frequency: { cron },
@@ -557,6 +579,9 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             );
             await deps.scheduler.scheduleTask(enforceAt(DEFAULT_ENFORCE_CRON));
           }
+        }
+
+        if (config?.billingExport.enabled) {
           await deps.scheduler.scheduleTask({
             id: SPEND_SCAN_JOB,
             frequency: { cron: config.billingExport.scanScheduleCron },

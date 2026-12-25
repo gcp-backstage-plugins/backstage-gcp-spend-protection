@@ -373,6 +373,16 @@ export function PolicyDrawer(props: {
                       .filter(Boolean)
                       .join(' ')}
                   />
+                  {project.hardCapBlocker && (
+                    <Alert
+                      status="warning"
+                      title={
+                        project.hardCapBlocker === 'environment_unknown'
+                          ? "Saved now, this hard cap would not be applied: gcp-core's inventory gives the project no environment."
+                          : "Saved now, this hard cap would not be applied: gcp-core's inventory gives the project another environment."
+                      }
+                    />
+                  )}
                   <Checkbox isSelected={confirmed} onChange={setConfirmed}>
                     I understand the impact of the hard cap.
                   </Checkbox>

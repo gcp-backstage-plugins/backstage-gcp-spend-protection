@@ -86,6 +86,13 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   provider's id starts with `custom-`. Source: Agent proposal from #23, 2026-12-25. Status: proposed.
 - 2026-12-25 · `enforcement.environment` · A hard cap is applied only when gcp-core's inventory gives the project, at
   the moment of the decision, the environment its policy was saved in, and that environment allows a hard cap; the
-  stored margin is held to today's maximum. Source: Agent proposal from the review of #122, 2026-12-25. Status:
+  stored margin is used only while today's maximum accepts it (`enforcement.moved-limits`). Source: Agent proposal from the review of #122, 2026-12-25. Status:
   proposed.
+- 2026-12-25 · `enforcement.lift-unconfirmed` · A lift that was asked and not confirmed reads as such, never as
+  enforced; it is asked again with the same id, up to 5 times, and holds back a new cap, which is logged, shown and
+  mailed. Source: Agent proposal from the second review of #122, 2026-12-25. Status: proposed.
+- 2026-12-25 · `enforcement.moved-limits` · No cap at an amount the owner did not confirm under today's limits: a
+  margin above the maximum, or for a policy not saved by FinOps an amount below the minimum or an environment turned
+  `hard_admin_only`, needs a new save; a lowered ceiling changes nothing. Source: Agent proposal from the second review
+  of #122, 2026-12-25. Status: proposed.
 

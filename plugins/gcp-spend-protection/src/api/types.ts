@@ -51,8 +51,11 @@ export interface ProjectSpend {
       | 'unknown'
       | 'failed'
       | 'dry_run'
-      | 'lifted';
+      | 'lifted'
+      | 'lift_unconfirmed';
   } | null;
+  /** Why a hard cap saved now would never be applied. */
+  hardCapBlocker?: 'environment_unknown' | 'environment_changed';
   dailySpend: Array<{ date: string; netCost: number }>;
   topServices: Array<{
     serviceId: string;

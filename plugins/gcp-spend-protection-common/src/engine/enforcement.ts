@@ -110,7 +110,10 @@ export function planCap<R extends CapRecord>(args: {
       : none;
   }
   if (liftHolds(records, periodKey, capAmount)) return none;
-  const month = records.filter(r => r.periodKey === periodKey);
+  // A record whose lift was asked and that holds nothing is spent: its id is never enforced again.
+  const month = records.filter(
+    r => r.periodKey === periodKey && !r.liftRequestedAt,
+  );
   const same = month.find(r => r.capAmount === capAmount);
   if (!same) return { action: 'create' };
   if (same.status === 'failed') return retry(same);
@@ -121,11 +124,19 @@ export function planCap<R extends CapRecord>(args: {
     : none;
 }
 
-/** Why the environment of a project keeps the plugin from capping it. @public */
+/**
+ * Why the environment of a project, or a limit that moved since the save, keeps the plugin from capping it: a cap is
+ * applied only at an amount the owner confirmed and that the configuration of today accepts.
+ *
+ * @public
+ */
 export type EnvironmentGap =
   | 'environment'
   | 'environment_changed'
-  | 'environment_unknown';
+  | 'environment_unknown'
+  | 'margin_above_maximum'
+  | 'below_minimum'
+  | 'hard_admin_only';
 
 /**
  * The environment of the project at the moment of the decision, against the one its policy was saved in and what the
@@ -137,15 +148,41 @@ export function environmentGate(args: {
   saved: string | null;
   /** Undefined when it cannot be read. */
   current: string | undefined;
-  environments: Readonly<Record<string, { allowedCapModes: string }>>;
+  environments: Readonly<
+    Record<
+      string,
+      {
+        allowedCapModes: string;
+        maxHardCapMarginPct?: number;
+        minSelfServiceThreshold?: number;
+      }
+    >
+  >;
+  /** The stored figures of the policy. */
+  policy?: {
+    monthlyThreshold: number;
+    marginPct: number | null;
+    /** FinOps saved it: the limits of self-service do not hold for it. */
+    savedByAdmin: boolean;
+  };
 }): EnvironmentGap | null {
-  const { saved, current, environments } = args;
+  const { saved, current, environments, policy } = args;
   if (!current) return 'environment_unknown';
   if (saved !== current) return 'environment_changed';
-  return Object.prototype.hasOwnProperty.call(environments, current) &&
-    environments[current].allowedCapModes !== 'soft_only'
-    ? null
-    : 'environment';
+  if (!Object.prototype.hasOwnProperty.call(environments, current)) {
+    return 'environment';
+  }
+  const env = environments[current];
+  if (env.allowedCapModes === 'soft_only') return 'environment';
+  if (!policy) return null;
+  if ((policy.marginPct ?? 0) > (env.maxHardCapMarginPct ?? Infinity)) {
+    return 'margin_above_maximum';
+  }
+  if (policy.savedByAdmin) return null;
+  if (env.allowedCapModes === 'hard_admin_only') return 'hard_admin_only';
+  return policy.monthlyThreshold < (env.minSelfServiceThreshold ?? 0)
+    ? 'below_minimum'
+    : null;
 }
 
 /** Why a hard cap is not enforced. @public */
@@ -161,6 +198,7 @@ export type HardCapGap =
   | 'not_checked'
   | 'stale_export'
   | 'cap_unconfirmed'
+  | 'lift_unconfirmed'
   | 'cap_failed'
   | 'lifted';
 
@@ -208,6 +246,8 @@ export function hardCapStatus(args: {
   const gap = (reason: HardCapGap) => ({ enforced: false, reason } as const);
   const records = args.crossing?.records ?? [];
   const held = capInForce(records);
+  // A lift asked and not answered: whether anything is stopped is not known.
+  if (held?.liftRequestedAt) return gap('lift_unconfirmed');
   if (held?.status === 'enforced') return { enforced: true };
   if (held) return gap('cap_unconfirmed');
   if (args.configurationProblem) return gap('configuration');
@@ -225,7 +265,9 @@ export function hardCapStatus(args: {
   if (args.check!.refused) return gap('stale_export');
   if (args.crossing) {
     const { periodKey, capAmount } = args.crossing;
-    const month = records.filter(r => r.periodKey === periodKey);
+    const month = records.filter(
+      r => r.periodKey === periodKey && !r.liftRequestedAt,
+    );
     if (liftHolds(records, periodKey, capAmount)) return gap('lifted');
     // The provider was asked while active and stopped nothing.
     if (

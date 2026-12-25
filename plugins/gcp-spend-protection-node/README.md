@@ -33,17 +33,22 @@ A record also carries **lift requested** (set before a provider is asked to lift
 | none | crossing, active | `applying`, then by the answer |
 | none | crossing, shadow | `dry_run` |
 | `applying`, `unknown`, `failed`, `dry_run` | the same crossing again, due, **no lift requested** | `applying`, same `capId` |
-| `applying` | `enforced` / `dry_run` answered | `enforced` / `dry_run` |
+| `applying` | `enforced` answered | `enforced` |
+| `applying` | `dry_run` answered, first call | `dry_run` |
 | `applying` | refusal that says nothing was done, first call | `failed` |
 | `applying` | any other answer, an error, the deadline | `unknown` |
 | `applying`, `unknown`, `failed`, `lifted`, `dry_run` | `enforced` answered after the deadline | `enforced` |
-| any state a provider was asked in | lift or release asked | same state, lift requested |
-| the same | lift confirmed, or release | `lifted` |
-| the same | lift refused, failed or unanswered | same state; no `enforce` is sent again |
+| in force | lift or release asked | same state, lift requested: **lift not confirmed** |
+| lift requested, in force | lift confirmed, or release | `lifted` |
+| lift requested, in force | refused, failed, unanswered, provider gone | unchanged; asked again by the job, 5 times |
+| not in force | lift asked again, confirmed or not | unchanged: no hold appears |
 
-A lift targets the record in force; with none, the records left unanswered and the latest one a provider was asked
-about. `NOT_CAPPED` is answered only for a project no provider was ever asked to cap. A lift holds the month of the
-cap and the month it was made in, until the cap amount is raised above what it was at the lift.
+A record whose lift was requested is never sent an `enforce` again: a later crossing gets a new record and a new
+`capId`. While it is in force it holds back any new cap, and the job says so.
+
+A lift targets the record in force, or with none the latest one a provider was asked about, and every record left
+unanswered. `NOT_CAPPED` is answered only for a project no provider was ever asked to cap. A lift of a cap in force
+holds the month of the cap and the month it was made in, until the cap amount is raised above what it was at the lift.
 
 ## Events at once on one project
 
@@ -54,4 +59,4 @@ cap and the month it was made in, until the cap amount is raised above what it w
 | lift, release | job | skips the project; the next run sees the result |
 | lift, release | lift, release | `409 CAP_BUSY` |
 | job (calling) | policy save | saved; the call under way keeps its figures, the next run reads the new policy |
-| lift | late `enforced` answer | recorded after the lift: the project reads as capped, lift again |
+| lift | late `enforced` answer | recorded after the lift: `lift not confirmed`, and the job lifts again |

@@ -30,6 +30,8 @@ export interface ProjectPolicy {
   isCapped?: boolean;
   cappedAt?: Date | null;
   updatedBy: string;
+  /** The last save was FinOps' (`gcp.spend.admin.manage`). */
+  savedByAdmin?: boolean;
   updatedAt: Date;
 }
 
@@ -243,6 +245,7 @@ function toPolicy(r: any): ProjectPolicy {
     isCapped: r.is_capped,
     cappedAt: r.capped_at,
     updatedBy: r.updated_by,
+    savedByAdmin: r.saved_by_admin,
     updatedAt: r.updated_at,
   };
 }
@@ -461,6 +464,7 @@ export function createSpendStore(knex: Knex): SpendStore {
           is_capped: p.isCapped ?? false,
           capped_at: p.cappedAt ?? null,
           updated_by: p.updatedBy,
+          saved_by_admin: p.savedByAdmin ?? false,
           updated_at: p.updatedAt,
         })
         .onConflict('project_id')
@@ -475,6 +479,7 @@ export function createSpendStore(knex: Knex): SpendStore {
           'pacing_config_json',
           // Not `is_capped` / `capped_at`: only enforcement writes them, a save from an older read must not undo it.
           'updated_by',
+          'saved_by_admin',
           'updated_at',
         ]);
     },

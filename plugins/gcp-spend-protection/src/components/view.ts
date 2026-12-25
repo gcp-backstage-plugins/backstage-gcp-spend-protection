@@ -62,6 +62,7 @@ export function capBadge(p: ProjectSpend, shadowMode: boolean): string {
 
 /** What the page says of a cap that holds the project, or may hold it; null for none. */
 export function capState(p: ProjectSpend): string | null {
+  if (p.cap?.status === 'lift_unconfirmed') return 'lift not confirmed';
   if (p.cap?.status === 'enforced') return 'capped';
   if (p.cap?.status === 'unknown' || p.cap?.status === 'applying') {
     return 'cap not confirmed';
@@ -80,6 +81,12 @@ const NOT_ENFORCED: Record<string, string> = {
     'the environment of the project changed since the cap was saved; save it again',
   environment_unknown: 'the environment of the project cannot be read',
   configuration: 'the enforcement configuration has a mistake',
+  margin_above_maximum:
+    "the saved margin is above today's maximum; save it again",
+  below_minimum: "the saved amount is below today's minimum; save it again",
+  hard_admin_only:
+    'the environment now keeps hard caps to FinOps; FinOps has to save it',
+  lift_unconfirmed: 'the lift of the last cap is not confirmed',
   currency: 'the billing export is in another currency',
   not_checked: 'the billing export has not been read yet',
   stale_export: 'the billing export is out of date or could not be read',

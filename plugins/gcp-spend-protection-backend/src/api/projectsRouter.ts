@@ -190,6 +190,8 @@ export interface ProjectSummary {
   /** Whether the hard cap of this project is enforced, and why not. */
   hardCap?: ProjectCapView['hardCap'];
   cap?: ProjectCapView['cap'];
+  /** Why a hard cap saved now would never be applied. */
+  hardCapBlocker?: 'environment_unknown' | 'environment_changed';
 }
 
 const liftBodySchema = z
@@ -527,6 +529,24 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
       [...policies.values()],
       ids,
     );
+    const blockers = new Map(
+      deps.enforcement
+        ? await Promise.all(
+            list.map(
+              async p =>
+                [
+                  p.projectId,
+                  await deps.enforcement!.saveBlocker(
+                    p.projectId,
+                    p.environment ??
+                      policies.get(p.projectId)?.environment ??
+                      null,
+                  ),
+                ] as const,
+            ),
+          )
+        : [],
+    );
     const summaries: ProjectSummary[] = [];
     for (const p of [...list].sort((a, b) =>
       a.projectId.localeCompare(b.projectId),
@@ -609,6 +629,9 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         dailySpend,
         topServices: top[p.projectId] ?? [],
         ...capViews?.get(p.projectId),
+        ...(blockers.get(p.projectId)
+          ? { hardCapBlocker: blockers.get(p.projectId)! }
+          : {}),
         ...(deps.contacts && readsAddresses(p)
           ? recipientsOf(contacts.get(p.projectId))
           : {}),
@@ -1027,6 +1050,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         isCapped: current?.isCapped ?? false,
         cappedAt: current?.cappedAt ?? null,
         updatedBy: who.email,
+        savedByAdmin: isAdmin,
         updatedAt: now,
       };
       await deps.writes(async tx => {

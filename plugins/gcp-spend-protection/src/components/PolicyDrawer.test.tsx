@@ -716,3 +716,14 @@ describe('PolicyDrawer existing channels and default recipients', () => {
     },
   );
 });
+
+describe('PolicyDrawer before a hard cap that would not be applied', () => {
+  it.each([
+    ['environment_unknown', /gives the project no environment/i],
+    ['environment_changed', /gives the project another environment/i],
+  ] as const)('warns before the save: %s', (hardCapBlocker, text) => {
+    renderDrawer(fakeApi(), project({ hardCapBlocker }));
+    choose('Cap mode', /hard/i);
+    expect(screen.getByText(text)).toBeInTheDocument();
+  });
+});

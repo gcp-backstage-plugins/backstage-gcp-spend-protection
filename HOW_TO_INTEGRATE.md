@@ -484,9 +484,14 @@ row is not seen. At most `enforcement.maxCapsPerRun` providers are called per ru
 next one.
 
 **The environment of the moment decides.** It is read from gcp-core's project inventory at each decision (cached by
-gcp-core, `gcpCore.inventory.cacheTtlSeconds`), with the environment's policy as configured now; the stored margin is
-held to today's maximum. Nothing is capped, and the page and the log say so, when the inventory does not give the
-project an environment, or gives another one than the policy was saved in (save the policy again). **With an access
+gcp-core, `gcpCore.inventory.cacheTtlSeconds`), with the environment's policy as configured now. A cap is only applied
+at the amount the owner confirmed: nothing is capped, and the page and the log say so, when the inventory does not give
+the project an environment or gives another one than the policy was saved in, when the saved margin is above today's
+`maxHardCapMarginPct`, or, for a policy FinOps did not save, when the amount is below today's
+`minSelfServiceThreshold` or the environment became `hard_admin_only`, or when the billing export's currency is not the
+policy's. Save the policy again (FinOps where it says so). A lowered self-service ceiling changes no confirmed amount
+and stops nothing. The drawer warns before a save the inventory would not follow, and the backend says at start when no
+project of the inventory has an environment. **With an access
 resolver that takes environments from elsewhere than the inventory** (catalog annotations, say), give the inventory the
 same ones (`gcpCore.inventory.environmentLabel`), or no hard cap applies.
 
@@ -498,16 +503,20 @@ working, and the page and the log name the key.
 `capId`, up to 5 times: **the receiver has to act once per `capId`, and to ignore an `enforce` for a `capId` whose lift
 it received**. A call has a deadline of 90 seconds (`timeoutSeconds` for the webhook). A refused call is retried the
 same way. In shadow mode the crossing is recorded as a dry run and no provider is called; switching to `active` applies
-it. A provider that answers `dry_run` while active is shown as not enforced. The states are in
+it. A provider that answers `dry_run` while active is shown as not enforced. A month change lifts nothing: a cap in
+force stays until it is lifted. The states are in
 `plugins/gcp-spend-protection-node/README.md`.
 
 **Lifting.** `POST /api/gcp-spend-protection/v1/projects/<gcp-project-id>/lift-cap` with `{}`, by someone with
 `gcp.spend.project.configure` and configure access to the project, or with `gcp.spend.admin.manage`. **Where the
 environment is `hard_admin_only`, or cannot be read, only `gcp.spend.admin.manage` lifts.** There is no button on the
-page yet. The provider receives the state it returned when it capped. Once a lift is asked, no `enforce` is sent again
+page yet. The provider receives the state it returned when it capped. **Until the provider answers `lifted`, the page
+says `lift not confirmed`, not `capped`**, and the job asks again with the same `capId`, up to 5 times. Such a cap holds
+back the next one: each run that would cap logs it, the page says it, and `finopsRecipients` are mailed once a month.
+Check the project, then lift again or release. Once a lift is asked, no `enforce` is sent again
 for that cap, even when the lift fails. A lift holds, for the month of the cap and the month it is made in, until the
 cap amount is raised. A cap the plugin really applied is lifted even if it has gone back to shadow mode since. Asking
-again asks the provider again. A provider that stops the project after its deadline is recorded as capped again: lift
+again asks the provider again, and changes no hold when nothing is in force. A provider that stops the project after its deadline is recorded as capped again: lift
 again. When the provider cannot be called any more, restore the project by hand, then send `{"release": true}`
 (`gcp.spend.admin.manage`).
 

@@ -22,7 +22,8 @@ import {
 import { availableProvider, ProviderRegistry } from './providers';
 
 export interface CapView {
-  status: Cap['status'];
+  /** `lift_unconfirmed`: a lift was asked and its outcome is not known. */
+  status: Cap['status'] | 'lift_unconfirmed';
   capAmount: number;
   currency: string;
   periodKey: string;
@@ -48,6 +49,14 @@ export interface EnforcementView {
   problems(): readonly string[];
   /** Whether someone who is not FinOps may lift: not where the environment is `hard_admin_only`, or not known. */
   ownerMayLift(projectId: string): Promise<boolean>;
+  /**
+   * Why a hard cap saved now would never be applied: the inventory, which the job asks, gives the project no
+   * environment or another one than the save uses. Null when it would.
+   */
+  saveBlocker(
+    projectId: string,
+    environment: string | null,
+  ): Promise<'environment_unknown' | 'environment_changed' | null>;
 }
 
 export function createEnforcementView(deps: {
@@ -103,6 +112,16 @@ export function createEnforcementView(deps: {
         !adminOnly(saved)
       );
     },
+    async saveBlocker(projectId, environment) {
+      let current: string | undefined;
+      try {
+        current = await deps.environmentOf(projectId);
+      } catch {
+        current = undefined;
+      }
+      if (!current) return 'environment_unknown';
+      return environment === current ? null : 'environment_changed';
+    },
     async installation() {
       return hardCapStatus((await read()).of(defaultProvider));
     },
@@ -131,7 +150,7 @@ export function createEnforcementView(deps: {
             capInForce(records) ??
             records.filter(c => c.periodKey === periodKey).pop();
           const policy = byId.get(id);
-          const capAmount = policy && capAmountOf(policy, config);
+          const capAmount = policy && capAmountOf(policy);
           // A cap in force is shown as such whatever the policy says now.
           const hardCap =
             policy && (policy.capMode === 'HARD' || capInForce(records))
@@ -152,7 +171,10 @@ export function createEnforcementView(deps: {
               ...(hardCap ? { hardCap } : {}),
               cap: shown
                 ? {
-                    status: shown.status,
+                    status:
+                      shown.liftRequestedAt && capInForce([shown])
+                        ? ('lift_unconfirmed' as const)
+                        : shown.status,
                     capAmount: shown.capAmount,
                     currency: shown.currency,
                     periodKey: shown.periodKey,

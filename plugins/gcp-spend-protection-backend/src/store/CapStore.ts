@@ -22,6 +22,9 @@ export interface Cap extends CapRecord {
   liftRequestedAt?: Date | null;
   heldUpTo?: number | null;
   unanswered?: boolean;
+  liftAttempts?: number;
+  liftRequestedBy?: string | null;
+  blockedPeriod?: string | null;
 }
 
 export interface EnforcementLogEntry {
@@ -66,6 +69,9 @@ const toCap = (r: any): Cap => ({
   liftRequestedAt: date(r.lift_requested_at),
   heldUpTo: r.held_up_to === null ? null : num(r.held_up_to),
   unanswered: r.unanswered,
+  liftAttempts: r.lift_attempts,
+  liftRequestedBy: r.lift_requested_by,
+  blockedPeriod: r.blocked_period,
 });
 
 const logRow = (cap: Cap, e: EnforcementLogEntry, at: Date) => ({
@@ -118,9 +124,17 @@ export function createCapStore(knex: Knex): CapStore {
           lift_requested_at: cap.liftRequestedAt ?? null,
           held_up_to: cap.heldUpTo ?? null,
           unanswered: cap.unanswered ?? false,
+          lift_attempts: cap.liftAttempts ?? 0,
+          lift_requested_by: cap.liftRequestedBy ?? null,
+          blocked_period: cap.blockedPeriod ?? null,
         };
         await trx('spend_caps').insert(row).onConflict('id').merge();
-        const capped = cap.status === 'enforced';
+        // `is_capped` only of a cap confirmed: not of one whose lift was asked and not answered.
+        const confirmed = await trx('spend_caps')
+          .where({ project_id: cap.projectId, status: 'enforced' })
+          .whereNull('lift_requested_at')
+          .first('id');
+        const capped = !!confirmed;
         await trx('spend_project_policies')
           .where({ project_id: cap.projectId })
           .update({

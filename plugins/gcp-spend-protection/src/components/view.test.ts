@@ -82,6 +82,9 @@ describe('view helpers', () => {
   it('says of a cap in force whether it is confirmed', () => {
     const cap = { status: 'enforced' as const };
     expect(capState({ ...base, cap })).toBe('capped');
+    expect(capState({ ...base, cap: { status: 'lift_unconfirmed' } })).toBe(
+      'lift not confirmed',
+    );
     for (const status of ['unknown', 'applying'] as const) {
       expect(capState({ ...base, cap: { status } })).toBe('cap not confirmed');
     }
