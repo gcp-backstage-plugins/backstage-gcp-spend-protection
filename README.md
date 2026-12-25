@@ -31,8 +31,9 @@
 burn thousands before that. This plugin compares month-to-date spend with the elapsed month (**pacing**), scores the
 last 6 and 24 hours against a 28-day robust baseline (**growth**: median/MAD, doubling time), counts a repeated signal
 on its open alert instead of raising another, and lets a project owner set the budget within per-environment
-guardrails. A **reversible hard cap** (native spend caps, workload stop, quota override, with a safety margin) is
-planned: today the chosen cap mode is only stored and nothing is stopped. Shadow mode by default. Status:
+guardrails. A **reversible hard cap** with a safety margin calls your webhook or your own provider module and can be
+lifted; the Google-native providers (spend caps, workload stop, quota override) are not built yet. Shadow mode by
+default. Status:
 **pre-alpha** (see [Progress](#progress)).
 
 ## What it changes, concretely
@@ -42,7 +43,7 @@ planned: today the chosen cap mode is only stored and nothing is stopped. Shadow
 | A budget email after the money is spent | A pacing alert when spend runs ahead of the month, a growth alert within hours of an explosion |
 | A ticket to FinOps to change a project budget | Self-service within per-environment ceilings; above them, an exception request with justification |
 | Pub/Sub budget messages several times a day, each one an email | One open alert per project and signal (per crossed threshold for a budget); a repeat is counted on it, and a new one opens only after it resolved (new month, or a quiet period). Shown on the page, not mailed |
-| "Hard caps" that unlink billing and can destroy resources | Planned: reversible caps only, opt-in per environment, with margin, audit and a lift action. Today the cap mode is chosen and stored; nothing is stopped |
+| "Hard caps" that unlink billing and can destroy resources | Reversible caps only, opt-in per environment, with margin, audit and a lift action, through a webhook or a provider module. The Google-native providers are not built yet |
 
 ![The /gcp-spend page in shadow mode, synthetic data: three projects with month-to-date spend, threshold or environment default, % of threshold, pacing (one WARNING with an open alert), cap mode, 30-day sparkline, top 3 services and budget sync state (a change request awaiting merge, a newer amount waiting for it with its reason, a shadow sync), then the user's pending exception request](docs/assets/gcp-spend-page.png)
 
@@ -76,8 +77,9 @@ What a project owner sees, and what a budget change goes through:
   Budgets API, or opens a change request in Git (`mutationMode: gitops`). Shadow mode, the default, skips that write.
 - **Above the ceiling**, it becomes an exception request with its justification; the `spend-notify` job sends it to
   FinOps by mail, with a ticket as an option. It waits while gcp-core is in shadow mode.
-- **Not built yet:** deciding a request in the plugin, and applying a hard cap. The chosen cap mode is stored; nothing
-  is stopped.
+- **Hard cap:** the `enforce-caps` job reads the spend again from the billing export and, past threshold × (1 + margin),
+  calls the enforcement provider (`webhook`, `dry-run`, or yours). The page says `(not enforced)` when nothing would.
+- **Not built yet:** deciding a request in the plugin, and the Google-native enforcement providers.
 
 What the repository contains, and what it talks to:
 
@@ -89,9 +91,9 @@ What the repository contains, and what it talks to:
 | Part | Role |
 |---|---|
 | `gcp-spend-protection` | Frontend: the `/gcp-spend` page and its configuration drawer, for the new frontend system, with a legacy export. Calls the backend over REST, as the signed-in user |
-| `gcp-spend-protection-backend` | REST routes, the Pub/Sub push endpoint, the four jobs (`spend-scan`, `alert-resolve`, `budget-sync`, `spend-notify`), the store and its migrations |
+| `gcp-spend-protection-backend` | REST routes, the Pub/Sub push endpoint, the five jobs (`spend-scan`, `alert-resolve`, `budget-sync`, `spend-notify`, `enforce-caps`), the store and its migrations |
 | `gcp-spend-protection-common` | Configuration, permissions and the pure engines (pacing, growth, alerts, budget, guardrails), imported by both |
-| `gcp-spend-protection-node` | Still an empty package, meant for the enforcement and notification extension points |
+| `gcp-spend-protection-node` | The enforcement provider contract and its extension point |
 | `templates/`, `schemas/` | For adopters: wiring, Terraform, the budget file's schema and the CI jobs that validate it |
 | `.github/workflows/` | CI: documentation checks, lint, tests on PostgreSQL, build |
 | PostgreSQL (outside) | The plugin's Backstage database: costs, alerts, policies, requests, audit |

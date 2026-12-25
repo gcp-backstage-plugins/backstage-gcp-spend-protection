@@ -20,6 +20,8 @@ export function simulatedBillingExportHandlers(options: {
   projects: SimulatedExportProject[];
   now: Date;
   seed: string;
+  /** Currency of the simulated export (default EUR). */
+  currency?: string;
 }): Array<{
   match: RegExp;
   rows: (params: Record<string, BigQueryParam>) => Record<string, unknown>[];
@@ -44,6 +46,17 @@ export function simulatedBillingExportHandlers(options: {
   ];
 
   return [
+    {
+      match: /month_to_date_net_cost/,
+      rows: params =>
+        sims.map(sim => ({
+          project_id: sim.projectId,
+          month_to_date_net_cost: sim.hourly
+            .filter(h => h.hourStart.getTime() >= from(params))
+            .reduce((sum, h) => sum + h.netCost, 0),
+          currency: options.currency ?? 'EUR',
+        })),
+    },
     {
       match: /service_rank/,
       rows: params =>

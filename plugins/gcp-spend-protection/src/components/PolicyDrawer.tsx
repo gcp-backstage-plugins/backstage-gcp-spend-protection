@@ -23,7 +23,12 @@ import {
 import { hardCapAmount } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import { gcpSpendApiRef, GcpSpendApiError } from '../api/GcpSpendClient';
 import type { PolicyChange, ProjectSpend, SpendSettings } from '../api/types';
-import { formatMoney, guardrailMessage, hardCapImpact } from './view';
+import {
+  formatMoney,
+  guardrailMessage,
+  hardCapImpact,
+  notEnforcedWarning,
+} from './view';
 
 /** What the number controls took: digits, with a decimal point for an amount. `Number()` alone takes `0x10`. */
 const AMOUNT = /^\s*(\d+(\.\d*)?|\.\d+)\s*$/;
@@ -352,11 +357,34 @@ export function PolicyDrawer(props: {
                   <Alert
                     role="alert"
                     status="danger"
-                    title={hardCapImpact(
-                      settings.enforcementProvider,
-                      money(hardCapAmount(amount || 0, marginPct || 0)),
-                    )}
+                    title={[
+                      // What holds for this project, when it says more than the installation.
+                      notEnforcedWarning(
+                        project.hardCap?.enforced === false
+                          ? project.hardCap
+                          : settings.hardCapEnforcement,
+                      ),
+                      settings.enforcementProblems?.length
+                        ? `Wrong: ${settings.enforcementProblems.join(', ')}.`
+                        : '',
+                      hardCapImpact(
+                        settings.enforcementProvider,
+                        money(hardCapAmount(amount || 0, marginPct || 0)),
+                      ),
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
                   />
+                  {project.hardCapBlocker && (
+                    <Alert
+                      status="warning"
+                      title={
+                        project.hardCapBlocker === 'environment_unknown'
+                          ? "Saved now, this hard cap would not be applied: gcp-core's inventory gives the project no environment."
+                          : "Saved now, this hard cap would not be applied: gcp-core's inventory gives the project another environment."
+                      }
+                    />
+                  )}
                   <Checkbox isSelected={confirmed} onChange={setConfirmed}>
                     I understand the impact of the hard cap.
                   </Checkbox>

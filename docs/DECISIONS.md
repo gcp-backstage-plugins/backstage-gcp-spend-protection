@@ -70,6 +70,31 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   the plugin's own budget only when no channel is on it or every one is seen and none works (a channel of another project
   is unknown, not absent); otherwise the sync says `FAILED` and asks. Source: Agent proposal from #114's review, 2026-12-24.
   Status: proposed.
+- 2026-12-25 · `enforcement.lift-in-shadow` · A cap the plugin really applied is lifted by calling the provider even
+  when the plugin has gone back to shadow mode since: shadow mode must not keep a project stopped. Source: Agent proposal
+  from #23, 2026-12-25. Status: proposed.
+- 2026-12-25 · `enforcement.after-lift` · A lift holds, for the month of the cap and the month it is made in, until the
+  cap amount (threshold × (1 + margin)) is raised above what it was at the lift; once a lift is asked, no `enforce` is
+  sent again for that cap; no cap is lifted automatically at a month change. Source: Agent proposal from #23,
+  2026-12-25. Status: proposed.
+- 2026-12-25 · `enforcement.limits` · Defaults: the billing export a cap is decided on holds a row exported within 24
+  hours; at most 5 provider calls per run; 5 attempts per cap; a lift by a project owner (configure access) as well as by
+  FinOps (spec §4.1), except where the environment is `hard_admin_only` or cannot be read (FinOps only). Source: Agent
+  proposal from #23, 2026-12-25. Status: proposed.
+- 2026-12-25 · `enforcement.webhook-contract` · The webhook is called only at a public address (no private endpoint, no
+  HTTP proxy), on an allowed host, and signed with HMAC-SHA-256 besides the optional bearer of ADR 0003. An added
+  provider's id starts with `custom-`. Source: Agent proposal from #23, 2026-12-25. Status: proposed.
+- 2026-12-25 · `enforcement.environment` · A hard cap is applied only when gcp-core's inventory gives the project, at
+  the moment of the decision, the environment its policy was saved in, and that environment allows a hard cap; the
+  stored margin is used only while today's maximum accepts it (`enforcement.moved-limits`). Source: Agent proposal from the review of #122, 2026-12-25. Status:
+  proposed.
+- 2026-12-25 · `enforcement.lift-unconfirmed` · A lift that was asked and not confirmed reads as such, never as
+  enforced; it is asked again with the same id, up to 5 times, and holds back a new cap, which is logged, shown and
+  mailed. Source: Agent proposal from the second review of #122, 2026-12-25. Status: proposed.
+- 2026-12-25 · `enforcement.moved-limits` · No cap at an amount the owner did not confirm under today's limits: a
+  margin above the maximum, or for a policy not saved by FinOps an amount below the minimum or an environment turned
+  `hard_admin_only`, needs a new save; a lowered ceiling changes nothing. Source: Agent proposal from the second review
+  of #122, 2026-12-25. Status: proposed.
 - 2026-12-25 · `budget-file.schema-version` · The budget file keeps `schemaVersion` 1 when an optional field is added
   (`alertContacts`): old files stay valid, and an adopter updates their copy of the schema before the field is used.
   Source: Agent proposal of #99, 2026-12-25. Status: proposed.
