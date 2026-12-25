@@ -7,6 +7,9 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   BUDGET_THRESHOLD_RULES,
+  buildSpendCapBudget,
+  SPEND_CAP_SERVICES,
+  spendCapDisplayName,
   CloudBillingBudget,
   readSpendProtectionConfig,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
@@ -23,6 +26,7 @@ import {
 } from '../store/testDatabase';
 import { createSimulatedBudgetsClient } from './budgetsClient';
 import { runBudgetSync } from './budgetSyncJob';
+import { installationOf } from './contactChannels';
 import { createSimulatedNotificationChannelsClient } from './notificationChannelsClient';
 
 const ACCOUNT = '000000-000000-000000';
@@ -1704,6 +1708,79 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
       const key = `budget.doubles:${P}`;
       await run();
       expect(await store.getState(key)).toEqual(['theirs']);
+    });
+  });
+
+  describe('beside the Google spend caps of the plugin (#128)', () => {
+    const [GEMINI, RUN] = Object.keys(SPEND_CAP_SERVICES) as Array<
+      keyof typeof SPEND_CAP_SERVICES
+    >;
+
+    /** A cap of this installation, as the provider makes it and Google answers it. */
+    async function cap(
+      id: string,
+      service: keyof typeof SPEND_CAP_SERVICES,
+      over: Partial<CloudBillingBudget> = {},
+    ) {
+      const label = installationOf(
+        await createChannelStore(knex).installationSecret(),
+        'https://portal.example.com',
+      ).label;
+      const body = buildSpendCapBudget({
+        displayName: spendCapDisplayName(label, service, P),
+        projectId: P,
+        serviceId: service,
+        amount: 900,
+        currency: 'EUR',
+      });
+      return hand(id, {
+        ...body,
+        budgetFilter: {
+          ...body.budgetFilter,
+          projects: [`projects/${NUMBER}`],
+        },
+        spendCap: { outputState: 'CONFIGURED' },
+        ...over,
+      });
+    }
+
+    it.each([
+      ['with the project number', numbered],
+      ['without it', async () => undefined],
+    ])(
+      'an armed cap is neither the budget of the project nor one made by hand (%s)',
+      async (_n, lookup) => {
+        byNumber();
+        const armed = await cap('armed', GEMINI);
+        // Disarmed: an alerts-only budget that keeps its name and its service filter.
+        const disarmed = await cap('disarmed', RUN, { spendCap: undefined });
+        await save(500);
+        expect(await run({ lookup })).toMatchObject({ synced: 1 });
+        await run({ lookup });
+        await save(500);
+        await run({ lookup });
+        expect(await state()).toMatchObject({
+          status: 'SYNCED',
+          lastError: null,
+        });
+        expect(creations()).toHaveLength(1);
+        expect(await recorded()).not.toBe(nameOf('armed'));
+        expect(writes()).toEqual([expect.stringMatching(/^create /)]);
+        expect(await rows('budget.two_budgets')).toEqual([]);
+        expect(await rows('budget.amount_difference')).toEqual([]);
+        expect(await store.getPolicy(P)).toMatchObject({ googleAmount: null });
+        expect(read('armed')).toEqual(armed);
+        expect(read('disarmed')).toEqual(disarmed);
+        expect(mail.outbox).toEqual([]);
+      },
+    );
+
+    it('a spend cap somebody else made is still named', async () => {
+      byNumber();
+      await cap('theirs', GEMINI, { displayName: 'Stop Gemini' });
+      await save(500);
+      await run({ lookup: numbered });
+      expect((await state()).lastError).toContain('theirs');
     });
   });
 

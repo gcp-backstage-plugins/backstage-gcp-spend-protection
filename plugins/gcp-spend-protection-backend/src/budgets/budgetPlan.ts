@@ -12,6 +12,8 @@ import {
   budgetReadingProblems,
   notificationChannelId,
   CloudBillingBudget,
+  SPEND_CAP_SERVICES,
+  spendCapDisplayName,
   SpendProtectionConfig,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
@@ -183,9 +185,19 @@ export async function decideBudget(
   const listForProject = () =>
     (listing ??= deps.budgets.listForScope(account, scope));
   /** Named in the state and the audit row; a listing that fails names none and stops nothing. */
+  // The plugin's spend caps of the project (#128), armed or disarmed, keep their name: not somebody else's budget.
+  const caps = new Set(
+    Object.keys(SPEND_CAP_SERVICES).map(service =>
+      spendCapDisplayName(
+        input.installation,
+        service as keyof typeof SPEND_CAP_SERVICES,
+        owner.projectId,
+      ),
+    ),
+  );
   const beside = async (current?: CloudBillingBudget) => {
     const found = (await listForProject().catch(() => [])).filter(
-      b => b.name !== current?.name,
+      b => b.name !== current?.name && !caps.has(b.displayName),
     );
     const others = found.map(budgetId);
     if (others.length) details.alsoAlerting = others;

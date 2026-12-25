@@ -378,6 +378,49 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     expect(writes(google)).toHaveLength(2);
   });
 
+  it('never takes a threshold budget, the plugin own or one made by hand, for a cap (#127)', async () => {
+    const { run, save, view, lift, restore, google } = await start();
+    const number = String(10 ** 11 + 1);
+    const others = [`gcp-spend-protection ${PROJECT}`, 'Team budget'].map(
+      (displayName, i) => ({
+        name: `billingAccounts/${ACCOUNT}/budgets/threshold-${i}`,
+        etag: `t${i}`,
+        displayName,
+        budgetFilter: {
+          projects: [`projects/${number}`],
+          calendarPeriod: 'MONTH',
+          creditTypesTreatment: 'INCLUDE_ALL_CREDITS',
+        },
+        amount: {
+          specifiedAmount: { currencyCode: 'EUR', units: '500', nanos: 0 },
+        },
+        thresholdRules: [],
+      }),
+    );
+    for (const b of others) {
+      google.budgets.set(b.name, JSON.parse(JSON.stringify(b)));
+    }
+    const untouched = () =>
+      expect(others.map(b => google.budgets.get(b.name))).toEqual(others);
+    await save();
+    await run();
+    expect((await view()).hardCap).toEqual({ enforced: true });
+    google.spend(PROJECT, GEMINI, 700);
+    await run();
+    expect((await view()).cap).toMatchObject({
+      pausedServices: ['Gemini API'],
+    });
+    expect((await lift()).status).toBe(200);
+    await restore();
+    await save(500, 'SOFT');
+    await run();
+    untouched();
+    expect((await view()).changedInGoogle ?? []).toEqual([]);
+    expect(writes(google).filter(c => c.name?.includes('/threshold-'))).toEqual(
+      [],
+    );
+  });
+
   it('records the service Google paused, and lifts it', async () => {
     const { run, save, view, lift, google } = await start();
     await save();
@@ -720,8 +763,7 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
       await back.run();
       const gemini = [...google.budgets.values()]
         .filter(
-          (b: any) =>
-            b.spendCap && b.budgetFilter.services[0].endsWith(GEMINI),
+          (b: any) => b.spendCap && b.budgetFilter.services[0].endsWith(GEMINI),
         )
         .map((b: any) => [
           b.amount.specifiedAmount.units,
@@ -916,10 +958,11 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     google.unlisted.clear();
     await run();
     await run();
-    expect(budgetsOf(google).map(b => b.state).sort()).toEqual([
-      'CONFIGURED',
-      'alerts-only',
-    ]);
+    expect(
+      budgetsOf(google)
+        .map(b => b.state)
+        .sort(),
+    ).toEqual(['CONFIGURED', 'alerts-only']);
   });
 
   it('a project whose creations fail leaves maxCapsPerRun to the others', async () => {
@@ -1504,9 +1547,7 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     await save(500.4);
     await run();
     expect(
-      [...google.budgets.values()].map(
-        (b: any) => b.amount.specifiedAmount,
-      )[0],
+      [...google.budgets.values()].map((b: any) => b.amount.specifiedAmount)[0],
     ).toEqual({ currencyCode: 'JPY', units: '601', nanos: 0 });
   });
 

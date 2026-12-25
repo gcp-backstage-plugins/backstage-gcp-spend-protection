@@ -152,7 +152,8 @@ waits for one of these choices is mailed to `notifications.finopsRecipients`, on
 A budget over several projects, over the whole billing account, or on some services or labels does not stand in the way:
 the plugin makes its own, and the sync state, the audit row and the shadow list name it ("alerts may also come from
 budget(s) …"), as far as `budgets.list` with the project's `scope` returns it. Its e-mails reach their recipients next to
-the plugin's.
+the plugin's. The plugin's own [spend cap budgets](#hard-caps), armed or disarmed, are not named: they are told apart by
+their name, never written by the budget sync, and their amounts are not compared with the threshold.
 
 **One billing account.** The plugin supports one billing account: set `gcpSpendProtection.billingAccountId`. Only that
 account is read and written: in an organization with several, a budget of a project on another account is not seen,
