@@ -91,21 +91,21 @@ class AuditCase(unittest.TestCase):
     # backstage-gcp-core docs/DECISIONS.md `deps.audit`); the list is identical in every suite repository.
     TAR_ACCEPTED = {
         "1251052", "1251100", "1251101", "1251102", "1251103", "1251104", "1251105", "1251106", "1251107", "1251110",
-        "1251111", "1251112", "1251113", "1251114", "1251115", "1251116", "1251117", "1251319", "1251320", "1251643",
+        "1251111", "1251112", "1251113", "1251114", "1251115", "1251116", "1251117", "1251319", "1251320",
         "1251785", "1251786",
-        "1253684",  # added on 2026-12-24
+        "1253684",  # 1251643 renumbered by the registry (same GHSA), accepted on 2026-12-06
     }
     # The dated G5 exceptions of 2026-12-09: advisories with no fixed version inside the range their dependents
     # declare (docs/DECISIONS.md `deps.audit`); the list is identical in every suite repository.
     G5_ACCEPTED = {
         "1112030",  # elliptic: no fixed version
-        "1250742", "1250818", "1251594",  # glob 7, 8, 10, 13: fixed only in glob 14.0.6
+        "1250742", "1250818",  # glob 7, 8, 10, 13: fixed only in glob 14.0.6
         "1244623", "1251034",  # minimatch 9, 10: fixed only in minimatch 11
         "1119441",  # uuid 3, 8, 9, 10: fixed only in uuid 11.1.1
         "1102256", "1112248", "1102898",  # @octokit/request-error 3, request 6, plugin-paginate-rest 6 (@octokit/rest 19)
         "1250194",  # i18next 22: fixed only in i18next 26.3.4
         "1252497", "1252498", "1252499",  # css-what 6: fixed only in css-what 8.1.0 (ESM, outside ^6)
-        "1254456", "1254458", "1254459", "1254460", "1254538",  # domutils 2: fixed only in 4.1.0 (ESM, outside ^2)
+        "1254456", "1254458", "1254459", "1254460", "1254538",  # domutils 2 (ESM fix, outside ^2): until 2027-01-31
     }
     # Fixed by a root resolution: never ignored, so a regression of the resolution fails the gate.
     FIXED = {

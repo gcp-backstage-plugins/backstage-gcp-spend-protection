@@ -18,9 +18,9 @@ set -uo pipefail
 # (root `resolutions`); 1251118, fixed in 7.5.24, is never ignored. Remove at the Backstage bump to tar 8.
 tar_accepted=(
   1251052 1251100 1251101 1251102 1251103 1251104 1251105 1251106 1251107 1251110
-  1251111 1251112 1251113 1251114 1251115 1251116 1251117 1251319 1251320 1251643
+  1251111 1251112 1251113 1251114 1251115 1251116 1251117 1251319 1251320
   1251785 1251786
-  1253684 # added on 2026-12-24, same case: <= 7.5.24, which is the last 7.x release; fixed only in 8.0.0
+  1253684 # 1251643 renumbered (GHSA-9239-v992-p74f), already accepted: <= 7.5.24, the last 7.x release; fixed only in 8.0.0
 )
 # Dated G5 exceptions of 2026-12-09, css-what added on 2026-12-10 (operator decision on backstage-gcp-core #47, docs/DECISIONS.md `deps.audit`):
 # no fixed version exists inside the range the dependents declare (Backstage packages and their build and test
@@ -29,14 +29,14 @@ tar_accepted=(
 # (1105770), tar 7.5.24 (1251118); those are never ignored.
 g5_accepted=(
   1112030                 # elliptic <= 6.6.1, no fixed version (browserify-sign, create-ecdh: bundler polyfills)
-  1250742 1250818 1251594 # glob 7, 8, 10, 13: fixed only in glob 14.0.6 (callers declare ^7, ^8, ^10, ^13)
+  1250742 1250818         # glob 7, 8, 10, 13: fixed only in glob 14.0.6 (callers declare ^7, ^8, ^10, ^13)
   1244623 1251034         # minimatch 9, 10: fixed only in minimatch 11 (callers declare ^9, ^10)
   1119441                 # uuid 3, 8, 9, 10: fixed only in 11.1.1; callers use v4 only, the flaw is in v3/v5/v6 with buf
   1102256 1112248 1102898 # @octokit/request-error 3, request 6, plugin-paginate-rest 6 (@octokit/rest ^19 of Backstage)
   1250194                 # i18next 22: fixed only in 26.3.4 (@backstage/core-app-api declares ^22.4.15)
   1252497 1252498 1252499 # css-what 6: fixed only in 8.1.0, ESM (css-select 4 declares ^6.0.1: renderkid, svgo; build tooling)
-  # Added on 2026-12-24: domutils 2, fixed only in 4.1.0, an ES module (css-select 4 declares ^2.8.0, htmlparser2 6
-  # declares ^2.5.2: renderkid, svgo; build tooling of the Backstage CLI).
+  # Accepted on 2026-12-25 until 2027-01-31 or the next Backstage bump, whichever comes first: domutils 2, fixed only in 4.1.0, an ES module
+  # (css-select 4 declares ^2.8.0, htmlparser2 6 declares ^2.5.2: renderkid, svgo; build tooling of the Backstage CLI).
   1254456 1254458 1254459 1254460 1254538
 )
 ignore=()
