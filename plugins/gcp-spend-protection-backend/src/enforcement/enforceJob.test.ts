@@ -474,6 +474,32 @@ describeWithPostgres('hard-cap enforcement on PostgreSQL 16', () => {
     return { wait, open };
   };
 
+  it('lifts while the policy, the spend and the environment cannot be read', async () => {
+    await policy();
+    const { deps, calls } = setup();
+    await runEnforcement(deps);
+    const down = async (): Promise<never> => {
+      throw new Error('down');
+    };
+    const broken: EnforcementDeps = {
+      ...deps,
+      store: {
+        listPolicies: down,
+        getPolicy: down,
+        getState: down,
+        setState: down,
+        startJobRun: down,
+        finishJobRun: down,
+      },
+      bigQuery: { query: down },
+      environmentOf: down,
+    };
+    expect(await liftIt({ ...broken, observe: down } as never)).toMatchObject({
+      ok: true,
+    });
+    expect(calls.lift).toHaveLength(1);
+  });
+
   it('keeps no pre-cap state above 16 KiB, and says it', async () => {
     await policy();
     const { deps } = setup({

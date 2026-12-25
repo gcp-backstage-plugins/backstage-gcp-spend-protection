@@ -478,11 +478,14 @@ async function retryLifts(deps: EnforcementDeps): Promise<number> {
         );
         if (!cap || !due(cap)) return;
         retried.count++;
-        const policy = await deps.store.getPolicy(cap.projectId);
+        const amountNow = await deps.store.getPolicy(cap.projectId).then(
+          policy => (policy ? capAmountOf(policy) : null),
+          () => null,
+        );
         await liftOne(deps, cap, {
           actor: cap.liftRequestedBy ?? ACTOR,
           auditActor: ACTOR,
-          amountNow: policy ? capAmountOf(policy) : null,
+          amountNow,
         });
       });
     } catch (e) {
@@ -1011,7 +1014,14 @@ export async function liftProjectCap(
     lockKey(projectId),
     async (): Promise<LiftOutcome> => {
       // Google may have paused a service since the last run of the job.
-      const observed = (await deps.observe?.(projectId)) ?? true;
+      // Whatever fails in reading, the lift goes on with what is recorded.
+      const observed = await (async () =>
+        (await deps.observe?.(projectId)) ?? true)().catch(e => {
+        deps.logger.warn(
+          `${projectId}: not read before the lift: ${errorSummary(e)}`,
+        );
+        return false;
+      });
       const records = await deps.caps.list([projectId]);
       const held = capInForce(records);
       const asked = records.filter(c => !c.shadow);
@@ -1027,8 +1037,10 @@ export async function liftProjectCap(
           reason: observed ? 'not_capped' : 'provider_failed',
         };
       }
-      const policy = await deps.store.getPolicy(projectId);
-      const amountNow = policy ? capAmountOf(policy) : null;
+      const amountNow = await deps.store.getPolicy(projectId).then(
+        policy => (policy ? capAmountOf(policy) : null),
+        () => null,
+      );
       let first: Cap | undefined;
       let refused: Refusal | undefined;
       for (const cap of targets) {

@@ -32,6 +32,10 @@ export interface NativeCap {
   liftAmount?: number | null;
   liftPeriod?: string | null;
   lostRuns?: number;
+  /** The lift of the current pause is recorded. */
+  pauseLifted?: boolean;
+  /** Code of the last refused creation. */
+  refusal?: string | null;
 }
 
 export interface NativeCapStore {
@@ -62,6 +66,8 @@ export function createNativeCapStore(knex: Knex): NativeCapStore {
         liftAmount: r.lift_amount === null ? null : Number(r.lift_amount),
         liftPeriod: r.lift_period,
         lostRuns: r.lost_runs,
+        pauseLifted: r.pause_lifted,
+        refusal: r.refusal,
       }));
     },
     async save(cap) {
@@ -81,6 +87,8 @@ export function createNativeCapStore(knex: Knex): NativeCapStore {
           lift_amount: cap.liftAmount ?? null,
           lift_period: cap.liftPeriod ?? null,
           lost_runs: cap.lostRuns ?? 0,
+          pause_lifted: cap.pauseLifted ?? false,
+          refusal: cap.refusal ?? null,
         })
         .onConflict(['project_id', 'service_id'])
         .merge();

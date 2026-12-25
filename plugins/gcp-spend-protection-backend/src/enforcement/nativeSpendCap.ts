@@ -142,6 +142,28 @@ export const mayBeArmed = (row: NativeCap) =>
   !['disarmed', 'dry_run', 'refused'].includes(row.state) &&
   !(row.budgetName && row.checkedAt && row.outputState === null);
 
+/**
+ * A lift seen in Google that was not recorded yet: what to keep of it, once. Its month is the one the budget was last
+ * read in before it: Google ends a pause with its month and may be late to say so, so a pause seen lifted just after
+ * midnight was lifted, or paused, before it.
+ */
+const liftSeen = (
+  row: NativeCap,
+  budget: CloudBillingBudget | undefined,
+  now: Date,
+): Partial<NativeCap> | undefined => {
+  if (!budget || spendCapState(budget) !== 'AWAITING_NEXT_PERIOD') {
+    return undefined;
+  }
+  if (row.pauseLifted) return undefined;
+  const period = billingMonth(row.checkedAt ?? now);
+  return {
+    pauseLifted: true,
+    liftAmount: Math.max(row.amount, googleAmountOf(budget) ?? 0),
+    liftPeriod: period,
+  };
+};
+
 /** Whether a lift of this billing month still holds the service at this amount. */
 export const held = (row: NativeCap | undefined, amount: number, period: string) =>
   !!row &&
@@ -441,20 +463,15 @@ export async function reconcileProject(
       return;
     }
     // Lifted in Google: that must survive the conversion, which leaves no trace of it.
-    const lifted =
-      !!budget && spendCapState(budget) === 'AWAITING_NEXT_PERIOD';
+    const lifted = liftSeen(row, budget, now);
+    if (lifted) await auditConsoleLift(deps, projectId, row, lifted);
     if (budget?.spendCap) {
       if (!(await disarmBudget(row.serviceId, budget))) return;
       current.set(row.serviceId, { ...budget, spendCap: undefined });
     }
     await save({
       ...row,
-      ...(lifted && row.liftPeriod !== periodKey
-        ? {
-            liftAmount: Math.max(row.amount, googleAmountOf(budget!) ?? 0),
-            liftPeriod: periodKey,
-          }
-        : {}),
+      ...lifted,
       state: 'disarmed',
       outputState: null,
       googleAmount: null,
@@ -589,17 +606,29 @@ export async function reconcileProject(
     if (deps.shadowMode && row?.state === 'dry_run' && row.amount === cap) {
       return;
     }
-    // One audit row for an episode of refusals, not one per try.
-    const audited = [...byService.values()].some(r => r.state === 'refused');
+    /** The same creation was refused last time: a repeat of the same refusal is not written again. */
+    const repeat =
+      row?.state === 'refused' &&
+      row.amount === cap &&
+      row.billingAccountId === account;
     await save(next);
     let created: CloudBillingBudget | undefined;
+    const details = { serviceId, amount: cap, currency };
+    const auditArm = (outcome: string) =>
+      deps.audit.append({
+        actor: ACTOR,
+        action: 'cap.native.arm',
+        target: projectId,
+        dryRun: false,
+        details: { ...details, outcome },
+      });
     try {
       created = await write(
-        audited ? { ...deps, audit: undefined } : deps,
+        repeat ? { ...deps, audit: undefined } : deps,
         deps.shadowMode,
         'cap.native.arm',
         projectId,
-        { serviceId, amount: cap, currency },
+        details,
         () =>
           deps.budgets.create(
             account!,
@@ -612,8 +641,12 @@ export async function reconcileProject(
             }),
           ),
       );
+      // Not written by the call: a repeat that succeeds has its row.
+      if (repeat && created) await auditArm('executed');
     } catch (e) {
-      if (isRefusal(e)) await save({ ...next, state: 'refused' });
+      const refusal = isRefusal(e) ? (e as GcpCoreError).code : undefined;
+      if (refusal) await save({ ...next, state: 'refused', refusal });
+      if (repeat && refusal !== row!.refusal) await auditArm('failed');
       throw e;
     }
     if (created) {
@@ -730,20 +763,22 @@ export async function reconcileProject(
       });
       if (row.outputState !== 'ENFORCED') paused.push(row.serviceId);
     }
-    // Lifted in Google by somebody: a lift like another.
-    const liftedThere =
-      state === 'AWAITING_NEXT_PERIOD' && row.liftPeriod !== periodKey;
+    // Lifted in Google by somebody: a lift like another, recorded when the state changes.
+    const liftedThere = liftSeen(row, budget, now);
+    if (liftedThere) {
+      await auditConsoleLift(deps, projectId, row, liftedThere);
+    }
+    // Armed again, or paused anew after a lift: the next lift is another one.
+    const newPause =
+      state === 'CONFIGURED' ||
+      (state === 'ENFORCED' && row.outputState === 'AWAITING_NEXT_PERIOD');
     await save({
       ...row,
+      ...(newPause ? { pauseLifted: false } : {}),
       outputState: state ?? null,
       googleAmount: budget?.spendCap ? googleAmountOf(budget) : null,
       checkedAt: now,
-      ...(liftedThere
-        ? {
-            liftAmount: Math.max(row.amount, inGoogle ?? 0),
-            liftPeriod: periodKey,
-          }
-        : {}),
+      ...liftedThere,
     });
   }
   await recordEnforced(
@@ -812,6 +847,26 @@ interface Paused {
   currency?: string;
 }
 
+async function auditConsoleLift(
+  deps: NativeDeps,
+  projectId: string,
+  row: NativeCap,
+  lift: Partial<NativeCap>,
+) {
+  await deps.audit.append({
+    actor: ACTOR,
+    action: 'cap.native.lifted_in_google',
+    target: projectId,
+    dryRun: false,
+    details: {
+      serviceId: row.serviceId,
+      budget: row.budgetName,
+      amount: lift.liftAmount,
+      month: lift.liftPeriod,
+    },
+  });
+}
+
 /** The cap record follows what Google says: a paused service is a cap in force, none paused ends it. */
 async function recordEnforced(
   deps: NativeDeps,
@@ -845,7 +900,10 @@ async function recordEnforced(
   if (!enforced.length) {
     if (!inForce) return;
     // Lifted this month: it holds. Ended by Google with the month: it holds nothing.
-    const lifted = rows.some(r => r.outputState === 'AWAITING_NEXT_PERIOD');
+    const lifted = rows.some(
+      r =>
+        r.outputState === 'AWAITING_NEXT_PERIOD' && r.liftPeriod === periodKey,
+    );
     await deps.caps.save(
       {
         ...inForce,
@@ -949,10 +1007,18 @@ export function createNativeSpendCapProvider(deps: {
     for (const row of rows) {
       if (row.budgetName) found.set(row.budgetName, row.serviceId);
     }
+    // The recorded caps name their billing account: the lift asks for no more than that.
     const accounts = new Set(rows.map(r => r.billingAccountId));
-    const now = billingAccountIdOf((await deps.account(projectId)) ?? '');
+    const now = billingAccountIdOf(
+      (await deps.account(projectId).catch(() => undefined)) ?? '',
+    );
     if (now) accounts.add(now);
-    const installation = await deps.installation();
+    let installation = '';
+    try {
+      installation = await deps.installation();
+    } catch (e) {
+      return { found, unlisted: e };
+    }
     const marker = new Map(
       Object.keys(SPEND_CAP_SERVICES).map(s => [
         spendCapDisplayName(installation, s as ServiceId, projectId),
@@ -994,7 +1060,8 @@ export function createNativeSpendCapProvider(deps: {
       for (const s of kept?.services ?? []) {
         if (s.budget) budgets.set(s.budget, s.serviceId);
       }
-      const amountNow = await deps.capAmount(projectId);
+      // A policy that cannot be read does not stop a lift: the hold is then Google's amount.
+      const amountNow = await deps.capAmount(projectId).catch(() => null);
       const periodKey = billingMonth(deps.now());
       /**
        * Saved before the call, and only for what is paused: the service is then not armed again this billing month
@@ -1007,6 +1074,7 @@ export function createNativeSpendCapProvider(deps: {
         if (!row) return;
         await deps.records.save({
           ...row,
+          pauseLifted: true,
           liftAmount: Math.max(
             row.liftPeriod === periodKey ? row.liftAmount ?? 0 : 0,
             inGoogle,
