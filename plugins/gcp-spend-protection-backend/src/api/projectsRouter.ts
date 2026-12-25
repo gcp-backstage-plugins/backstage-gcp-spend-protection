@@ -52,6 +52,8 @@ import type { TransactionalWrites } from '../store/transactionalWrites';
 
 /** Who calls, and what they may do; built from `httpAuth`, `userInfo`, the catalog and `permissions` in plugin.ts. */
 export interface RequestAccess {
+  /** Who acts, for the audit log: the e-mail, or the user's entity reference while the catalog cannot say. */
+  actor?(req: express.Request): Promise<{ email: string }>;
   identify(req: express.Request): Promise<{ email: string; groups: string[] }>;
   isAllowed(
     req: express.Request,
@@ -871,20 +873,33 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         );
         return;
       }
-      const { who, isAdmin, projects } = await scope(req);
       const projectId = req.params.projectId;
-      const project = projects.find(p => p.projectId === projectId);
-      if (!project || !deps.enforcement) {
-        sendError(res, 404, 'NOT_FOUND', 'project not found');
-        return;
+      // FinOps lifts whatever else is down: no access resolver, inventory, directory or catalog is asked.
+      let isAdmin = canManage;
+      let who: { email: string };
+      if (canManage) {
+        who = await (deps.access.actor ?? deps.access.identify)(req);
+      } else {
+        const scoped = await scope(req);
+        who = scoped.who;
+        isAdmin = scoped.isAdmin;
+        const project = scoped.projects.find(p => p.projectId === projectId);
+        if (!project) {
+          sendError(res, 404, 'NOT_FOUND', 'project not found');
+          return;
+        }
+        if (!isAdmin && project.accessLevel === 'read') {
+          sendError(
+            res,
+            403,
+            'FORBIDDEN',
+            'configure access to this project is required',
+          );
+          return;
+        }
       }
-      if (!isAdmin && project.accessLevel === 'read') {
-        sendError(
-          res,
-          403,
-          'FORBIDDEN',
-          'configure access to this project is required',
-        );
+      if (!deps.enforcement) {
+        sendError(res, 404, 'NOT_FOUND', 'project not found');
         return;
       }
       if (!isAdmin && !(await deps.enforcement.ownerMayLift(projectId))) {

@@ -188,6 +188,17 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             const who = await identity.resolve(credentials);
             return { email: who.email, groups: who.userGroups };
           },
+          async actor(req) {
+            const credentials = await httpAuth.credentials(req, {
+              allow: ['user'],
+            });
+            try {
+              return { email: (await identity.resolve(credentials)).email };
+            } catch (e) {
+              logger.warn(`identity not resolved: ${errorSummary(e)}`);
+              return { email: credentials.principal.userEntityRef };
+            }
+          },
           async isAllowed(req, permission) {
             const credentials = await httpAuth.credentials(req, {
               allow: ['user'],
@@ -335,8 +346,9 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             },
             installation: installationLabel,
             account: async projectId =>
-              (await listInventory()).find(p => p.projectId === projectId)
-                ?.billingAccountId ?? config?.billingAccountId,
+              (await listInventory().catch(() => [])).find(
+                p => p.projectId === projectId,
+              )?.billingAccountId ?? config?.billingAccountId,
             now: () => new Date(),
           }),
           ...added,

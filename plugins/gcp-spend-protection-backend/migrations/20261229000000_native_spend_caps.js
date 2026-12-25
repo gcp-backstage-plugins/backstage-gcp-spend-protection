@@ -17,6 +17,10 @@ exports.up = async function up(knex) {
     // A lift: not armed again at or below this amount during its UTC month (a cap is never lifted before its month).
     t.decimal('lift_amount', 20, 4);
     t.string('lift_period', 7);
+    // Whether the lift of the current pause is already recorded: it is once, not each time it is seen.
+    t.boolean('pause_lifted').notNullable().defaultTo(false);
+    // The code of the last refusal to create the budget: a repeat of it writes no audit row.
+    t.string('refusal');
     // Runs that did not find a budget whose creation was not answered.
     t.integer('lost_runs').notNullable().defaultTo(0);
     t.primary(['project_id', 'service_id']);
