@@ -730,11 +730,9 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             // A cron, so nothing runs at start.
             frequency: { cron: '* * * * *' },
             timeout: { minutes: 5 },
-            fn: createLockedTask({
-              knex,
-              lockKey: `${GCP_SPEND_PROTECTION_PLUGIN_ID}:${FOLLOW_LIFTS_JOB}`,
-              logger,
-              run: async () => {
+            // No lock of its own: each lift takes its project's, and with nothing under way it only reads the caps.
+            fn: async () => {
+              try {
                 await followLifts({
                   knex,
                   store,
@@ -751,10 +749,10 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                   logger,
                   now: () => new Date(),
                 });
-                return 'succeeded';
-              },
-              describe: status => status,
-            }),
+              } catch (e) {
+                logger.error(`${FOLLOW_LIFTS_JOB}: ${errorSummary(e)}`);
+              }
+            },
           });
           const enforceAt = (cron: string) => ({
             id: ENFORCE_JOB,

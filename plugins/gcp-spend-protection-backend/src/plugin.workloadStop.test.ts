@@ -52,6 +52,8 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
     section?: object | null;
     environment?: string;
     labels?: Record<string, string>;
+    inventoryFails?: boolean;
+    finops?: boolean;
   }
   const mails: string[] = [];
 
@@ -112,6 +114,11 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
                 value: {
                   id: 'test',
                   listProjects: async () => [
+                    ...(options.inventoryFails
+                      ? (() => {
+                          throw new Error('down');
+                        })()
+                      : []),
                     {
                       projectId: PROJECT,
                       displayName: 'Project',
@@ -192,6 +199,7 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
               result: [
                 'gcp.spend.project.read',
                 'gcp.spend.project.configure',
+                ...(options.finops ? ['gcp.spend.admin.manage'] : []),
               ].includes(r.permission.name)
                 ? AuthorizeResult.ALLOW
                 : AuthorizeResult.DENY,
@@ -556,6 +564,16 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
     await run();
     expect((await lift()).status).toBe(202);
     expect((await view()).cap.status).toBe('lift_unconfirmed');
+  });
+
+  it('FinOps lifts while the inventory is down', async () => {
+    const google = workloads();
+    const before = await start(google);
+    await before.save();
+    await before.run();
+    const after = await start(google, { inventoryFails: true, finops: true });
+    expect((await after.lift()).status).toBe(200);
+    expect(vmStates(google).web).toBe('RUNNING');
   });
 
   it('a lift still works after the section is removed', async () => {
