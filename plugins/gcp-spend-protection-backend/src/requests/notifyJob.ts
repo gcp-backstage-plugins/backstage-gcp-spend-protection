@@ -44,7 +44,7 @@ const BATCH = 50;
 const ACTOR = `system:${SPEND_NOTIFY_JOB}`;
 /**
  * gcp-core error codes that a retry can never clear: the ITSM event is refused for good. Only `INVALID_REQUEST` counts.
- * Source (gcp-core commit pinned in `package.json`, 1c2392f): the bare code `INVALID_REQUEST` reaches the hook result
+ * Source (gcp-core commit pinned in `package.json`, 7f3f283): the bare code `INVALID_REQUEST` reaches the hook result
  * only from the trusted-field checks, `trusted()` of `plugins/gcp-core-node/src/itsm/real.ts` (`trustedField` of
  * `helpers/trustedFields.ts`: `plugin`, `action`, `projectId`, `actorEmail`), which refuse a value before any call.
  * An answer of the ITSM provider itself, a HTTP 400 included, arrives as `UPSTREAM_ERROR (HTTP 400)` (same file, the
