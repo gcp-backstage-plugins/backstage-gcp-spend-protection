@@ -303,10 +303,6 @@ describe('readSpendProtectionConfig', () => {
       ['mutationMode', { mutationMode: 'git' }],
       ['pacing.mode', { pacing: { mode: 'monthly' } }],
       [
-        'enforcement.defaultProvider',
-        { enforcement: { defaultProvider: 'unlink' } },
-      ],
-      [
         'environments.env-a.allowedCapModes',
         {
           environments: {
@@ -505,4 +501,52 @@ describe('gcpSpendProtection.budgets (#117)', () => {
     if (!r.configured) throw new Error('not configured');
     expect(r.issues.map(i => i.path)).toContain('gcpSpendProtection.budget');
   });
+});
+
+describe('a mistake in enforcement', () => {
+  const webhook = {
+    url: 'https://soar.example.com/hooks/cap',
+    allowedHosts: ['soar.example.com'],
+    signingSecret: 'x'.repeat(32),
+  };
+  const read = (enforcement: object) => {
+    const r = readSpendProtectionConfig({
+      enforcement: { defaultProvider: 'webhook', webhook, ...enforcement },
+    });
+    if (!r.configured) throw new Error('not configured');
+    return r;
+  };
+
+  it('says nothing when there is none', () => {
+    expect(read({}).config.enforcement.problems).toBeUndefined();
+  });
+
+  it.each([
+    ['maxCapsPerRun', { maxCapsPerRun: 0 }],
+    ['maxCapsPerRun', { maxCapsPerRun: 'five' }],
+    ['maxExportAgeHours', { maxExportAgeHours: 0 }],
+    ['scheduleCron', { scheduleCron: 5 }],
+    ['defaultProvider', { defaultProvider: 'unlink' }],
+    ['maxCapPerRun', { maxCapPerRun: 3 }],
+    ['webhook.signingSecret', { webhook: { ...webhook, signingSecret: 'x' } }],
+    [
+      'webhook.timeoutSeconds',
+      { webhook: { ...webhook, timeoutSeconds: 600 } },
+    ],
+  ])(
+    'names %s, stops nothing at start and keeps the webhook readable',
+    (key, over) => {
+      const r = read(over);
+      expect(r.issues.filter(i => i.fatal)).toEqual([]);
+      expect(r.config.enforcement.problems).toEqual([
+        `gcpSpendProtection.enforcement.${key}`,
+      ]);
+      expect(r.config.enforcement.webhook).toMatchObject({
+        url: webhook.url,
+        allowedHosts: webhook.allowedHosts,
+        signingSecret: expect.any(String),
+      });
+      expect(JSON.stringify(r.issues)).not.toContain('xxxx');
+    },
+  );
 });

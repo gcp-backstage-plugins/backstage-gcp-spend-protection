@@ -24,6 +24,7 @@ const ctx = {
   currency: 'EUR',
   triggerReason: 'billing export',
   dryRun: false,
+  signal: new AbortController().signal,
 };
 
 describe('isPublicAddress', () => {
@@ -168,6 +169,7 @@ describe('webhook provider', () => {
       provider().liftCap('demo-project-001', 'admin@example.com', {
         capId: 'cap-1',
         preState: { vms: ['a'] },
+        signal: ctx.signal,
       }),
     ).resolves.toEqual({ status: 'lifted', actions: [] });
     expect(JSON.parse(requests[0].body)).toEqual({
@@ -210,6 +212,21 @@ describe('webhook provider', () => {
       status: 'failed',
       nothingApplied: false,
       error: 'webhook did not answer in time',
+    });
+  });
+
+  it('gives up when the plugin signals its deadline, not knowing what the receiver did', async () => {
+    answer = () => {};
+    const abort = new AbortController();
+    const call = provider({ timeoutSeconds: 30 }).enforceCap({
+      ...ctx,
+      signal: abort.signal,
+    });
+    while (!requests.length) await new Promise(r => setTimeout(r, 10));
+    abort.abort();
+    await expect(call).resolves.toMatchObject({
+      status: 'failed',
+      nothingApplied: false,
     });
   });
 

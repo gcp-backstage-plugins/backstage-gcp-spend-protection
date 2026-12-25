@@ -108,6 +108,8 @@ export interface SpendSettings {
   enforcementProvider: string;
   /** Whether a hard cap is enforced on this installation; absent from an older backend, read as not. */
   hardCapEnforcement?: HardCapStatus;
+  /** Keys of `enforcement` that are wrong: no new cap meanwhile. */
+  enforcementProblems?: string[];
   /** Why the `budgets` configuration cannot be read: no budget is written until it is corrected. */
   budgetProblems?: string[];
   /** FinOps only: projects the `budgets` configuration names and that have no saved threshold. */

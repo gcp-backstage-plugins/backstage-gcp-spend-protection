@@ -73,12 +73,19 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 - 2026-12-25 · `enforcement.lift-in-shadow` · A cap the plugin really applied is lifted by calling the provider even
   when the plugin has gone back to shadow mode since: shadow mode must not keep a project stopped. Source: Agent proposal
   from #23, 2026-12-25. Status: proposed.
-- 2026-12-25 · `enforcement.after-lift` · A lifted cap is not applied again in the same month unless the cap amount
-  (threshold × (1 + margin)) rises; no cap is lifted automatically at a month change. Source: Agent proposal from #23,
+- 2026-12-25 · `enforcement.after-lift` · A lift holds, for the month of the cap and the month it is made in, until the
+  cap amount (threshold × (1 + margin)) is raised above what it was at the lift; once a lift is asked, no `enforce` is
+  sent again for that cap; no cap is lifted automatically at a month change. Source: Agent proposal from #23,
   2026-12-25. Status: proposed.
 - 2026-12-25 · `enforcement.limits` · Defaults: the billing export a cap is decided on holds a row exported within 24
   hours; at most 5 provider calls per run; 5 attempts per cap; a lift by a project owner (configure access) as well as by
-  FinOps (spec §4.1). Source: Agent proposal from #23, 2026-12-25. Status: proposed.
+  FinOps (spec §4.1), except where the environment is `hard_admin_only` or cannot be read (FinOps only). Source: Agent
+  proposal from #23, 2026-12-25. Status: proposed.
 - 2026-12-25 · `enforcement.webhook-contract` · The webhook is called only at a public address (no private endpoint, no
   HTTP proxy), on an allowed host, and signed with HMAC-SHA-256 besides the optional bearer of ADR 0003. An added
   provider's id starts with `custom-`. Source: Agent proposal from #23, 2026-12-25. Status: proposed.
+- 2026-12-25 · `enforcement.environment` · A hard cap is applied only when gcp-core's inventory gives the project, at
+  the moment of the decision, the environment its policy was saved in, and that environment allows a hard cap; the
+  stored margin is held to today's maximum. Source: Agent proposal from the review of #122, 2026-12-25. Status:
+  proposed.
+

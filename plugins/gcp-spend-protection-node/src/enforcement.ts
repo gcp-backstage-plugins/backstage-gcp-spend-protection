@@ -33,6 +33,8 @@ export interface SpendCapContext {
   triggerReason: string;
   /** Always false: in shadow mode the plugin records the cap and calls no provider. */
   dryRun: boolean;
+  /** Aborted at the deadline of the call: stop what is not done yet. See `GcpSpendEnforcementProvider`. */
+  signal: AbortSignal;
 }
 
 /** @public */
@@ -55,6 +57,8 @@ export interface LiftCapContext {
   capId: string;
   /** What `enforceCap` returned; absent when its answer was lost. */
   preState?: PreCapState;
+  /** Aborted at the deadline of the call. */
+  signal: AbortSignal;
 }
 
 /** @public */
@@ -66,6 +70,16 @@ export interface LiftCapResult {
 
 /**
  * A way to stop a project's spend and to start it again. It never unlinks billing (spec §5.3).
+ *
+ * The contract, which the plugin relies on (README of this package):
+ *
+ * - `capId` is the idempotency key: `enforceCap` acts once per `capId`, however often it is asked.
+ * - Once `liftCap` was called for a `capId`, an `enforceCap` of that `capId`, late or still running, stops nothing.
+ *   The plugin never sends one again.
+ * - `liftCap` is safe to repeat, and also asked for a cap that stopped nothing. It answers `lifted` only once the
+ *   project runs again.
+ * - A call has a deadline (90 seconds), signalled by `signal`: past it the plugin no longer waits, reads the cap as
+ *   not confirmed, and a provider should stop. An `enforced` that arrives later is still recorded.
  *
  * @public
  */

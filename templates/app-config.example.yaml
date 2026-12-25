@@ -110,6 +110,7 @@ gcpSpendProtection:
     defaultProvider: gcp-native-spend-cap
     # gcp-native-spend-cap and reversible-workload-stop are not built yet: with them nothing is stopped, and the page
     # says so. webhook, dry-run and custom-<name> (added by a module) work today. Needs billingExport.enabled.
+    # A mistake in this section does not stop the backend: no new cap until it is corrected, lifts keep working.
     # maxExportAgeHours: 24 # an export older than this caps nothing
     # maxCapsPerRun: 5
     # scheduleCron: '35 */2 * * *'

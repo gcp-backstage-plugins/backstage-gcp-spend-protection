@@ -15,7 +15,8 @@ import {
   capAmountOf,
   DEFAULT_MAX_EXPORT_AGE_HOURS,
   ENFORCEMENT_CHECK_KEY,
-  environmentAllowsHardCap,
+  environmentGapNow,
+  EnforcementDeps,
   StoredCheck,
 } from './enforceJob';
 import { availableProvider, ProviderRegistry } from './providers';
@@ -43,10 +44,16 @@ export interface EnforcementView {
     policies: ProjectPolicy[],
     projectIds: string[],
   ): Promise<Map<string, ProjectCapView>>;
+  /** Key paths of `enforcement` that are wrong: no new cap meanwhile. */
+  problems(): readonly string[];
+  /** Whether someone who is not FinOps may lift: not where the environment is `hard_admin_only`, or not known. */
+  ownerMayLift(projectId: string): Promise<boolean>;
 }
 
 export function createEnforcementView(deps: {
-  store: Pick<SpendStore, 'getState'>;
+  store: Pick<SpendStore, 'getState' | 'getPolicy'>;
+  environmentOf: EnforcementDeps['environmentOf'];
+  logger: EnforcementDeps['logger'];
   caps: Pick<CapStore, 'list'>;
   /** Undefined without a configuration: nothing is enforced. */
   config: SpendProtectionConfig | undefined;
@@ -64,6 +71,7 @@ export function createEnforcementView(deps: {
       billingExport: !!config?.billingExport.enabled,
       simulatedSpend: deps.simulatedSpend,
       provider: { id, ready: !!availableProvider(deps.providers, id) },
+      configurationProblem: !!config?.enforcement.problems,
       check: check && {
         checkedAt: new Date(check.checkedAt),
         refused: check.refused,
@@ -76,6 +84,25 @@ export function createEnforcementView(deps: {
   };
   const defaultProvider = config?.enforcement.defaultProvider ?? 'dry-run';
   return {
+    problems: () => config?.enforcement.problems ?? [],
+    async ownerMayLift(projectId) {
+      const saved = (await deps.store.getPolicy(projectId))?.environment;
+      let current: string | undefined;
+      try {
+        current = await deps.environmentOf(projectId);
+      } catch {
+        return false;
+      }
+      const adminOnly = (name: string | null | undefined) =>
+        !!name &&
+        config?.environments[name]?.allowedCapModes === 'hard_admin_only';
+      return (
+        !!current &&
+        !!config?.environments[current] &&
+        !adminOnly(current) &&
+        !adminOnly(saved)
+      );
+    },
     async installation() {
       return hardCapStatus((await read()).of(defaultProvider));
     },
@@ -84,6 +111,19 @@ export function createEnforcementView(deps: {
       const { periodKey } = monthProgress(now);
       const all = projectIds.length ? await deps.caps.list(projectIds) : [];
       const byId = new Map(policies.map(p => [p.projectId, p]));
+      const gaps = new Map(
+        await Promise.all(
+          policies
+            .filter(p => p.capMode === 'HARD')
+            .map(
+              async p =>
+                [
+                  p.projectId,
+                  await environmentGapNow(deps, config, p),
+                ] as const,
+            ),
+        ),
+      );
       return new Map(
         projectIds.map(id => {
           const records = all.filter(c => c.projectId === id);
@@ -91,15 +131,13 @@ export function createEnforcementView(deps: {
             capInForce(records) ??
             records.filter(c => c.periodKey === periodKey).pop();
           const policy = byId.get(id);
-          const capAmount = policy && capAmountOf(policy);
+          const capAmount = policy && capAmountOf(policy, config);
           // A cap in force is shown as such whatever the policy says now.
           const hardCap =
             policy && (policy.capMode === 'HARD' || capInForce(records))
               ? hardCapStatus({
-                  ...of(policy.enforcementProvider ?? defaultProvider),
-                  environmentAllows:
-                    !!config &&
-                    environmentAllowsHardCap(config, policy.environment),
+                  ...of(defaultProvider),
+                  environmentGap: gaps.get(id),
                   currencyMismatch: !!check?.currencyMismatch.includes(id),
                   crossing: {
                     records,

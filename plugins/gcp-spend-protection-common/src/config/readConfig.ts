@@ -90,6 +90,8 @@ export interface SpendProtectionConfig {
     /** Most provider calls of one run of the job (default 5). */
     maxCapsPerRun?: number;
     scheduleCron?: string;
+    /** Key paths of the section that are wrong: no new cap while there is one. Absent: none. */
+    problems?: string[];
     webhook?: {
       url?: string;
       /** Exact host names the url may name. Empty: the webhook provider is not available. */
@@ -326,35 +328,37 @@ const notificationsSchema = z.object({
   itsm: bool(false),
 });
 
-const enforcementSchema = z.object({
-  defaultProvider: z
-    .union([
-      z.enum(ENFORCEMENT_PROVIDER_IDS),
-      z.custom<`custom-${string}`>(
-        v => typeof v === 'string' && CUSTOM_PROVIDER_ID.test(v),
-      ),
-    ])
-    .default('gcp-native-spend-cap'),
+const defaultProviderSchema = z
+  .union([
+    z.enum(ENFORCEMENT_PROVIDER_IDS),
+    z.custom<`custom-${string}`>(
+      v => typeof v === 'string' && CUSTOM_PROVIDER_ID.test(v),
+    ),
+  ])
+  .default('gcp-native-spend-cap');
+
+/** Each key of `enforcement` is read on its own: a mistake in one never takes the webhook, hence the lifts, with it. */
+const enforcementKeys = {
   maxExportAgeHours: configNumber(24, { min: 1 }).optional(),
   maxCapsPerRun: configNumber(5, { min: 1, int: true }).optional(),
   scheduleCron: z.string().min(1).optional(),
-  webhook: z
-    .object({
-      url: z.string().url().startsWith('https://').optional(),
-      allowedHosts: z
-        .array(
-          z
-            .string()
-            .min(1)
-            .transform(h => h.toLowerCase()),
-        )
-        .optional(),
-      signingSecret: z.string().min(32).optional(),
-      bearerToken: z.string().min(1).optional(),
-      timeoutSeconds: configNumber(10, { min: 1, max: 60 }).optional(),
-    })
+};
+const webhookKeys = {
+  url: z.string().url().startsWith('https://').optional(),
+  allowedHosts: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .transform(h => h.toLowerCase()),
+    )
     .optional(),
-});
+  signingSecret: z.string().min(1).optional(),
+  bearerToken: z.string().min(1).optional(),
+  timeoutSeconds: configNumber(10, { min: 1, max: 60 }).optional(),
+};
+/** Below this the signature is too weak for new caps; the key still signs a lift. */
+const MIN_SIGNING_SECRET = 32;
 
 const contactsSchema = z.object({
   /** Project the Cloud Monitoring notification channels are created in. */
@@ -399,6 +403,74 @@ const valueAt = (input: unknown, path: readonly PropertyKey[]): unknown =>
     input,
   );
 
+function readEnforcement(
+  raw: unknown,
+  issues: ConfigIssue[],
+): SpendProtectionConfig['enforcement'] {
+  const problems: string[] = [];
+  // Never fatal: the backend starts, lifts keep working, and no new cap is applied until it is corrected.
+  const problem = (path: string, message: string) => {
+    problems.push(`${ROOT}.${path}`);
+    issues.push({ path: `${ROOT}.${path}`, message });
+  };
+  const object = (value: unknown, path: string): Record<string, unknown> => {
+    if (value === undefined || value === null) return {};
+    if (isObject(value)) return value;
+    problem(path, 'must be an object');
+    return {};
+  };
+  const read = (
+    source: Record<string, unknown>,
+    path: string,
+    keys: Record<string, z.ZodType>,
+    nested: string[] = [],
+  ) => {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(source)) {
+      if (!(key in keys) && !nested.includes(key)) {
+        problem(`${path}.${key}`, 'unknown key');
+      }
+    }
+    for (const [key, schema] of Object.entries(keys)) {
+      const r = schema.safeParse(source[key]);
+      // The message names the key, never the value.
+      if (!r.success) problem(`${path}.${key}`, 'invalid value');
+      else if (r.data !== undefined) out[key] = r.data;
+    }
+    return out;
+  };
+  const section = object(raw, 'enforcement');
+  const provider = defaultProviderSchema.safeParse(section.defaultProvider);
+  if (!provider.success) {
+    problem('enforcement.defaultProvider', 'is not one of the allowed values');
+  }
+  const own = read(section, 'enforcement', enforcementKeys, [
+    'defaultProvider',
+    'webhook',
+  ]);
+  let webhook: SpendProtectionConfig['enforcement']['webhook'];
+  if (section.webhook !== undefined) {
+    webhook = read(
+      object(section.webhook, 'enforcement.webhook'),
+      'enforcement.webhook',
+      webhookKeys,
+    );
+    const secret = webhook?.signingSecret;
+    if (secret && secret.length < MIN_SIGNING_SECRET) {
+      problem(
+        'enforcement.webhook.signingSecret',
+        `must hold at least ${MIN_SIGNING_SECRET} characters`,
+      );
+    }
+  }
+  return {
+    ...own,
+    defaultProvider: provider.success ? provider.data : 'dry-run',
+    ...(webhook ? { webhook } : {}),
+    ...(problems.length ? { problems } : {}),
+  };
+}
+
 /** @public */
 export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
   if (raw === undefined || raw === null) return { configured: false };
@@ -413,9 +485,7 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
       const badType =
         i.code === 'invalid_type' && expected in STRICT_TYPE_MESSAGE && present;
       // An unknown enum value (mode, cap modes, provider…) never falls back to a default: it could be the permissive one.
-      // A provider id that is neither built in nor `custom-…` is a union failure.
-      const badEnum =
-        (i.code === 'invalid_value' || i.code === 'invalid_union') && present;
+      const badEnum = i.code === 'invalid_value' && present;
       const fatal = badType || badEnum;
       let message = issueMessage(i);
       if (badType) message = STRICT_TYPE_MESSAGE[expected];
@@ -531,9 +601,7 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
     finopsRecipients: [],
     itsm: false,
   });
-  const enforcement = parse('enforcement', enforcementSchema, {
-    defaultProvider: 'dry-run' as const,
-  });
+  const enforcement = readEnforcement(section.enforcement, issues);
 
   const environments: Record<string, EnvironmentPolicy> = {};
   const rawEnvs = section.environments ?? {};

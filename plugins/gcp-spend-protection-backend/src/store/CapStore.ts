@@ -19,10 +19,13 @@ export interface Cap extends CapRecord {
   updatedAt: Date;
   liftedAt: Date | null;
   liftedBy: string | null;
+  liftRequestedAt?: Date | null;
+  heldUpTo?: number | null;
+  unanswered?: boolean;
 }
 
 export interface EnforcementLogEntry {
-  action: 'enforce' | 'lift' | 'release';
+  action: 'enforce' | 'lift_requested' | 'lift' | 'release';
   status: string;
   actor: string;
   actions: string[];
@@ -60,6 +63,9 @@ const toCap = (r: any): Cap => ({
   updatedAt: date(r.updated_at)!,
   liftedAt: date(r.lifted_at),
   liftedBy: r.lifted_by,
+  liftRequestedAt: date(r.lift_requested_at),
+  heldUpTo: r.held_up_to === null ? null : num(r.held_up_to),
+  unanswered: r.unanswered,
 });
 
 const logRow = (cap: Cap, e: EnforcementLogEntry, at: Date) => ({
@@ -109,6 +115,9 @@ export function createCapStore(knex: Knex): CapStore {
           updated_at: cap.updatedAt,
           lifted_at: cap.liftedAt,
           lifted_by: cap.liftedBy,
+          lift_requested_at: cap.liftRequestedAt ?? null,
+          held_up_to: cap.heldUpTo ?? null,
+          unanswered: cap.unanswered ?? false,
         };
         await trx('spend_caps').insert(row).onConflict('id').merge();
         const capped = cap.status === 'enforced';

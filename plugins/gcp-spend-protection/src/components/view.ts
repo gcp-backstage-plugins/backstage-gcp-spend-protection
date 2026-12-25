@@ -76,6 +76,10 @@ const NOT_ENFORCED: Record<string, string> = {
   provider_unavailable: 'the enforcement provider is not available',
   dry_run_provider: 'the enforcement provider is a dry run',
   environment: 'the environment does not allow a hard cap',
+  environment_changed:
+    'the environment of the project changed since the cap was saved; save it again',
+  environment_unknown: 'the environment of the project cannot be read',
+  configuration: 'the enforcement configuration has a mistake',
   currency: 'the billing export is in another currency',
   not_checked: 'the billing export has not been read yet',
   stale_export: 'the billing export is out of date or could not be read',

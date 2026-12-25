@@ -36,12 +36,26 @@ describeWithPostgres('hard caps of the started plugin', () => {
   afterAll(async () => drop?.());
 
   async function start(
-    opts: { provider?: string; permissions?: string[] } = {},
+    opts: {
+      provider?: string;
+      permissions?: string[];
+      level?: 'read' | 'configure';
+      core?: Record<string, unknown>;
+      environment?: () => string;
+      capModes?: string;
+      enforcement?: object;
+      reversible?: boolean;
+      providerId?: string;
+    } = {},
   ) {
     const tasks = new Map<string, () => Promise<void>>();
     const lifted: unknown[] = [];
+    const enforced: unknown[] = [];
     const scheduler = mockServices.scheduler.mock();
     scheduler.scheduleTask.mockImplementation(async task => {
+      // As Backstage's scheduler does when it stores a task (its settings schema refuses the cadence).
+      const { cron } = task.frequency as { cron?: string };
+      if (cron === 'soon') throw new Error('Invalid cron');
       tasks.set(task.id, task.fn as () => Promise<void>);
     });
     const bigQuery = createSimulatedBigQueryReader([
@@ -68,13 +82,16 @@ describeWithPostgres('hard caps of the started plugin', () => {
           deps: { enforcement: gcpSpendEnforcementExtensionPoint },
           async init({ enforcement }) {
             enforcement.addProvider({
-              id: 'custom-test',
-              reversible: true,
-              enforceCap: async () => ({
-                status: 'enforced',
-                actions: [],
-                preState: ['vm-1'],
-              }),
+              id: opts.providerId ?? 'custom-test',
+              reversible: (opts.reversible ?? true) as true,
+              enforceCap: async ctx => {
+                enforced.push(ctx);
+                return {
+                  status: 'enforced',
+                  actions: [],
+                  preState: ['vm-1'],
+                };
+              },
               liftCap: async (_projectId, actor, context) => {
                 lifted.push({ actor, preState: context.preState });
                 return { status: 'lifted', actions: [] };
@@ -105,12 +122,27 @@ describeWithPostgres('hard caps of the started plugin', () => {
                   displayName: 'Project',
                   environment: 'dev',
                   labels: {},
-                  grants: [{ principal: OWNER, level: 'configure' as const }],
+                  grants: [
+                    { principal: OWNER, level: opts.level ?? 'configure' },
+                  ],
                 },
               ],
             });
             return Object.create(core, {
               projects: { value: projects },
+              inventory: {
+                value: {
+                  id: 'test',
+                  listProjects: async () => [
+                    {
+                      projectId: PROJECT,
+                      displayName: 'Project',
+                      environment: opts.environment?.() ?? 'dev',
+                      labels: {},
+                    },
+                  ],
+                },
+              },
               clients: { value: { ...core.clients, bigQuery } },
               settings: {
                 value: {
@@ -118,6 +150,7 @@ describeWithPostgres('hard caps of the started plugin', () => {
                   clientsMode: 'google',
                   shadowMode: false,
                   gitopsProvider: 'gitlab',
+                  ...opts.core,
                 },
               },
             });
@@ -138,19 +171,20 @@ describeWithPostgres('hard caps of the started plugin', () => {
               environments: {
                 prod: {
                   maxSelfServiceThreshold: 5000,
-                  allowedCapModes: 'soft_or_hard',
+                  allowedCapModes: opts.capModes ?? 'soft_or_hard',
                 },
                 dev: {
                   maxSelfServiceThreshold: 5000,
-                  allowedCapModes: 'soft_or_hard',
+                  allowedCapModes: opts.capModes ?? 'soft_or_hard',
                 },
                 staging: {
                   maxSelfServiceThreshold: 5000,
-                  allowedCapModes: 'soft_or_hard',
+                  allowedCapModes: opts.capModes ?? 'soft_or_hard',
                 },
               },
               enforcement: {
                 defaultProvider: opts.provider ?? 'custom-test',
+                ...opts.enforcement,
               },
             },
           },
@@ -180,7 +214,7 @@ describeWithPostgres('hard caps of the started plugin', () => {
         }).factory,
       ],
     });
-    return { server, tasks, lifted };
+    return { server, tasks, lifted, enforced };
   }
 
   it('caps, says so, and lifts with the state the provider returned', async () => {
@@ -224,7 +258,9 @@ describeWithPostgres('hard caps of the started plugin', () => {
       { projectId: PROJECT, cap: { status: 'lifted' } },
     ]);
     expect(lifted).toEqual([{ actor: OWNER, preState: ['vm-1'] }]);
-    expect((await lift().send({})).body.error.code).toBe('NOT_CAPPED');
+    // Asked again, the provider is asked again.
+    expect((await lift().send({})).status).toBe(200);
+    expect(lifted).toHaveLength(2);
     expect(await view()).toMatchObject({
       hardCap: { enforced: false, reason: 'lifted' },
       policy: { isCapped: false },
@@ -236,6 +272,7 @@ describeWithPostgres('hard caps of the started plugin', () => {
     );
     expect(audit.map(r => r.action).sort()).toEqual([
       'cap.enforce',
+      'cap.lift',
       'cap.lift',
     ]);
   });
@@ -259,9 +296,124 @@ describeWithPostgres('hard caps of the started plugin', () => {
     ).toEqual({ enforced: false, reason: 'provider_unavailable' });
   });
 
-  it('does not start on a custom provider no module adds', async () => {
-    await expect(start({ provider: 'custom-tset' })).rejects.toThrow(
-      /which no module adds/,
+  const save = (server: any) =>
+    request(server).put(`${BASE}/projects/${PROJECT}/policy`).set(AUTH).send({
+      monthlyThreshold: 500,
+      capMode: 'HARD',
+      hardCapMarginPct: 20,
+      hardCapConfirmed: true,
+    });
+  const projectOf = async (server: any) =>
+    (await request(server).get(`${BASE}/projects/${PROJECT}`).set(AUTH)).body
+      .project;
+  const settingsOf = async (server: any) =>
+    (await request(server).get(`${BASE}/settings`).set(AUTH)).body;
+  const reset = async () => {
+    if (await knex.schema.hasTable('spend_caps')) {
+      await knex('spend_caps').del();
+      await knex('spend_project_policies').del();
+    }
+  };
+
+  it.each([
+    ['gcp-core is in shadow mode', { shadowMode: true }, 'shadow'],
+    [
+      'gcp-core clients are simulated',
+      { clientsMode: 'simulated' },
+      'simulated_spend',
+    ],
+  ])('calls no provider when %s', async (_n, core, reason) => {
+    await reset();
+    const t = await start({ core });
+    expect((await save(t.server)).status).toBe(200);
+    await t.tasks.get('enforce-caps')!();
+    expect(t.enforced).toEqual([]);
+    expect((await projectOf(t.server)).hardCap).toEqual({
+      enforced: false,
+      reason,
+    });
+  });
+
+  it('refuses a lift with read access to the project only', async () => {
+    const t = await start({ level: 'read' });
+    const res = await request(t.server)
+      .post(`${BASE}/projects/${PROJECT}/lift-cap`)
+      .set(AUTH)
+      .send({});
+    expect(res.status).toBe(403);
+    expect(res.body.error.message).toBe(
+      'configure access to this project is required',
+    );
+  });
+
+  it('caps nothing, and says why, once the environment of the project has changed', async () => {
+    await reset();
+    let environment = 'dev';
+    const t = await start({ environment: () => environment });
+    await save(t.server);
+    environment = 'prod';
+    await t.tasks.get('enforce-caps')!();
+    expect(t.enforced).toEqual([]);
+    expect((await projectOf(t.server)).hardCap).toEqual({
+      enforced: false,
+      reason: 'environment_changed',
+    });
+  });
+
+  it('keeps the lift to FinOps where the environment is hard_admin_only', async () => {
+    await reset();
+    await start(); // the tables
+    const owner = await start({ capModes: 'hard_admin_only' });
+    const lift = (server: any) =>
+      request(server)
+        .post(`${BASE}/projects/${PROJECT}/lift-cap`)
+        .set(AUTH)
+        .send({});
+    const refused = await lift(owner.server);
+    expect([refused.status, refused.body.error.message]).toEqual([
+      403,
+      'gcp.spend.admin.manage is required to lift a cap in this environment',
+    ]);
+    const admin = await start({
+      capModes: 'hard_admin_only',
+      permissions: [
+        'gcp.spend.project.read',
+        'gcp.spend.project.configure',
+        'gcp.spend.admin.manage',
+      ],
+    });
+    expect((await lift(admin.server)).body.error.code).toBe('NOT_CAPPED');
+  });
+
+  it.each([
+    ['a custom provider no module adds', { provider: 'custom-tset' }],
+    ['no cap per run', { enforcement: { maxCapsPerRun: 0 } }],
+    ['a schedule that is none', { enforcement: { scheduleCron: 'soon' } }],
+  ])('starts with %s, caps nothing and names the key', async (_n, opts) => {
+    await reset();
+    const t = await start(opts);
+    const settings = await settingsOf(t.server);
+    expect(settings.hardCapEnforcement).toEqual({
+      enforced: false,
+      reason: 'configuration',
+    });
+    expect(settings.enforcementProblems).toEqual([
+      expect.stringMatching(/^gcpSpendProtection\.enforcement\./),
+    ]);
+    await save(t.server);
+    await t.tasks.get('enforce-caps')!();
+    expect(t.enforced).toEqual([]);
+  });
+
+  it('refuses a module that would take the id of a built-in provider', async () => {
+    await expect(start({ providerId: 'webhook' })).rejects.toThrow(
+      /starts with 'custom-'/,
+    );
+  });
+
+  it('refuses a provider that is not reversible', async () => {
+    await expect(start({ reversible: false })).rejects.toThrow(
+      /is not reversible/,
     );
   });
 });

@@ -3,6 +3,8 @@
  * whether a hard cap can be shown as enforced.
  */
 
+import { monthProgress } from './pacing';
+
 /**
  * State of a cap record. `applying`: claimed, the provider's answer not recorded (lost, or the replica stopped).
  * `unknown`: the provider may or may not have acted. `failed`: nothing was applied. `dry_run`: nothing was asked to
@@ -30,6 +32,11 @@ export interface CapRecord {
   shadow: boolean;
   attempts: number;
   nextAttemptAt: Date | null;
+  /** A lift was asked: `enforce` is never sent again for this record. */
+  liftRequestedAt?: Date | null;
+  liftedAt?: Date | null;
+  /** The cap amount of the policy when it was lifted, if higher than the record's: the lift holds up to it. */
+  heldUpTo?: number | null;
 }
 
 /** What to do for a project whose spend reached its cap amount. @public */
@@ -49,8 +56,26 @@ export function capInForce<R extends CapRecord>(
 }
 
 /**
+ * Whether a lift holds a crossing: a cap of this month, or one lifted this month whatever its month, is not put back
+ * unless the cap amount is raised above what it was at the lift.
+ */
+function liftHolds(
+  records: readonly CapRecord[],
+  periodKey: string,
+  capAmount: number,
+): boolean {
+  return records.some(
+    r =>
+      r.status === 'lifted' &&
+      (r.periodKey === periodKey ||
+        (!!r.liftedAt && monthProgress(r.liftedAt).periodKey === periodKey)) &&
+      Math.max(r.capAmount, r.heldUpTo ?? 0) >= capAmount,
+  );
+}
+
+/**
  * One cap per crossing. A project holds at most one record in force; a crossing (month and cap amount) has at most one
- * record; a lifted cap is not put back in the same month unless the cap amount rose.
+ * record; a lift holds (see `liftHolds`); a record whose lift was asked is never sent to a provider again.
  *
  * @public
  */
@@ -66,6 +91,9 @@ export function planCap<R extends CapRecord>(args: {
   const { records, periodKey, capAmount, provider, now } = args;
   const none = { action: 'none' } as const;
   const retry = (record: R): CapPlan<R> =>
+    record.liftRequestedAt ||
+    // A provider was asked about it: shadow mode leaves it as it is.
+    (args.shadow && !record.shadow) ||
     record.attempts >= args.maxAttempts ||
     (record.nextAttemptAt && record.nextAttemptAt > now)
       ? none
@@ -81,18 +109,43 @@ export function planCap<R extends CapRecord>(args: {
       ? retry(held)
       : none;
   }
+  if (liftHolds(records, periodKey, capAmount)) return none;
   const month = records.filter(r => r.periodKey === periodKey);
-  if (month.some(r => r.status === 'lifted' && r.capAmount >= capAmount)) {
-    return none;
-  }
   const same = month.find(r => r.capAmount === capAmount);
   if (!same) return { action: 'create' };
   if (same.status === 'failed') return retry(same);
   if (same.status !== 'dry_run' || args.shadow) return none;
   // Recorded without acting: applied once shadow mode is off, or once another provider is chosen.
-  return same.shadow || same.provider !== provider
+  return (same.shadow || same.provider !== provider) && !same.liftRequestedAt
     ? { action: 'retry', record: same }
     : none;
+}
+
+/** Why the environment of a project keeps the plugin from capping it. @public */
+export type EnvironmentGap =
+  | 'environment'
+  | 'environment_changed'
+  | 'environment_unknown';
+
+/**
+ * The environment of the project at the moment of the decision, against the one its policy was saved in and what the
+ * configuration says of it now. Null: a hard cap may be applied.
+ *
+ * @public
+ */
+export function environmentGate(args: {
+  saved: string | null;
+  /** Undefined when it cannot be read. */
+  current: string | undefined;
+  environments: Readonly<Record<string, { allowedCapModes: string }>>;
+}): EnvironmentGap | null {
+  const { saved, current, environments } = args;
+  if (!current) return 'environment_unknown';
+  if (saved !== current) return 'environment_changed';
+  return Object.prototype.hasOwnProperty.call(environments, current) &&
+    environments[current].allowedCapModes !== 'soft_only'
+    ? null
+    : 'environment';
 }
 
 /** Why a hard cap is not enforced. @public */
@@ -102,7 +155,8 @@ export type HardCapGap =
   | 'simulated_spend'
   | 'provider_unavailable'
   | 'dry_run_provider'
-  | 'environment'
+  | EnvironmentGap
+  | 'configuration'
   | 'currency'
   | 'not_checked'
   | 'stale_export'
@@ -134,8 +188,10 @@ export function hardCapStatus(args: {
   /** gcp-core's clients are simulated: the spend read is not real. */
   simulatedSpend: boolean;
   provider: { id: string; ready: boolean };
-  /** False: the project's environment does not allow a hard cap any more. */
-  environmentAllows?: boolean;
+  /** Why the project's environment, read now, keeps it from being capped. */
+  environmentGap?: EnvironmentGap | null;
+  /** A mistake in `enforcement`: no new cap. */
+  configurationProblem?: boolean;
   /** The billing export's currency is not the policy's. */
   currencyMismatch?: boolean;
   check: EnforcementCheck | undefined;
@@ -154,12 +210,13 @@ export function hardCapStatus(args: {
   const held = capInForce(records);
   if (held?.status === 'enforced') return { enforced: true };
   if (held) return gap('cap_unconfirmed');
+  if (args.configurationProblem) return gap('configuration');
   if (args.shadowMode) return gap('shadow');
   if (!args.billingExport) return gap('no_billing_export');
   if (args.simulatedSpend) return gap('simulated_spend');
   if (!args.provider.ready) return gap('provider_unavailable');
   if (args.provider.id === 'dry-run') return gap('dry_run_provider');
-  if (args.environmentAllows === false) return gap('environment');
+  if (args.environmentGap) return gap(args.environmentGap);
   if (args.currencyMismatch) return gap('currency');
   const age = args.check
     ? args.now.getTime() - args.check.checkedAt.getTime()
@@ -169,8 +226,17 @@ export function hardCapStatus(args: {
   if (args.crossing) {
     const { periodKey, capAmount } = args.crossing;
     const month = records.filter(r => r.periodKey === periodKey);
-    if (month.some(r => r.status === 'lifted' && r.capAmount >= capAmount)) {
-      return gap('lifted');
+    if (liftHolds(records, periodKey, capAmount)) return gap('lifted');
+    // The provider was asked while active and stopped nothing.
+    if (
+      month.some(
+        r =>
+          r.status === 'dry_run' &&
+          !r.shadow &&
+          r.provider === args.provider.id,
+      )
+    ) {
+      return gap('dry_run_provider');
     }
     if (month.some(r => r.status === 'failed' && r.capAmount === capAmount)) {
       return gap('cap_failed');

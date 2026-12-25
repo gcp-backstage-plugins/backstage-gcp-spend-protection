@@ -1,4 +1,9 @@
-import { CapRecord, hardCapStatus, planCap } from './enforcement';
+import {
+  CapRecord,
+  environmentGate,
+  hardCapStatus,
+  planCap,
+} from './enforcement';
 
 const now = new Date('2026-11-16T12:00:00Z');
 const cap = (over: Partial<CapRecord> = {}): CapRecord => ({
@@ -76,6 +81,40 @@ describe('planCap: one cap per crossing', () => {
     });
   });
 
+  it.each(['applying', 'unknown', 'failed'] as const)(
+    'never asks to enforce a %s record again once its lift was asked',
+    status => {
+      expect(plan([cap({ status, liftRequestedAt: now })])).toEqual({
+        action: 'none',
+      });
+    },
+  );
+
+  it('holds the lift of an earlier month through the month it was made in, until the cap amount is raised', () => {
+    const old = cap({
+      periodKey: '2026-10',
+      status: 'lifted',
+      liftedAt: now,
+    });
+    expect(plan([old])).toEqual({ action: 'none' });
+    expect(plan([old], { capAmount: 121 })).toEqual({ action: 'create' });
+    expect(plan([old], { periodKey: '2026-12' })).toEqual({
+      action: 'create',
+    });
+  });
+
+  it('holds up to the cap amount the policy had when it was lifted', () => {
+    const lifted = cap({ status: 'lifted', liftedAt: now, heldUpTo: 240 });
+    expect(plan([lifted], { capAmount: 240 })).toEqual({ action: 'none' });
+    expect(plan([lifted], { capAmount: 241 })).toEqual({ action: 'create' });
+  });
+
+  it('does not turn a record a provider was asked about into a shadow one', () => {
+    expect(plan([cap({ status: 'failed' })], { shadow: true })).toEqual({
+      action: 'none',
+    });
+  });
+
   it('records a shadow crossing once, and applies it when the plugin turns active', () => {
     const dry = cap({ status: 'dry_run', shadow: true });
     expect(plan([dry], { shadow: true })).toEqual({ action: 'none' });
@@ -120,7 +159,10 @@ describe('hardCapStatus: a hard cap is never read as active when nothing enforce
       },
     ],
     ['stale_export', { check: { checkedAt: now, refused: 'stale_export' } }],
-    ['environment', { environmentAllows: false }],
+    ['environment', { environmentGap: 'environment' }],
+    ['environment_changed', { environmentGap: 'environment_changed' }],
+    ['environment_unknown', { environmentGap: 'environment_unknown' }],
+    ['configuration', { configurationProblem: true }],
     ['currency', { currencyMismatch: true }],
   ])('is not enforced: %s', (reason, over) => {
     expect(hardCapStatus({ ...ok, ...(over as object) })).toEqual({
@@ -143,6 +185,19 @@ describe('hardCapStatus: a hard cap is never read as active when nothing enforce
     ).toEqual({ enforced: false, reason });
   });
 
+  it('a provider that answered dry_run while active stops nothing', () => {
+    expect(
+      hardCapStatus({
+        ...ok,
+        crossing: {
+          records: [cap({ status: 'dry_run' })],
+          periodKey: '2026-11',
+          capAmount: 120,
+        },
+      }),
+    ).toEqual({ enforced: false, reason: 'dry_run_provider' });
+  });
+
   it('a cap in force is enforced, also when the plugin went back to shadow since', () => {
     expect(
       hardCapStatus({
@@ -151,5 +206,26 @@ describe('hardCapStatus: a hard cap is never read as active when nothing enforce
         crossing: { records: [cap()], periodKey: '2026-11', capAmount: 120 },
       }),
     ).toEqual({ enforced: true });
+  });
+});
+
+describe('environmentGate: the environment of the moment decides', () => {
+  const environments = {
+    dev: { allowedCapModes: 'soft_or_hard' as const },
+    prod: { allowedCapModes: 'soft_only' as const },
+  };
+  const gate = (saved: string | null, current: string | undefined) =>
+    environmentGate({ saved, current, environments: environments as any });
+  it('passes when the environment is the one the policy was saved in', () => {
+    expect(gate('dev', 'dev')).toBeNull();
+  });
+  it.each([
+    ['environment_unknown', 'dev', undefined],
+    ['environment_changed', 'dev', 'prod'],
+    ['environment_changed', null, 'dev'],
+    ['environment', 'prod', 'prod'],
+    ['environment', 'gone', 'gone'],
+  ])('%s (saved %s, now %s)', (reason, saved, current) => {
+    expect(gate(saved, current)).toBe(reason);
   });
 });

@@ -25,6 +25,11 @@ exports.up = async function up(knex) {
     t.timestamp('updated_at', { useTz: true }).notNullable();
     t.timestamp('lifted_at', { useTz: true });
     t.string('lifted_by', 320);
+    // Set before a provider is asked to lift: no `enforce` is sent for this record again.
+    t.timestamp('lift_requested_at', { useTz: true });
+    t.decimal('held_up_to', 18, 4);
+    // A call for this record ended without an answer: it may still be running.
+    t.boolean('unanswered').notNullable().defaultTo(false);
   });
   await knex.raw(
     "ALTER TABLE spend_caps ADD CONSTRAINT spend_cap_status CHECK (status IN ('applying','enforced','unknown','failed','dry_run','lifted'))",

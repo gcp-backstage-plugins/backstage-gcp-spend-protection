@@ -69,6 +69,8 @@ describeWithPostgres('hard-cap enforcement on PostgreSQL 16', () => {
       currency?: string;
       queryFails?: boolean;
       simulatedSpend?: boolean;
+      environment?: () => Promise<string | undefined>;
+      providerTimeoutMs?: number;
       enforce?: GcpSpendEnforcementProvider['enforceCap'];
       lift?: GcpSpendEnforcementProvider['liftCap'];
     } = {},
@@ -138,6 +140,8 @@ describeWithPostgres('hard-cap enforcement on PostgreSQL 16', () => {
         },
       },
       config: read.config,
+      environmentOf: opts.environment ?? (async () => 'env-a'),
+      providerTimeoutMs: opts.providerTimeoutMs,
       providers: createProviderRegistry([provider]),
       shadowMode: read.config.mode !== 'active',
       simulatedSpend: opts.simulatedSpend ?? false,
@@ -365,6 +369,7 @@ describeWithPostgres('hard-cap enforcement on PostgreSQL 16', () => {
           actor: 'admin@example.com',
           capId: calls.enforce[0].capId,
           preState: { instances: ['vm-1'] },
+          signal: expect.any(AbortSignal),
         },
       ]);
       expect((await store.getPolicy(PROJECT))?.isCapped).toBe(false);
@@ -376,12 +381,13 @@ describeWithPostgres('hard-cap enforcement on PostgreSQL 16', () => {
       ]);
       expect(await log()).toEqual([
         { action: 'enforce', status: 'enforced' },
+        { action: 'lift_requested', status: 'enforced' },
         { action: 'lift', status: 'lifted' },
       ]);
-      expect(await lift(deps)).toMatchObject({
-        ok: false,
-        reason: 'not_capped',
-      });
+      // Asked again, the provider is asked again: only it can tell that nothing is stopped.
+      expect(await lift(deps)).toMatchObject({ ok: true });
+      expect(calls.lift).toHaveLength(2);
+      expect(calls.lift[1].capId).toBe(calls.lift[0].capId);
       await policy({ threshold: 200 });
       await runEnforcement(deps);
       expect(calls.enforce).toHaveLength(2);
@@ -444,6 +450,394 @@ describeWithPostgres('hard-cap enforcement on PostgreSQL 16', () => {
       expect(await lift(deps, true)).toMatchObject({ ok: true });
       expect(await caps()).toMatchObject([{ status: 'lifted' }]);
       expect(audit.entries).toMatchObject([{ action: 'cap.release' }]);
+    });
+  });
+
+  const liftIt = (deps: EnforcementDeps, release?: boolean) =>
+    liftProjectCap(deps, {
+      projectId: PROJECT,
+      actor: 'admin@example.com',
+      release,
+    });
+  const until = async (check: () => Promise<boolean>) => {
+    for (let i = 0; i < 300; i++) {
+      if (await check()) return;
+      await new Promise(r => setTimeout(r, 10));
+    }
+    throw new Error('not reached');
+  };
+  const gate = <T>() => {
+    let open!: (value: T) => void;
+    const wait = new Promise<T>(r => {
+      open = r;
+    });
+    return { wait, open };
+  };
+
+  it('keeps no pre-cap state above 16 KiB, and says it', async () => {
+    await policy();
+    const { deps } = setup({
+      enforce: async () => ({
+        status: 'enforced',
+        actions: [],
+        preState: 'x'.repeat(17_000),
+      }),
+    });
+    await runEnforcement(deps);
+    expect((await caps())[0].preState).toBeUndefined();
+    expect(deps.logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('is not kept'),
+    );
+  });
+
+  describe('the environment of the moment decides', () => {
+    it.each([
+      ['has changed', async () => 'env-b'],
+      ['is not said', async () => undefined],
+      [
+        'cannot be read',
+        async () => {
+          throw new Error('inventory down');
+        },
+      ],
+    ])(
+      'caps nothing when the environment %s since the save',
+      async (_n, env) => {
+        await policy();
+        const { deps, calls } = setup({
+          environment: env,
+          config: {
+            environments: {
+              'env-a': {
+                maxSelfServiceThreshold: 5000,
+                allowedCapModes: 'soft_or_hard',
+              },
+              'env-b': { maxSelfServiceThreshold: 5000 },
+            },
+          },
+        });
+        expect(await runEnforcement(deps)).toMatchObject({ environment: 1 });
+        expect(calls.enforce).toEqual([]);
+        expect(await caps()).toEqual([]);
+        expect(deps.logger.warn).toHaveBeenCalledWith(
+          expect.stringContaining('is not capped: environment_'),
+        );
+      },
+    );
+
+    it('holds the stored margin to the maximum the environment allows today', async () => {
+      await policy();
+      const { deps, calls } = setup({
+        spend: { [PROJECT]: 111 },
+        config: {
+          environments: {
+            'env-a': {
+              maxSelfServiceThreshold: 5000,
+              allowedCapModes: 'soft_or_hard',
+              defaultHardCapMarginPct: 10,
+              maxHardCapMarginPct: 10,
+            },
+          },
+        },
+      });
+      await runEnforcement(deps);
+      expect(calls.enforce).toMatchObject([
+        { capAmount: 110, hardCapMarginPct: 20 },
+      ]);
+    });
+  });
+
+  it('decides on the policy read under the lock, not on the list made before', async () => {
+    await policy({ capMode: 'SOFT' });
+    const { deps, calls } = setup();
+    const listed = (await store.listPolicies()).map(p => ({
+      ...p,
+      capMode: 'HARD' as const,
+    }));
+    deps.store = { ...store, listPolicies: async () => listed };
+    await runEnforcement(deps);
+    expect(calls.enforce).toEqual([]);
+  });
+
+  it('asks the provider of the configuration, not one stored with the policy', async () => {
+    await policy();
+    await knex('spend_project_policies').update({
+      enforcement_provider: 'dry-run',
+    });
+    const { deps, calls } = setup();
+    await runEnforcement(deps);
+    expect(calls.enforce).toHaveLength(1);
+  });
+
+  it('caps nothing new while the configuration holds a mistake, and still lifts', async () => {
+    await policy();
+    await runEnforcement(setup().deps);
+    await knex('spend_project_policies').update({ monthly_threshold: 50 });
+    const read = setup();
+    read.deps.config.enforcement.problems = [
+      'gcpSpendProtection.enforcement.maxCapsPerRun',
+    ];
+    expect(await runEnforcement(read.deps)).toEqual({
+      status: 'skipped',
+      reason: 'configuration',
+    });
+    expect(await liftIt(read.deps)).toMatchObject({ ok: true });
+    expect(await runEnforcement(read.deps)).toMatchObject({
+      status: 'skipped',
+    });
+    expect(read.calls.enforce).toEqual([]);
+  });
+
+  it('a lift of an earlier month holds until the cap amount is raised', async () => {
+    await policy();
+    await runEnforcement(setup().deps);
+    await knex('spend_caps').update({ period_key: '2026-10' });
+    const { deps, calls } = setup();
+    expect(await liftIt(deps)).toMatchObject({ ok: true });
+    await runEnforcement(deps);
+    expect(calls.enforce).toEqual([]);
+    await policy({ threshold: 101 });
+    await runEnforcement(deps);
+    expect(calls.enforce).toHaveLength(1);
+  });
+
+  it('a threshold raised while capped is not capped again by the lift', async () => {
+    await policy();
+    const { deps, calls } = setup({ spend: { [PROJECT]: 900 } });
+    await runEnforcement(deps);
+    await policy({ threshold: 400 });
+    await liftIt(deps);
+    await runEnforcement(deps);
+    expect(calls.enforce).toHaveLength(1);
+    await policy({ threshold: 401 });
+    await runEnforcement(deps);
+    expect(calls.enforce).toHaveLength(2);
+  });
+
+  describe('once a lift is asked', () => {
+    it.each([
+      [
+        'a failed lift of an unconfirmed cap',
+        async () => {
+          throw new Error('down');
+        },
+      ],
+      [
+        'a refused lift',
+        async () => ({ status: 'failed' as const, actions: [] }),
+      ],
+    ])('enforce is never sent again, after %s', async (_n, lift) => {
+      await policy();
+      const { deps, calls, at } = setup({
+        lift,
+        enforce: async () => {
+          throw new Error('lost');
+        },
+      });
+      await runEnforcement(deps);
+      expect(await liftIt(deps)).toMatchObject({ ok: false });
+      at(later(400));
+      await runEnforcement(deps);
+      expect(calls.enforce).toHaveLength(1);
+      expect(await caps()).toMatchObject([{ status: 'unknown' }]);
+    });
+
+    it('not even for a cap the provider had refused', async () => {
+      await policy();
+      const { deps, calls, at } = setup({
+        enforce: async () => ({
+          status: 'failed',
+          actions: [],
+          nothingApplied: true,
+        }),
+        lift: async () => ({ status: 'failed', actions: [] }),
+      });
+      await runEnforcement(deps);
+      expect(await liftIt(deps)).toMatchObject({
+        ok: false,
+        reason: 'provider_failed',
+      });
+      at(later(400));
+      await runEnforcement(deps);
+      expect(calls.enforce).toHaveLength(1);
+    });
+  });
+
+  describe('a provider that does not answer in time', () => {
+    it('is signalled to stop, and the cap reads as not confirmed', async () => {
+      await policy();
+      let signal: AbortSignal | undefined;
+      const { deps } = setup({
+        providerTimeoutMs: 50,
+        enforce: ctx => {
+          signal = ctx.signal;
+          return new Promise(() => {});
+        },
+      });
+      await runEnforcement(deps);
+      expect(signal?.aborted).toBe(true);
+      expect(await caps()).toMatchObject([
+        {
+          status: 'unknown',
+          unanswered: true,
+          error: 'provider did not answer in time',
+        },
+      ]);
+    });
+
+    it.each([
+      ['no lift was asked', false],
+      ['a lift was done meanwhile', true],
+    ])(
+      'and stops the project afterwards is shown as capped and can be lifted, when %s',
+      async (_n, liftFirst) => {
+        await policy();
+        const late = gate<any>();
+        const { deps, calls, at } = setup({
+          providerTimeoutMs: 50,
+          enforce: () => late.wait,
+        });
+        await runEnforcement(deps);
+        const before = liftFirst ? await liftIt(deps) : { ok: true };
+        expect(before).toMatchObject({ ok: true });
+        late.open({ status: 'enforced', actions: [], preState: 'late' });
+        await until(async () => (await caps())[0].status === 'enforced');
+        expect(await store.getPolicy(PROJECT)).toMatchObject({
+          isCapped: true,
+        });
+        expect(await liftIt(deps)).toMatchObject({ ok: true });
+        expect(calls.lift.at(-1)).toMatchObject({ preState: 'late' });
+        at(later(400));
+        await runEnforcement(deps);
+        expect(calls.enforce).toHaveLength(1);
+      },
+    );
+
+    it('a lift whose call was lost is asked again of the provider, also once recorded as lifted', async () => {
+      await policy();
+      const { deps, calls } = setup({
+        providerTimeoutMs: 50,
+        enforce: () => new Promise(() => {}),
+      });
+      await runEnforcement(deps);
+      await liftIt(deps);
+      await liftIt(deps);
+      expect(calls.lift).toHaveLength(2);
+    });
+  });
+
+  describe('two events at once on one project', () => {
+    const events = {
+      job: (d: EnforcementDeps) => runEnforcement(d),
+      lift: (d: EnforcementDeps) => liftIt(d),
+      release: (d: EnforcementDeps) => liftIt(d, true),
+    };
+    it.each([
+      ['job', 'job'],
+      ['job', 'lift'],
+      ['job', 'release'],
+      ['lift', 'job'],
+      ['lift', 'lift'],
+      ['lift', 'release'],
+      ['release', 'job'],
+      ['release', 'lift'],
+      ['release', 'release'],
+    ] as const)(
+      'while a %s is under way, a %s calls no provider',
+      async (first, second) => {
+        await policy();
+        const hold = gate<void>();
+        let holding = false;
+        const { deps, calls } = setup({
+          enforce: async () => {
+            if (first === 'job') {
+              holding = true;
+              await hold.wait;
+            }
+            return { status: 'enforced', actions: [] };
+          },
+          lift: async () => {
+            if (first === 'lift') {
+              holding = true;
+              await hold.wait;
+            }
+            return { status: 'lifted', actions: [] };
+          },
+        });
+        if (first !== 'job') await runEnforcement(deps);
+        if (first === 'release') {
+          // A release calls no provider: it is held at its audit row.
+          const append = deps.audit.append.bind(deps.audit);
+          deps.audit = {
+            ...deps.audit,
+            append: async entry => {
+              if (entry.action === 'cap.release' && !holding) {
+                holding = true;
+                await hold.wait;
+              }
+              await append(entry);
+            },
+          };
+        }
+        const running = events[first](deps);
+        await until(async () => holding);
+        const before = [calls.enforce.length, calls.lift.length];
+        const other = await events[second](deps);
+        expect([calls.enforce.length, calls.lift.length]).toEqual(before);
+        const busy = { ok: false, reason: 'busy' };
+        // A job skips the project; anything else is told to retry.
+        expect(second === 'job' ? busy : other).toMatchObject(busy);
+        hold.open();
+        await running;
+        expect((await caps()).length).toBe(1);
+      },
+    );
+
+    it('a policy save during a call changes neither the cap under way nor is undone by it', async () => {
+      await policy();
+      const hold = gate<void>();
+      const { deps, calls } = setup({
+        enforce: async () => {
+          await hold.wait;
+          return { status: 'enforced', actions: [] };
+        },
+      });
+      const running = runEnforcement(deps);
+      await until(async () => calls.enforce.length === 1);
+      await policy({ threshold: 300 });
+      hold.open();
+      await running;
+      expect(await caps()).toMatchObject([{ capAmount: 120 }]);
+      expect(await store.getPolicy(PROJECT)).toMatchObject({
+        monthlyThreshold: 300,
+        isCapped: true,
+      });
+    });
+
+    it('a late answer that meets a lift under way is recorded after it', async () => {
+      await policy();
+      const late = gate<any>();
+      const hold = gate<void>();
+      let lifting = false;
+      const { deps } = setup({
+        providerTimeoutMs: 2000,
+        enforce: () => late.wait,
+        lift: async () => {
+          lifting = true;
+          await hold.wait;
+          return { status: 'lifted', actions: [] };
+        },
+      });
+      deps.providerTimeoutMs = 50;
+      await runEnforcement(deps);
+      deps.providerTimeoutMs = 5000;
+      const lifted = liftIt(deps);
+      await until(async () => lifting);
+      late.open({ status: 'enforced', actions: [] });
+      await new Promise(r => setTimeout(r, 100));
+      hold.open();
+      expect(await lifted).toMatchObject({ ok: true });
+      await until(async () => (await caps())[0].status === 'enforced');
     });
   });
 });

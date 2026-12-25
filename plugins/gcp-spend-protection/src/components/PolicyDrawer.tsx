@@ -356,7 +356,15 @@ export function PolicyDrawer(props: {
                     role="alert"
                     status="danger"
                     title={[
-                      notEnforcedWarning(settings.hardCapEnforcement),
+                      // What holds for this project, when it says more than the installation.
+                      notEnforcedWarning(
+                        project.hardCap?.enforced === false
+                          ? project.hardCap
+                          : settings.hardCapEnforcement,
+                      ),
+                      settings.enforcementProblems?.length
+                        ? `Wrong: ${settings.enforcementProblems.join(', ')}.`
+                        : '',
                       hardCapImpact(
                         settings.enforcementProvider,
                         money(hardCapAmount(amount || 0, marginPct || 0)),

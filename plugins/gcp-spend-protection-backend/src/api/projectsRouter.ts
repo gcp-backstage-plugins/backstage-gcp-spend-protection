@@ -697,7 +697,12 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         },
         ...deps.settings,
         ...(deps.enforcement
-          ? { hardCapEnforcement: await deps.enforcement.installation() }
+          ? {
+              hardCapEnforcement: await deps.enforcement.installation(),
+              ...(deps.enforcement.problems().length
+                ? { enforcementProblems: deps.enforcement.problems() }
+                : {}),
+            }
           : {}),
         currency: deps.currency ?? null,
         canManage,
@@ -778,6 +783,15 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
           403,
           'FORBIDDEN',
           'configure access to this project is required',
+        );
+        return;
+      }
+      if (!isAdmin && !(await deps.enforcement.ownerMayLift(projectId))) {
+        sendError(
+          res,
+          403,
+          'FORBIDDEN',
+          'gcp.spend.admin.manage is required to lift a cap in this environment',
         );
         return;
       }

@@ -245,8 +245,8 @@ it with `roles/billing.viewer` unless `verify_budget = false` (keep that variabl
    Booleans and numbers may come from environment variables as text: `"true"`/`"false"` in any case and decimal
    strings are accepted (gcp-core `configBoolean`/`configNumber`); any other value of a boolean or number key (`yes`,
    `1`, `1,5`, an empty string), and an unknown value of a fixed list (`mode`, `mutationMode`, `pacing.mode`,
-   `allowedCapModes`, `enforcement.defaultProvider`), stops the backend at start with the key path, so a typo never
-   switches a safeguard to a default. A well-typed value out of range is logged by path and replaced by its default.
+   `allowedCapModes`), stops the backend at start with the key path, so a typo never
+   switches a safeguard to a default. `enforcement` is the exception: a mistake there stops new hard caps only. A well-typed value out of range is logged by path and replaced by its default.
 4. **Screens.** The frontend is built on [`@backstage/ui`](https://ui.backstage.io), a peer dependency (`^0.20.0`,
    the version of Backstage 1.57.4): the app provides the one copy. An app created with `@backstage/create-app` for
    that release already has the two lines below; an older or hand-made app adds them, otherwise the screens render
@@ -466,7 +466,7 @@ A project saved with a **hard** cap asks the plugin to stop its spend once the m
 |---|---|
 | `webhook` | Calls your endpoint, which stops and restarts the project's workloads (contract below) |
 | `dry-run` | Records and logs the crossing; nothing is stopped |
-| `custom-<name>` | A provider your backend module adds (below); the backend does not start if no module adds it |
+| `custom-<name>` | A provider your backend module adds (below); if no module adds it, nothing is capped (the log says so) |
 | `gcp-native-spend-cap` (default), `reversible-workload-stop` | **Not built yet** (#25, #24): nothing is stopped |
 
 The page says `(not enforced)` next to a hard cap, and why in the drawer, whenever a crossing would not stop anything:
@@ -483,18 +483,33 @@ the billing export, never from a budget notification. A failed read, or an expor
 row is not seen. At most `enforcement.maxCapsPerRun` providers are called per run (default 5); the rest wait for the
 next one.
 
+**The environment of the moment decides.** It is read from gcp-core's project inventory at each decision (cached by
+gcp-core, `gcpCore.inventory.cacheTtlSeconds`), with the environment's policy as configured now; the stored margin is
+held to today's maximum. Nothing is capped, and the page and the log say so, when the inventory does not give the
+project an environment, or gives another one than the policy was saved in (save the policy again). **With an access
+resolver that takes environments from elsewhere than the inventory** (catalog annotations, say), give the inventory the
+same ones (`gcpCore.inventory.environmentLabel`), or no hard cap applies.
+
+**A mistake in `enforcement`** does not stop the backend: no new cap is applied until it is corrected, lifts keep
+working, and the page and the log name the key.
+
 **One cap per crossing.** The cap is recorded (`spend_caps`) before the provider is called. When the answer is lost
 (timeout, `5xx`, a stopped replica), the page says `cap not confirmed` and the same call is made again, with the same
-`capId`, up to 5 times: **the receiver has to act once per `capId`**. A refused call is retried the same way. In
-shadow mode the crossing is recorded as a dry run and no provider is called; switching to `active` applies it. A month
-change or a new threshold lifts nothing.
+`capId`, up to 5 times: **the receiver has to act once per `capId`, and to ignore an `enforce` for a `capId` whose lift
+it received**. A call has a deadline of 90 seconds (`timeoutSeconds` for the webhook). A refused call is retried the
+same way. In shadow mode the crossing is recorded as a dry run and no provider is called; switching to `active` applies
+it. A provider that answers `dry_run` while active is shown as not enforced. The states are in
+`plugins/gcp-spend-protection-node/README.md`.
 
 **Lifting.** `POST /api/gcp-spend-protection/v1/projects/<gcp-project-id>/lift-cap` with `{}`, by someone with
-`gcp.spend.project.configure` and configure access to the project, or with `gcp.spend.admin.manage`. There is no
-button on the page yet. The provider receives the state it returned when it capped. A lifted cap is not put back in
-the same month unless the cap amount rises. A cap the plugin really applied is lifted even if it has gone back to
-shadow mode since. A failed lift keeps the cap and can be asked again. When the provider cannot be called any more,
-restore the project by hand, then send `{"release": true}` (`gcp.spend.admin.manage`).
+`gcp.spend.project.configure` and configure access to the project, or with `gcp.spend.admin.manage`. **Where the
+environment is `hard_admin_only`, or cannot be read, only `gcp.spend.admin.manage` lifts.** There is no button on the
+page yet. The provider receives the state it returned when it capped. Once a lift is asked, no `enforce` is sent again
+for that cap, even when the lift fails. A lift holds, for the month of the cap and the month it is made in, until the
+cap amount is raised. A cap the plugin really applied is lifted even if it has gone back to shadow mode since. Asking
+again asks the provider again. A provider that stops the project after its deadline is recorded as capped again: lift
+again. When the provider cannot be called any more, restore the project by hand, then send `{"release": true}`
+(`gcp.spend.admin.manage`).
 
 Every enforce, lift and release is in `spend_audit_log` (`cap.enforce`, `cap.lift`, `cap.release`) and
 `spend_enforcement_log`; `notifications.finopsRecipients` are mailed when a cap changes state (not on a lift).

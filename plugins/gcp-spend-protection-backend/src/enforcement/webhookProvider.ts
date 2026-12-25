@@ -136,7 +136,11 @@ export function createWebhookProvider(
     );
   };
 
-  function post(body: string, idempotencyKey: string): Promise<Answer> {
+  function post(
+    body: string,
+    idempotencyKey: string,
+    signal: AbortSignal,
+  ): Promise<Answer> {
     const url = new URL(options.url!);
     const literal = url.hostname.replace(/^\[|\]$/g, '');
     const notPublic = {
@@ -166,6 +170,7 @@ export function createWebhookProvider(
           agent,
           lookup,
           ca: options.ca,
+          signal,
           headers: {
             'content-type': 'application/json',
             'content-length': Buffer.byteLength(body),
@@ -224,6 +229,7 @@ export function createWebhookProvider(
     action: 'enforce' | 'lift',
     capId: string,
     payload: Record<string, unknown>,
+    signal: AbortSignal,
   ): Promise<
     | { ok: true; actions: string[]; state?: PreCapState }
     | { ok: false; error: string; nothingApplied: boolean }
@@ -232,6 +238,7 @@ export function createWebhookProvider(
     const answer = await post(
       JSON.stringify({ version: 1, action, capId, ...payload }),
       `${capId}:${action}`,
+      signal,
     );
     if (answer.kind === 'error') {
       return {
@@ -278,8 +285,13 @@ export function createWebhookProvider(
     id: 'webhook',
     reversible: true,
     problem,
-    async enforceCap({ capId, dryRun: _, ...cap }): Promise<EnforceCapResult> {
-      const r = await call('enforce', capId, cap);
+    async enforceCap({
+      capId,
+      dryRun: _,
+      signal,
+      ...cap
+    }): Promise<EnforceCapResult> {
+      const r = await call('enforce', capId, cap, signal);
       return r.ok
         ? {
             status: 'enforced',
@@ -293,12 +305,17 @@ export function createWebhookProvider(
             nothingApplied: r.nothingApplied,
           };
     },
-    async liftCap(projectId, actorEmail, { capId, preState }) {
-      const r = await call('lift', capId, {
-        projectId,
-        actor: actorEmail,
-        ...(preState === undefined ? {} : { state: preState }),
-      });
+    async liftCap(projectId, actorEmail, { capId, preState, signal }) {
+      const r = await call(
+        'lift',
+        capId,
+        {
+          projectId,
+          actor: actorEmail,
+          ...(preState === undefined ? {} : { state: preState }),
+        },
+        signal,
+      );
       return r.ok
         ? { status: 'lifted', actions: r.actions }
         : { status: 'failed', actions: [], error: r.error };

@@ -295,10 +295,18 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           ...added,
         ]);
         const chosen = config?.enforcement.defaultProvider;
-        if (chosen?.startsWith('custom-') && !providers.has(chosen)) {
-          // A typo must not leave hard caps silently unenforced.
-          throw new Error(
-            `${GCP_SPEND_PROTECTION_CONFIG_ROOT}.enforcement.defaultProvider names '${chosen}', which no module adds`,
+        if (config && chosen?.startsWith('custom-') && !providers.has(chosen)) {
+          // A typo must not leave hard caps silently unenforced; it does not stop the backend either.
+          config.enforcement.problems = [
+            ...(config.enforcement.problems ?? []),
+            `${GCP_SPEND_PROTECTION_CONFIG_ROOT}.enforcement.defaultProvider`,
+          ];
+        }
+        if (config?.enforcement.problems) {
+          logger.error(
+            `No new hard cap until the configuration is corrected: ${config.enforcement.problems.join(
+              ', ',
+            )}`,
           );
         }
         if (
@@ -313,8 +321,12 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
         const capShadowMode =
           config?.mode !== 'active' || deps.gcpCore.settings.shadowMode;
         const simulatedSpend = deps.gcpCore.settings.clientsMode !== 'google';
+        const environmentOf = async (projectId: string) =>
+          (await lookupProject(projectId))?.environment;
         const enforcement = {
           ...createEnforcementView({
+            environmentOf,
+            logger,
             store,
             caps,
             config,
@@ -331,7 +343,9 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             liftProjectCap(
               {
                 knex,
+                store,
                 caps,
+                config,
                 providers,
                 shadowMode: capShadowMode,
                 audit,
@@ -498,11 +512,9 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
         }
 
         if (config?.billingExport.enabled) {
-          await deps.scheduler.scheduleTask({
+          const enforceAt = (cron: string) => ({
             id: ENFORCE_JOB,
-            frequency: {
-              cron: config.enforcement.scheduleCron ?? DEFAULT_ENFORCE_CRON,
-            },
+            frequency: { cron },
             timeout: { minutes: 30 },
             fn: createLockedTask({
               knex,
@@ -519,6 +531,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                   shadowMode: capShadowMode,
                   simulatedSpend,
                   audit,
+                  environmentOf,
                   notifications: deps.gcpCore.notifications,
                   recipients: config.notifications.finopsRecipients,
                   logger,
@@ -527,6 +540,23 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
               describe: r => r.status,
             }),
           });
+          const cron = config.enforcement.scheduleCron;
+          try {
+            await deps.scheduler.scheduleTask(
+              enforceAt(cron ?? DEFAULT_ENFORCE_CRON),
+            );
+          } catch (e) {
+            if (!cron) throw e;
+            // An unreadable cron must not stop the backend: the job runs as by default, and caps nothing new.
+            config.enforcement.problems = [
+              ...(config.enforcement.problems ?? []),
+              `${GCP_SPEND_PROTECTION_CONFIG_ROOT}.enforcement.scheduleCron`,
+            ];
+            logger.error(
+              `No new hard cap: ${GCP_SPEND_PROTECTION_CONFIG_ROOT}.enforcement.scheduleCron is not a schedule`,
+            );
+            await deps.scheduler.scheduleTask(enforceAt(DEFAULT_ENFORCE_CRON));
+          }
           await deps.scheduler.scheduleTask({
             id: SPEND_SCAN_JOB,
             frequency: { cron: config.billingExport.scanScheduleCron },
