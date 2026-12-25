@@ -834,11 +834,11 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     // Paused at creation, in the very run where the other service fails.
     google.spend(PROJECT, GEMINI, 700);
     await run();
-    await run();
     expect(await view()).toMatchObject({
       policy: { isCapped: true },
       cap: { status: 'enforced', pausedServices: ['Gemini API'] },
     });
+    await run();
     expect(mails.filter(m => /Gemini API paused/.test(m))).toHaveLength(1);
   });
 
