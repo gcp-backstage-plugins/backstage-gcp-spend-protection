@@ -389,6 +389,21 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
               ),
             );
         }
+        // `gitops` (#99): the plugin creates no channel. Publishing addresses in Git is asked for by its own key:
+        // accepted domains set for another reason do not switch it on.
+        const gitContacts =
+          config?.mutationMode === 'gitops' &&
+          config.alerts.contacts?.allowedDomains.length
+            ? config.alerts.contacts
+            : undefined;
+        const gitopsContactDomains = gitContacts?.writeToGit
+          ? gitContacts.allowedDomains
+          : undefined;
+        if (gitContacts && !gitContacts.writeToGit) {
+          logger.info(
+            `Alert contacts are not offered in mutationMode gitops: ${GCP_SPEND_PROTECTION_CONFIG_ROOT}.alerts.contacts.writeToGit is off. Set it to let owners type addresses, which are then written to the Git repository of the budget files (HOW_TO_INTEGRATE.md).`,
+          );
+        }
         const router = Router();
         router.get('/v1/health', (_req, res) => {
           // Key paths only: the route is not authenticated.
@@ -428,7 +443,13 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                   channelProject,
                   listChannels: () => channels.listEmail(channelProject, 'UX'),
                 }
-              : undefined,
+              : gitopsContactDomains && {
+                  allowedDomains: gitopsContactDomains,
+                  store: contacts,
+                  gitops: true,
+                  channelProject: '',
+                  listChannels: async () => [],
+                },
           }),
         );
 

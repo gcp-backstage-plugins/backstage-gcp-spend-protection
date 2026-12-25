@@ -550,3 +550,25 @@ describe('a mistake in enforcement', () => {
     },
   );
 });
+
+describe('alerts.contacts.writeToGit', () => {
+  const contacts = (writeToGit?: unknown) => {
+    const r = readSpendProtectionConfig({
+      mutationMode: 'gitops',
+      alerts: {
+        contacts: { allowedDomains: ['example.com'], writeToGit },
+      },
+    });
+    if (!r.configured) throw new Error('not configured');
+    return r;
+  };
+  it('is off unless set', () => {
+    expect(contacts().config.alerts.contacts?.writeToGit).toBeUndefined();
+    expect(contacts('true').config.alerts.contacts?.writeToGit).toBe(true);
+  });
+  it('is a strict switch', () => {
+    expect(contacts('yes').issues).toMatchObject([
+      { path: 'gcpSpendProtection.alerts.contacts.writeToGit', fatal: true },
+    ]);
+  });
+});

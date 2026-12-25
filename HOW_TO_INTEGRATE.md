@@ -262,9 +262,10 @@ it with `roles/billing.viewer` unless `verify_budget = false` (keep that variabl
    import '@backstage/ui/css/styles.css';
    ```
 
-### Alert contacts (optional, `mutationMode: api`)
+### Alert contacts (optional)
 
-Project owners type e-mail addresses in the policy form; the plugin creates the Cloud Monitoring e-mail channels and
+In `mutationMode: gitops` they work differently: see [Alert contacts in gitops mode](#alert-contacts-in-gitops-mode).
+The rest of this section is about `mutationMode: api`. Project owners type e-mail addresses in the policy form; the plugin creates the Cloud Monitoring e-mail channels and
 links them to the project's budget, next to the default billing recipients (the billing account administrators and
 users), which keep receiving the alerts unless FinOps disables them for a project (below).
 
@@ -300,7 +301,8 @@ What to know:
 - In shadow mode nothing is created or linked. Contacts apply at the project's next budget sync, that is when its
   policy is saved; a domain you remove stops receiving at that moment too.
 - Removing the `alerts.contacts` keys, or moving to `gitops`, leaves the linked channels on the budgets: the plugin no
-  longer manages them.
+  longer manages them. An address typed in `api` mode is never written to Git after a move to `gitops`: it has to be
+  typed again there.
 - The form shows a channel as not verified or disabled when Monitoring says so (it then receives nothing). The
   official pages read do not say that e-mail channels need verification.
 - A recipient without a billing or project viewer role gets the e-mail but cannot open the budget.
@@ -351,6 +353,39 @@ Who may use them is the plugin's proposal, not yet an operator decision (`docs/D
   (`20261225000000_alert_recipients.js`): with this version's files, run its `down` (Knex, table
   `spend_knex_migrations`) before starting the older one. The `down` forgets the referred channels and the choice to
   disable the defaults.
+
+### Alert contacts in gitops mode
+
+With `mutationMode: gitops`, `alerts.contacts.writeToGit: true` and a non-empty `alerts.contacts.allowedDomains`,
+project owners type e-mail addresses in the policy form (`channelProject` is not used). `writeToGit` is off by default:
+accepted domains alone publish nothing, and the backend says at start that the option exists. The plugin creates no channel and needs no new permission: it writes
+the addresses in the optional `alertContacts` field of the project's budget file (1 to 5, unique), and your Terraform
+creates the channels. Existing channels and the default recipients switch are not offered in this mode.
+
+**Stop and ask** the operator before you set `writeToGit`:
+
+- **the addresses are written to the Git repository** of the budget files: everyone who can read it sees them, and its
+  history keeps them after a removal. The form says so to whoever types them;
+- as in `api` mode, whoever holds `gcp.spend.project.configure` on a project can type any address of these domains,
+  without its owner's consent.
+
+**Upgrade before you set them**, in this order: (1) copy the new `schemas/budget-file.schema.json` into the budgets
+repository (the old copy refuses a file with `alertContacts`); (2) update `templates/terraform/budgets.tf` in your
+pipeline, set `budget_alert_channel_project_id` (Monitoring API enabled) and grant the pipeline the channel role there
+(`docs/iam-permissions.md`; `main.tf` does it with `alert_channel_project_id` and `pipeline_sa_email`); (3) set
+`writeToGit: true` and the domains. Files written before stay valid, and `schemaVersion` stays 1.
+
+What to know:
+
+- A budget takes at most 5 e-mail channels, those your Terraform or a person added to it included: the plugin does not
+  see those, so it can accept 5 addresses that the apply then refuses.
+- The channels of `budgets.tf` are one per distinct address, keyed by a hash so that plans and logs do not print it.
+  The address is in the files and in the Terraform state.
+- A change of the contacts is a change request like a change of the amount: it applies once merged. While one is open,
+  the next change waits.
+- A domain you remove, emptying the list, or `writeToGit: false`, takes the addresses out of the file at the project's
+  next save: the change request shows the removal.
+- Saving contacts here replaces the list kept from `api` mode, if any; the form says how many.
 
 ### Install from GitHub
 
@@ -664,6 +699,16 @@ the next save of the project proposes again. A change
 request opened by a run that could not record it is named in the backend log (it stays open; close it by hand) and
 the next attempt, after the retry delay (5 minutes, doubling up to 6 hours: each attempt is counted before it
 writes), opens a new one.
+
+**The file belongs to the plugin**: saving a budget proposes the whole file again, so it proposes to overwrite edits
+made by hand in it. They show as reverted in the diff of the change request: read it before you merge, and keep your own
+settings in your IaC, not in the file.
+
+**A branch left behind**: when a write fails and gcp-core cannot tell that no branch it created remains, the project's
+state (`FAILED`), the backend log and the audit row say that one may have been left, in which repository, under the
+prefix `gcp-spend/` for that project, and why the write failed. Look at the branches `gcp-spend/<project-id>-…` and at
+their change requests, if any, and delete what is left. The write is retried
+on a new branch in the meantime.
 
 ## Phase 6. Verify, in shadow mode
 

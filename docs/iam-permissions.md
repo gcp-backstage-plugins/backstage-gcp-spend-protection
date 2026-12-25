@@ -66,6 +66,13 @@ needs:
 | `billing.budgets.delete` (`roles/billing.costsManager` holds it) | The billing account | Only when a budget file is removed: Terraform then deletes its budget | [Budget API access control](https://docs.cloud.google.com/billing/docs/how-to/budget-api-access-control) |
 | `resourcemanager.projects.get` (e.g. `roles/browser`) | Each project whose budget file has no `projectNumber` | `data "google_project"` resolves the project number of the budget filter: "The caller must have `resourcemanager.projects.get` permission for this project" (`projects.get`, Resource Manager v3 discovery document revision 20261115, read 2026-12-06) | [projects.get](https://docs.cloud.google.com/resource-manager/reference/rest/v3/projects/get) |
 
+With alert contacts (`alertContacts` in a budget file), the pipeline's identity also needs, on the channel project
+(`budget_alert_channel_project_id`): `monitoring.notificationChannels.create`, `.get`, `.list`, `.update`, `.delete`
+(template: `roles/monitoring.notificationChannelEditor`, Beta, bound by `main.tf` when `alert_channel_project_id` and
+`pipeline_sa_email` are set). The backend needs none of them in this mode. Whether linking a channel to a budget also
+needs `roles/monitoring.viewer` on that project was not verified against a live organization (see the `api` mode note
+above).
+
 The plugin itself writes no budget in gitops mode. With `pubsub.enabled` and `gcpSpendProtection.pubsub.verifyBudget`
 (default `true`), it reads a budget back before it ties the budget's notifications to a project (see "Push endpoint"
 below), so the backend's service account needs one read right:

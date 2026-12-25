@@ -81,7 +81,12 @@ export interface SpendProtectionConfig {
   alerts: {
     quietHoursToResolve: number;
     /** E-mail contacts of a budget's alerts (issue #95); absent or empty: the feature is off. */
-    contacts?: { channelProject?: string; allowedDomains: string[] };
+    contacts?: {
+      channelProject?: string;
+      allowedDomains: string[];
+      /** `gitops` only (#99): write the typed addresses in the budget files. Absent: not offered. */
+      writeToGit?: boolean;
+    };
   };
   enforcement: {
     defaultProvider: EnforcementProviderId;
@@ -377,6 +382,8 @@ const contactsSchema = z.object({
         .transform(d => d.toLowerCase()),
     )
     .default([]),
+  /** gitops: offer the contacts; the addresses are published in the budget files' repository. Off by default. */
+  writeToGit: bool(false).optional(),
 });
 
 const isObject = (v: unknown): v is Record<string, unknown> =>

@@ -727,3 +727,46 @@ describe('PolicyDrawer before a hard cap that would not be applied', () => {
     expect(screen.getByText(text)).toBeInTheDocument();
   });
 });
+
+describe('PolicyDrawer in gitops mode (#99)', () => {
+  const gitops: SpendSettings = {
+    ...settings,
+    mutationMode: 'gitops',
+    canManage: true,
+    alertContacts: { enabled: true, allowedDomains: ['example.com'], max: 5 },
+  };
+  const withContacts = project({ alertContacts: [], alertChannels: [] });
+
+  it('warns that the addresses are written to Git, and offers no channel nor default recipients', () => {
+    renderDrawer(fakeApi(), withContacts, jest.fn(), gitops);
+    expect(screen.getByText(/written to the Git repository/i)).toBeVisible();
+    expect(screen.getByLabelText(/alert contacts/i)).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText(/existing notification channel/i),
+    ).toBeNull();
+    expect(screen.queryByLabelText(/stop e-mailing/i)).toBeNull();
+  });
+
+  it('says nothing of Git in api mode', () => {
+    renderDrawer(fakeApi(), withContacts, jest.fn(), {
+      ...gitops,
+      mutationMode: 'api',
+    });
+    expect(screen.queryByText(/written to the Git repository/i)).toBeNull();
+    expect(
+      screen.getByLabelText(/existing notification channel/i),
+    ).toBeInTheDocument();
+  });
+
+  it('says that saving here replaces the addresses kept from api mode', () => {
+    renderDrawer(
+      fakeApi(),
+      project({ alertContacts: [], apiModeContacts: 2 }),
+      jest.fn(),
+      gitops,
+    );
+    expect(
+      screen.getByText(/replaces the 2 addresses kept from api mode/i),
+    ).toBeVisible();
+  });
+});

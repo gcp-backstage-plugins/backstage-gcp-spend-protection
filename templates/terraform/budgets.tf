@@ -17,12 +17,45 @@ variable "budgets_billing_account_id" {
   description = "Cloud Billing account that holds the budgets (<billing-account-id>)."
   type        = string
 }
+variable "budget_alert_channel_project_id" {
+  description = "Project of the e-mail notification channels of the files' alertContacts (<gcp-project-id>, Monitoring API enabled). Needed only when a file has some."
+  type        = string
+  default     = ""
+}
 
 locals {
   budget_files = {
     for f in fileset(var.budget_files_dir, "*.json") :
     trimsuffix(f, ".json") => jsondecode(file("${var.budget_files_dir}/${f}"))
     if f != "budget-file.schema.json"
+  }
+  # One channel per distinct address, whatever the number of files that name it. Keyed by a hash: a resource address is
+  # printed in every plan and log, an e-mail address must not be.
+  alert_contacts = {
+    for address in distinct(flatten([for f in values(local.budget_files) : try(f.alertContacts, [])])) :
+    sha256(address) => address
+  }
+}
+
+# https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/monitoring_notification_channel
+# The pipeline's identity needs to create, read, update and delete them in that project (docs/iam-permissions.md).
+resource "google_monitoring_notification_channel" "budget_contact" {
+  for_each     = local.alert_contacts
+  project      = var.budget_alert_channel_project_id
+  display_name = "gcp-spend-protection budget alert ${substr(each.key, 0, 12)}"
+  type         = "email"
+  # Hidden from plan output; it stays in the Terraform state, which has to be protected like the files.
+  labels = {
+    email_address = sensitive(each.value)
+  }
+
+  lifecycle {
+    # A channel nobody names any more is deleted after the budgets have let it go.
+    create_before_destroy = true
+    precondition {
+      condition     = var.budget_alert_channel_project_id != ""
+      error_message = "A budget file has alertContacts: set budget_alert_channel_project_id."
+    }
   }
 }
 
@@ -61,11 +94,17 @@ resource "google_billing_budget" "gcp_spend" {
     }
   }
 
+  # With a topic, with contacts, or both. The default billing recipients keep receiving the alerts. A budget takes at
+  # most 5 e-mail channels, those added by hand included.
   dynamic "all_updates_rule" {
-    for_each = try(each.value.pubsubTopic, null) != null ? [each.value.pubsubTopic] : []
+    for_each = try(each.value.pubsubTopic, null) != null || length(try(each.value.alertContacts, [])) > 0 ? [1] : []
     content {
-      pubsub_topic   = all_updates_rule.value
-      schema_version = "1.0"
+      pubsub_topic   = try(each.value.pubsubTopic, null)
+      schema_version = try(each.value.pubsubTopic, null) != null ? "1.0" : null
+      monitoring_notification_channels = [
+        for address in try(each.value.alertContacts, []) :
+        google_monitoring_notification_channel.budget_contact[sha256(address)].id
+      ]
     }
   }
 }
