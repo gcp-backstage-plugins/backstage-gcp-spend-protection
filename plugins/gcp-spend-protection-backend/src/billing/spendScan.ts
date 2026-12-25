@@ -12,6 +12,8 @@ import {
   AlertSignal,
   detectGrowth,
   evaluatePacing,
+  addDays,
+  billingDay,
   monthProgress,
   SpendProtectionConfig,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
@@ -22,7 +24,6 @@ export const SPEND_SCAN_JOB = 'spend-scan';
 export const FRESHNESS_STATE_KEY = 'billingExport.freshness';
 
 const HOUR = 3_600_000;
-const DAY = 24 * HOUR;
 
 export interface SpendScanDeps {
   store: SpendStore;
@@ -102,16 +103,19 @@ export async function runSpendScan(
       hourStart: new Date(toTime(r.hour_start)),
       netCost: toNumber(r.net_cost),
     }));
-    await store.upsertDailyCosts(daily);
+    const today = billingDay(now);
+    // What was cached for the days read again is replaced: a cost that left a day leaves it in the cache too.
+    await store.replaceDailyCosts(
+      billingDay(q.daily.params!.from as Date),
+      today,
+      daily,
+    );
     await store.upsertHourlyCosts(hourly);
     // Month-to-date top services, stored as today's snapshot (sku_id '*' = the whole service).
-    const scanDate = new Date(Math.floor(now.getTime() / DAY) * DAY)
-      .toISOString()
-      .slice(0, 10);
     await store.upsertTopSkus(
       serviceRows.map(r => ({
         projectId: String(r.project_id),
-        usageDate: scanDate,
+        usageDate: today,
         serviceId: String(r.service_id),
         skuId: '*',
         serviceDescription:
@@ -131,9 +135,6 @@ export async function runSpendScan(
       ...daily.map(d => d.projectId),
     ]);
     const progress = monthProgress(now);
-    const todayKey = new Date(Math.floor(now.getTime() / DAY) * DAY)
-      .toISOString()
-      .slice(0, 10);
     const currentHour = Math.floor(now.getTime() / HOUR) * HOUR;
 
     let signals = 0;
@@ -145,17 +146,13 @@ export async function runSpendScan(
       // Growth: complete days only (the latest partial day is excluded, spec §5.2), zero-filled from the first
       // day with data, so a day without cost counts as 0 and not as missing history.
       const complete = days
-        .filter(d => d.usageDate < todayKey)
+        .filter(d => d.usageDate < today)
         .sort((a, b) => a.usageDate.localeCompare(b.usageDate));
       const series: number[] = [];
       if (complete.length > 0) {
         const byDate = new Map(complete.map(d => [d.usageDate, d.netCost]));
-        for (
-          let t = Date.parse(complete[0].usageDate);
-          t < Date.parse(todayKey);
-          t += DAY
-        ) {
-          series.push(byDate.get(new Date(t).toISOString().slice(0, 10)) ?? 0);
+        for (let d = complete[0].usageDate; d < today; d = addDays(d, 1)) {
+          series.push(byDate.get(d) ?? 0);
         }
       }
       const window = (from: number, to: number) =>

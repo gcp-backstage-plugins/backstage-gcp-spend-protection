@@ -11,7 +11,9 @@ open. Engines must be pure and deterministic to be tested without cloud (spec §
 
 All engines live in `-common/src/engine`, take the clock as an argument and do no I/O.
 
-- **Pacing** (spec §5.1). The month is the calendar month in **UTC** (`elapsedHoursInMonth / totalHoursInMonth`).
+- **Pacing** (spec §5.1). The month is the Cloud Billing month, from midnight US Pacific time (`billingMonth`;
+  amended on 2026-12-25, #130: it was the UTC month), `elapsedHoursInMonth / totalHoursInMonth`. A day of a cost is
+  cut at the same midnight.
   Week of month = `ceil(elapsedDays / 7)` (days 1–7 are week 1; day 29–31 week 5). The pacing indicator of the UI is:
   `ON_TRACK` when `spendRatio <= elapsedRatio`, `AHEAD` when above but no rule fires (or below the cost floor),
   `WARNING` when a rule fires, `CRITICAL` when a rule fires and `spendRatio >= 1`. A threshold `<= 0` is invalid.

@@ -1,7 +1,14 @@
 /**
  * Pacing engine (spec §5.1, ADR 0005): compares month-to-date net spend with the elapsed share of the calendar
- * month, in UTC. Pure: the clock is an argument, no I/O.
+ * month Google bills (`billingMonth`). Pure: the clock is an argument, no I/O.
  */
+
+import {
+  addDays,
+  billingDay,
+  billingDayStart,
+  billingMonth,
+} from './billingMonth';
 
 /** @public */
 export type PacingMode = 'proportional' | 'weekly';
@@ -23,7 +30,7 @@ export type PacingIndicator = 'ON_TRACK' | 'AHEAD' | 'WARNING' | 'CRITICAL';
 
 /** @public */
 export interface MonthProgress {
-  /** `YYYY-MM` of the UTC calendar month. */
+  /** `YYYY-MM` of the billing month (US Pacific time). */
   periodKey: string;
   daysInMonth: number;
   /** elapsedHoursInMonth / totalHoursInMonth, in [0, 1). */
@@ -32,23 +39,21 @@ export interface MonthProgress {
   weekOfMonth: number;
 }
 
-const HOUR_MS = 3_600_000;
-
-/** Position of `now` in its UTC calendar month. @public */
+/** Position of `now` in its billing month. @public */
 export function monthProgress(now: Date): MonthProgress {
-  const year = now.getUTCFullYear();
-  const month = now.getUTCMonth();
-  const start = Date.UTC(year, month, 1);
-  const end = Date.UTC(year, month + 1, 1);
-  const daysInMonth = Math.round((end - start) / (24 * HOUR_MS));
-  const elapsedMs = now.getTime() - start;
-  const elapsedRatio = elapsedMs / (end - start);
-  const dayOfMonth = now.getUTCDate();
+  const periodKey = billingMonth(now);
+  const [year, month] = periodKey.split('-').map(Number);
+  const start = billingDayStart(`${periodKey}-01`).getTime();
+  // 32 days after its first day is in the next month, whatever the length.
+  const end = billingDayStart(
+    `${addDays(`${periodKey}-01`, 32).slice(0, 7)}-01`,
+  ).getTime();
+  const elapsedRatio = (now.getTime() - start) / (end - start);
   return {
-    periodKey: `${year}-${String(month + 1).padStart(2, '0')}`,
-    daysInMonth,
+    periodKey,
+    daysInMonth: new Date(Date.UTC(year, month, 0)).getUTCDate(),
     elapsedRatio,
-    weekOfMonth: Math.ceil(dayOfMonth / 7),
+    weekOfMonth: Math.ceil(Number(billingDay(now).slice(8)) / 7),
   };
 }
 

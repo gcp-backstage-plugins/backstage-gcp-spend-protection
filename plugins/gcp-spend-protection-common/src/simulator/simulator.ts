@@ -4,6 +4,14 @@
  * dev app and the backend's simulated billing reader (SUITE.md §5 "Simulators"). No Math.random: a seeded PRNG.
  */
 
+import {
+  addDays,
+  billingDay,
+  billingDayStart,
+  billingMonthStart,
+} from '../engine/billingMonth';
+import { monthProgress } from '../engine/pacing';
+
 /** @public */
 export type SimulationScenario = 'normal' | 'pacing-violation' | 'explosion';
 
@@ -32,7 +40,7 @@ export interface SimulationInput {
 export interface SimulatedCosts {
   projectId: string;
   scenario: SimulationScenario;
-  /** Complete UTC days before today, oldest first. */
+  /** Complete billing days (US Pacific time) before today, oldest first. */
   dailyNetCosts: number[];
   /** The 72 complete hours before the current hour, oldest first. */
   hourly: Array<{ hourStart: Date; netCost: number }>;
@@ -43,7 +51,6 @@ export interface SimulatedCosts {
 }
 
 const HOUR = 3_600_000;
-const DAY = 24 * HOUR;
 
 /** FNV-1a 32-bit hash of the seed. */
 function hashSeed(seed: string): number {
@@ -79,18 +86,12 @@ export function simulateProjectCosts(input: SimulationInput): SimulatedCosts {
 
   const nowMs = input.now.getTime();
   const currentHour = Math.floor(nowMs / HOUR) * HOUR;
-  const today = Math.floor(nowMs / DAY) * DAY;
-  const start = today - historyDays * DAY;
-  const monthStart = Date.UTC(
-    input.now.getUTCFullYear(),
-    input.now.getUTCMonth(),
-    1,
-  );
-  const daysInMonth = Math.round(
-    (Date.UTC(input.now.getUTCFullYear(), input.now.getUTCMonth() + 1, 1) -
-      monthStart) /
-      DAY,
-  );
+  const today = billingDay(input.now);
+  const dayStart = (ago: number) =>
+    billingDayStart(addDays(today, -ago)).getTime();
+  const start = dayStart(historyDays);
+  const monthStart = billingMonthStart(input.now).getTime();
+  const { daysInMonth } = monthProgress(input.now);
 
   // Daily level, relative to the even share of the threshold: 0.8 stays on pace, 1.6 runs ahead without growing.
   const share = input.scenario === 'pacing-violation' ? 1.6 : 0.8;
@@ -113,7 +114,9 @@ export function simulateProjectCosts(input: SimulationInput): SimulatedCosts {
       .reduce((s, h) => s + h.netCost, 0);
 
   const dailyNetCosts: number[] = [];
-  for (let d = start; d < today; d += DAY) dailyNetCosts.push(sum(d, d + DAY));
+  for (let ago = historyDays; ago > 0; ago--) {
+    dailyNetCosts.push(sum(dayStart(ago), dayStart(ago - 1)));
+  }
 
   const hourly = hours
     .slice(-72)

@@ -188,6 +188,12 @@ export interface SpendStore {
     currentPeriodKey: string,
     quietHours: number,
   ): Promise<number>;
+  /** Replaces the cached days from `from` with those just read; nothing when there are none. */
+  replaceDailyCosts(
+    from: string,
+    today: string,
+    rows: Parameters<SpendStore['upsertDailyCosts']>[0],
+  ): Promise<void>;
   upsertDailyCosts(
     rows: Array<{ projectId: string; usageDate: string; netCost: number }>,
   ): Promise<void>;
@@ -704,6 +710,16 @@ export function createSpendStore(knex: Knex): SpendStore {
         )
         .onConflict(['project_id', 'usage_date'])
         .merge(['net_cost']);
+    },
+    async replaceDailyCosts(from, today, rows) {
+      // An export that answers nothing (recreated, emptied) does not empty the cache.
+      if (rows.length === 0) return;
+      await knex.transaction(async trx => {
+        await trx('spend_cost_daily').where('usage_date', '>=', from).delete();
+        // A snapshot dated after today was dated in UTC: it would hide today's.
+        await trx('spend_top_skus').where('usage_date', '>', today).delete();
+        await createSpendStore(trx).upsertDailyCosts(rows);
+      });
     },
     async upsertHourlyCosts(rows) {
       if (rows.length === 0) return;
