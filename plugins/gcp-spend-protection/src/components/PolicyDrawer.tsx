@@ -6,18 +6,71 @@
  */
 import { useId, useState } from 'react';
 import { useApi } from '@backstage/frontend-plugin-api';
+import {
+  Alert,
+  Button,
+  Checkbox,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  DialogHeader,
+  Flex,
+  Select,
+  Text,
+  TextAreaField,
+  TextField,
+} from '@backstage/ui';
 import { hardCapAmount } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import { gcpSpendApiRef, GcpSpendApiError } from '../api/GcpSpendClient';
 import type { PolicyChange, ProjectSpend, SpendSettings } from '../api/types';
 import { formatMoney, guardrailMessage, hardCapImpact } from './view';
 
+/** What the number controls took: digits, with a decimal point for an amount. `Number()` alone takes `0x10`. */
+const AMOUNT = /^\s*(\d+(\.\d*)?|\.\d+)\s*$/;
+const WHOLE = /^\s*\d+\s*$/;
+
 type Result = { kind: 'ok' | 'error'; text: string };
+
+/** Why a channel receives nothing; a working or not yet synced one says nothing. */
+const SILENT: Record<string, string> = {
+  UNVERIFIED: 'its notification channel is not verified',
+  DISABLED: 'its notification channel is disabled',
+  MISSING: 'the notification channel no longer exists',
+  NOT_ACCEPTED: 'the notification channel is not allowed',
+};
+
+const lines = (text: string) => text.split(/[\s,;]+/).filter(Boolean);
+const RECIPIENT_FIELDS = [
+  'alertContacts',
+  'alertChannels',
+  'disableDefaultRecipients',
+] as const;
+type RecipientField = (typeof RECIPIENT_FIELDS)[number];
+
+/** The recipient fields the user changed and has not saved; the others show, and leave, what is stored. */
+interface Edits {
+  contacts?: string;
+  channels?: string;
+  disableDefaults?: boolean;
+}
+
+/** What the budget does now with its default recipients, as of the latest sync. */
+function defaultRecipientsText(project: ProjectSpend): string {
+  const who = 'The billing account administrators and users';
+  if (project.defaultRecipientsDisabled) {
+    return `${who} do not receive these alerts. They get them back if no contact or channel works.`;
+  }
+  return project.disableDefaultRecipients
+    ? `${who} still receive these alerts until the change is synced with a contact or channel that works.`
+    : `${who} receive these alerts too.`;
+}
 
 export function PolicyDrawer(props: {
   project: ProjectSpend;
   settings: SpendSettings;
   onClose: () => void;
-  onSaved: () => void;
+  /** May answer once the project is read again. */
+  onSaved: () => void | Promise<void>;
 }) {
   const { project, settings } = props;
   const api = useApi(gcpSpendApiRef);
@@ -42,6 +95,29 @@ export function PolicyDrawer(props: {
   const [confirmed, setConfirmed] = useState(false);
   const [pacing, setPacing] = useState(project.policy?.pacingEnabled ?? true);
   const [justification, setJustification] = useState('');
+  // Offered only when the backend sent the project's contacts: the caller may see and change them.
+  const offered = settings.alertContacts?.enabled
+    ? project.alertContacts
+    : undefined;
+  const storedContacts = (offered ?? []).map(c => c.email).join('\n');
+  const [edits, setEdits] = useState<Edits>({});
+  const edit = (change: Edits) => setEdits(e => ({ ...e, ...change }));
+  const contacts = edits.contacts ?? storedContacts;
+  const [refusal, setRefusal] = useState<{
+    field: RecipientField;
+    text: string;
+  }>();
+  const refused = (field: RecipientField) =>
+    refusal?.field === field ? refusal.text : undefined;
+  const contactsError = refused('alertContacts');
+  const channelsError = refused('alertChannels');
+  const defaultsError = refused('disableDefaultRecipients');
+  const storedChannels = (project.alertChannels ?? [])
+    .map(c => c.name)
+    .join('\n');
+  const channels = edits.channels ?? storedChannels;
+  const storedDisable = project.disableDefaultRecipients ?? false;
+  const disableDefaults = edits.disableDefaults ?? storedDisable;
   const [fieldError, setFieldError] = useState<string>();
   const [result, setResult] = useState<Result>();
   const [busy, setBusy] = useState(false);
@@ -53,21 +129,42 @@ export function PolicyDrawer(props: {
     env?.allowedCapModes === 'soft_or_hard' ||
     (env?.allowedCapModes === 'hard_admin_only' && isFinOps);
   const amount = Number(threshold);
+  const notANumber = threshold.trim() !== '' && !AMOUNT.test(threshold);
   const marginPct = Number(margin);
+  // Why the typed amount cannot be saved, said at the field. A blank field says nothing.
+  let amountError: string | undefined;
+  if (notANumber)
+    amountError = 'Enter an amount in digits, for example 1500.50.';
+  else if (threshold.trim() !== '' && amount <= 0)
+    amountError = 'Enter an amount above 0.';
+  else if (!Number.isFinite(amount)) amountError = 'This amount is too large.';
+  const thresholdError = amountError ?? fieldError;
   const aboveCeiling =
-    !!env && !isFinOps && amount > env.maxSelfServiceThreshold;
+    !!env && !isFinOps && !amountError && amount > env.maxSelfServiceThreshold;
   const hard = capMode === 'HARD';
+  let marginError: string | undefined;
+  if (margin.trim() !== '' && !WHOLE.test(margin))
+    marginError = 'Enter a whole number.';
+  else if (!Number.isFinite(marginPct))
+    marginError = 'This margin is too large.';
+  // A stored hard cap stays named where it is no longer offered; saving it still needs the confirmation.
+  const storedHardNotOffered =
+    !hardAllowed && project.policy?.capMode === 'HARD';
   const valid =
     !!env &&
     threshold.trim() !== '' &&
-    Number.isFinite(amount) &&
-    amount > 0 &&
-    (!hard || (confirmed && Number.isInteger(marginPct) && marginPct >= 0)) &&
+    !amountError &&
+    (!hard ||
+      (confirmed &&
+        !marginError &&
+        Number.isInteger(marginPct) &&
+        marginPct >= 0)) &&
     (!aboveCeiling || justification.trim() !== '');
 
   async function save() {
     setBusy(true);
     setFieldError(undefined);
+    setRefusal(undefined);
     setResult(undefined);
     const change: PolicyChange = {
       monthlyThreshold: amount,
@@ -75,6 +172,20 @@ export function PolicyDrawer(props: {
       ...(hard ? { hardCapMarginPct: marginPct, hardCapConfirmed: true } : {}),
       ...(aboveCeiling ? { justification: justification.trim() } : {}),
       pacingEnabled: pacing,
+      // Sent only when edited: an untouched field never overwrites what someone else saved meanwhile. The switch
+      // only from who is shown it.
+      ...(offered && edits.contacts !== undefined && contacts !== storedContacts
+        ? { alertContacts: lines(contacts) }
+        : {}),
+      ...(offered && edits.channels !== undefined && channels !== storedChannels
+        ? { alertChannels: lines(channels) }
+        : {}),
+      ...(offered &&
+      isFinOps &&
+      edits.disableDefaults !== undefined &&
+      disableDefaults !== storedDisable
+        ? { disableDefaultRecipients: disableDefaults }
+        : {}),
     };
     try {
       const r = await api.updatePolicy(project.projectId, change);
@@ -93,10 +204,27 @@ export function PolicyDrawer(props: {
               } sent to FinOps (self-service ceiling ${money(r.ceiling)}).`,
             },
       );
-      props.onSaved();
+      await props.onSaved();
+      // Saved: these fields show what is stored again; what was typed meanwhile stays.
+      setEdits(now => ({
+        contacts:
+          now.contacts === edits.contacts ? undefined : now.contacts,
+        channels:
+          now.channels === edits.channels ? undefined : now.channels,
+        disableDefaults:
+          now.disableDefaults === edits.disableDefaults
+            ? undefined
+            : now.disableDefaults,
+      }));
     } catch (e) {
       if (e instanceof GcpSpendApiError && e.status === 422) {
         setFieldError(guardrailMessage(String(e.details?.reason ?? e.code)));
+      } else if (
+        e instanceof GcpSpendApiError &&
+        RECIPIENT_FIELDS.includes(e.details?.field as RecipientField)
+      ) {
+        const field = e.details!.field as RecipientField;
+        setRefusal({ field, text: e.message.replace(`${field}: `, '') });
       } else if (e instanceof GcpSpendApiError) {
         setResult({ kind: 'error', text: e.message });
       } else {
@@ -108,155 +236,252 @@ export function PolicyDrawer(props: {
   }
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby={titleId}
+    <Dialog
+      isOpen
+      isDismissable={false}
+      onOpenChange={open => {
+        if (!open) props.onClose();
+      }}
+      width={420}
+      height="100%"
+      // A drawer: the library's dialog, held against the right edge.
       style={{
         position: 'fixed',
         top: 0,
         right: 0,
-        bottom: 0,
-        width: 420,
-        padding: 24,
-        overflowY: 'auto',
-        background: 'var(--gcp-suite-background, #121417)',
-        color: 'var(--gcp-suite-text, #E6E6E6)',
-        boxShadow: '-4px 0 16px rgba(0,0,0,0.4)',
+        maxWidth: '100vw',
+        maxHeight: '100vh',
+        borderRadius: 0,
       }}
     >
-      <h2 id={titleId}>Spend policy of {project.displayName}</h2>
-      {!env ? (
-        <p>
-          The environment of this project ({project.environment ?? 'none'}) has
-          no policy in the configuration: ask FinOps.
-        </p>
-      ) : (
-        <>
-          <label style={{ display: 'block', marginTop: 12 }}>
-            Monthly threshold
-            <input
-              type="number"
-              min={0}
-              step="any"
-              value={threshold}
-              onChange={e => setThreshold(e.target.value)}
-              aria-describedby={`${titleId}-t`}
-              style={{ display: 'block' }}
-            />
-          </label>
-          <small id={`${titleId}-t`}>
-            Self-service between {money(env.minSelfServiceThreshold)} and{' '}
-            {money(env.maxSelfServiceThreshold)}.
-          </small>
-          {fieldError && (
-            <p style={{ color: 'var(--gcp-suite-rag-red, #D93025)' }}>
-              {fieldError}
-            </p>
-          )}
-          {aboveCeiling && (
+      <DialogHeader>Spend policy of {project.displayName}</DialogHeader>
+      <DialogBody style={{ overflowWrap: 'anywhere' }}>
+        <Flex direction="column" gap="3">
+          {!env ? (
+            <Text as="p">
+              The environment of this project ({project.environment ?? 'none'})
+              has no policy in the configuration: ask FinOps.
+            </Text>
+          ) : (
             <>
-              <p>
-                This amount is above the self-service ceiling: it becomes an
-                exception request that FinOps decides.
-              </p>
-              <label style={{ display: 'block' }}>
-                Justification
-                <textarea
-                  value={justification}
-                  maxLength={2000}
-                  onChange={e => setJustification(e.target.value)}
-                  style={{ display: 'block', width: '100%' }}
+              <Flex direction="column" gap="1">
+                {/* Text, not a number control: the library's number field reports a value only on leaving it, and the
+                    warnings and the button below follow each key. */}
+                <TextField
+                  label="Monthly threshold"
+                  inputMode="decimal"
+                  value={threshold}
+                  onChange={setThreshold}
+                  isInvalid={!!thresholdError}
+                  aria-describedby={
+                    thresholdError
+                      ? `${titleId}-te ${titleId}-t`
+                      : `${titleId}-t`
+                  }
                 />
-              </label>
-            </>
-          )}
-          <label style={{ display: 'block', marginTop: 12 }}>
-            Cap mode
-            <select
-              value={capMode}
-              onChange={e => {
-                setCapMode(e.target.value as 'SOFT' | 'HARD');
-                setConfirmed(false);
-              }}
-              style={{ display: 'block' }}
-            >
-              <option value="SOFT">Soft (alerts only)</option>
-              {hardAllowed && <option value="HARD">Hard (stops spend)</option>}
-            </select>
-          </label>
-          {hard && (
-            <>
-              <label style={{ display: 'block', marginTop: 12 }}>
-                Hard-cap margin (%)
-                <input
-                  type="number"
-                  min={0}
-                  max={env.maxHardCapMarginPct}
-                  step={1}
-                  value={margin}
-                  onChange={e => {
-                    setMargin(e.target.value);
-                    setConfirmed(false);
-                  }}
-                  style={{ display: 'block' }}
-                />
-              </label>
-              <div
-                role="alert"
-                style={{
-                  marginTop: 12,
-                  padding: 8,
-                  border: '1px solid var(--gcp-suite-rag-red, #D93025)',
-                }}
-              >
-                {hardCapImpact(
-                  settings.enforcementProvider,
-                  money(hardCapAmount(amount || 0, marginPct || 0)),
+                {/* Primary colour: the secondary one is under 4.5:1 on the dark dialog. */}
+                <Text as="p" id={`${titleId}-t`} variant="body-small">
+                  Self-service between {money(env.minSelfServiceThreshold)} and{' '}
+                  {money(env.maxSelfServiceThreshold)}.
+                </Text>
+                {/* Alerts, not red text: the danger text colour is under 4.5:1 on the dialog. */}
+                {thresholdError && (
+                  <div id={`${titleId}-te`}>
+                    <Alert
+                      role="alert"
+                      status="danger"
+                      title={thresholdError}
+                    />
+                  </div>
                 )}
-              </div>
-              <label style={{ display: 'block', marginTop: 8 }}>
-                <input
-                  type="checkbox"
-                  checked={confirmed}
-                  onChange={e => setConfirmed(e.target.checked)}
-                />{' '}
-                I understand the impact of the hard cap.
-              </label>
+              </Flex>
+              {aboveCeiling && (
+                <>
+                  <Text as="p">
+                    This amount is above the self-service ceiling: it becomes an
+                    exception request that FinOps decides.
+                  </Text>
+                  <TextAreaField
+                    label="Justification"
+                    value={justification}
+                    maxLength={2000}
+                    onChange={setJustification}
+                  />
+                </>
+              )}
+              <Select
+                label="Cap mode"
+                options={[
+                  { value: 'SOFT', label: 'Soft (alerts only)' },
+                  ...(hardAllowed
+                    ? [{ value: 'HARD', label: 'Hard (stops spend)' }]
+                    : []),
+                  ...(storedHardNotOffered
+                    ? [
+                        {
+                          value: 'HARD',
+                          label: 'Hard (current mode, not offered here)',
+                        },
+                      ]
+                    : []),
+                ]}
+                value={capMode}
+                onChange={key => {
+                  setCapMode(key as 'SOFT' | 'HARD');
+                  setConfirmed(false);
+                }}
+              />
+              {hard && (
+                <>
+                  <TextField
+                    label="Hard-cap margin (%)"
+                    inputMode="numeric"
+                    value={margin}
+                    onChange={v => {
+                      setMargin(v);
+                      setConfirmed(false);
+                    }}
+                    isInvalid={!!marginError}
+                    aria-describedby={marginError ? `${titleId}-me` : undefined}
+                  />
+                  {marginError && (
+                    <div id={`${titleId}-me`}>
+                      <Alert role="alert" status="danger" title={marginError} />
+                    </div>
+                  )}
+                  <Alert
+                    role="alert"
+                    status="danger"
+                    title={hardCapImpact(
+                      settings.enforcementProvider,
+                      money(hardCapAmount(amount || 0, marginPct || 0)),
+                    )}
+                  />
+                  <Checkbox isSelected={confirmed} onChange={setConfirmed}>
+                    I understand the impact of the hard cap.
+                  </Checkbox>
+                </>
+              )}
+              <Checkbox isSelected={pacing} onChange={setPacing}>
+                Pacing alerts
+              </Checkbox>
+              {offered && settings.alertContacts && (
+                <Flex direction="column" gap="1">
+                  <TextAreaField
+                    label="Alert contacts (e-mail addresses)"
+                    value={contacts}
+                    onChange={v => edit({ contacts: v })}
+                    isInvalid={!!contactsError}
+                    aria-describedby={
+                      contactsError
+                        ? `${titleId}-ce ${titleId}-c`
+                        : `${titleId}-c`
+                    }
+                  />
+                  <Text as="p" id={`${titleId}-c`} variant="body-small">
+                    One per line, at most {settings.alertContacts.max} on a
+                    budget, of{' '}
+                    {settings.alertContacts.allowedDomains.join(', ')}. Each
+                    receives the budget's alert e-mails: add only people who
+                    expect them.
+                  </Text>
+                  {contactsError && (
+                    <div id={`${titleId}-ce`}>
+                      <Alert
+                        role="alert"
+                        status="danger"
+                        title={contactsError}
+                      />
+                    </div>
+                  )}
+                  <TextAreaField
+                    label="Existing notification channels (names)"
+                    value={channels}
+                    onChange={v => edit({ channels: v })}
+                    isInvalid={!!channelsError}
+                    aria-describedby={
+                      channelsError
+                        ? `${titleId}-che ${titleId}-ch`
+                        : `${titleId}-ch`
+                    }
+                  />
+                  <Text as="p" id={`${titleId}-ch`} variant="body-small">
+                    One per line, as projects/…/notificationChannels/…: e-mail
+                    channels that already exist in the channel project. They are
+                    linked, never changed, and count in the same limit.
+                  </Text>
+                  {channelsError && (
+                    <div id={`${titleId}-che`}>
+                      <Alert
+                        role="alert"
+                        status="danger"
+                        title={channelsError}
+                      />
+                    </div>
+                  )}
+                  {isFinOps && (
+                    <Checkbox
+                      isSelected={disableDefaults}
+                      onChange={v => edit({ disableDefaults: v })}
+                    >
+                      Stop e-mailing the billing account administrators and
+                      users
+                    </Checkbox>
+                  )}
+                  {defaultsError && (
+                    <Alert
+                      role="alert"
+                      status="danger"
+                      title={defaultsError}
+                    />
+                  )}
+                  <Text as="p" variant="body-small">
+                    {defaultRecipientsText(project)}
+                  </Text>
+                  {[
+                    ...offered.map(c => ({ id: c.email, state: c.state })),
+                    ...(project.alertChannels ?? []).map(c => ({
+                      id: c.name,
+                      state: c.state,
+                    })),
+                  ]
+                    .filter(c => c.state && SILENT[c.state])
+                    .map(c => (
+                      <Alert
+                        key={c.id}
+                        status="warning"
+                        title={`${c.id} receives nothing: ${SILENT[c.state!]}.`}
+                      />
+                    ))}
+                </Flex>
+              )}
             </>
           )}
-          <label style={{ display: 'block', marginTop: 12 }}>
-            <input
-              type="checkbox"
-              checked={pacing}
-              onChange={e => setPacing(e.target.checked)}
-            />{' '}
-            Pacing alerts
-          </label>
-        </>
-      )}
-      {result && (
-        <p
-          role={result.kind === 'ok' ? 'status' : 'alert'}
-          style={{ marginTop: 12 }}
-        >
-          {result.text}
-        </p>
-      )}
-      <div style={{ marginTop: 16, display: 'flex', gap: 8 }}>
-        <button
-          type="button"
-          disabled={!valid || busy}
-          onClick={() => {
+          {result && (
+            <Alert
+              role={result.kind === 'ok' ? 'status' : 'alert'}
+              status={result.kind === 'ok' ? 'success' : 'danger'}
+              icon
+              title={result.text}
+            />
+          )}
+        </Flex>
+      </DialogBody>
+      <DialogFooter>
+        <Button variant="secondary" onPress={props.onClose}>
+          Close
+        </Button>
+        <Button
+          isDisabled={!valid}
+          // Pending, not disabled: a disabled button loses the focus, and Escape would no longer close the drawer.
+          isPending={busy}
+          onPress={() => {
             save();
           }}
         >
           {aboveCeiling ? 'Request exception' : 'Save'}
-        </button>
-        <button type="button" onClick={props.onClose}>
-          Close
-        </button>
-      </div>
-    </div>
+        </Button>
+      </DialogFooter>
+    </Dialog>
   );
 }

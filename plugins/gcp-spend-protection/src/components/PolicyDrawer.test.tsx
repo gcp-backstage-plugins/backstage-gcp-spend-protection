@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TestApiProvider } from '@backstage/frontend-test-utils';
 import {
@@ -6,6 +6,10 @@ import {
   GcpSpendApiError,
   GcpSpendApi,
 } from '../api/GcpSpendClient';
+import {
+  pressKey,
+  pressWhilePending,
+} from '../__testUtils__/pressWhilePending';
 import type { ProjectSpend, SpendSettings } from '../api/types';
 import { PolicyDrawer } from './PolicyDrawer';
 import { fakeApi, project, settings } from './testData';
@@ -35,11 +39,187 @@ async function setThreshold(v: string) {
   await userEvent.type(input, v);
 }
 
+/** Picks an option of a library select. */
+function choose(label: string, option: string | RegExp) {
+  // fireEvent: a whole pointer sequence on each step takes the filter test past Jest's five seconds.
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(label) }));
+  fireEvent.click(screen.getByRole('option', { name: option }));
+}
+
+/** The options the cap mode offers. */
+async function openCapModes() {
+  await userEvent.click(screen.getByRole('button', { name: /Cap mode/ }));
+}
+
 describe('PolicyDrawer', () => {
+  it('closes on Escape', async () => {
+    const onClose = jest.fn();
+    render(
+      <TestApiProvider apis={[[gcpSpendApiRef, fakeApi()]]}>
+        <PolicyDrawer
+          project={project()}
+          settings={settings}
+          onClose={onClose}
+          onSaved={jest.fn()}
+        />
+      </TestApiProvider>,
+    );
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['refused by a guardrail (422)', new GcpSpendApiError(422, 'X', 'refused')],
+    ['with a pending request (409)', new GcpSpendApiError(409, 'X', 'pending')],
+  ])(
+    'keeps the focus on Save while the call runs, %s: one save, and Escape closes',
+    async (_, failure) => {
+      const api = fakeApi();
+      const onClose = jest.fn();
+      render(
+        <TestApiProvider apis={[[gcpSpendApiRef, api]]}>
+          <PolicyDrawer
+            project={project()}
+            settings={settings}
+            onClose={onClose}
+            onSaved={jest.fn()}
+          />
+        </TestApiProvider>,
+      );
+      await pressWhilePending(
+        screen.getByRole('button', { name: /save/i }),
+        api.updatePolicy as jest.Mock,
+        failure,
+      );
+      expect(screen.getAllByRole('alert').length).toBeGreaterThan(0);
+      pressKey('Escape');
+      expect(onClose).toHaveBeenCalled();
+    },
+  );
+
+  it('stays open on a click outside', async () => {
+    const onClose = jest.fn();
+    render(
+      <TestApiProvider apis={[[gcpSpendApiRef, fakeApi()]]}>
+        <PolicyDrawer
+          project={project()}
+          settings={settings}
+          onClose={onClose}
+          onSaved={jest.fn()}
+        />
+      </TestApiProvider>,
+    );
+    await userEvent.click(document.querySelector('.bui-DialogOverlay')!);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it.each(['margin', 'mode'])(
+    'asks for the hard-cap confirmation again after a change of %s',
+    async change => {
+      renderDrawer(fakeApi());
+      choose('Cap mode', /hard/i);
+      const confirmation = () => screen.getByLabelText(/I understand/i);
+      await userEvent.click(confirmation());
+      expect(confirmation()).toBeChecked();
+      if (change === 'margin') {
+        await userEvent.type(screen.getByLabelText(/margin \(%\)/i), '5');
+      } else {
+        choose('Cap mode', /soft/i);
+        choose('Cap mode', /hard/i);
+      }
+      expect(confirmation()).not.toBeChecked();
+      expect(screen.getByRole('button', { name: /save/i })).toBeDisabled();
+    },
+  );
+
+  it('does not save a hard cap whose margin is not a whole number, even confirmed', async () => {
+    renderDrawer(fakeApi());
+    choose('Cap mode', /hard/i);
+    const margin = screen.getByLabelText(/margin \(%\)/i);
+    await userEvent.clear(margin);
+    await userEvent.type(margin, '2.');
+    expect(margin).toHaveAccessibleDescription(/whole number/);
+    await userEvent.click(screen.getByLabelText(/I understand/i));
+    expect(screen.getByRole('button', { name: /save/i })).toBeDisabled();
+  });
+
+  it('says why a margin too large to represent is not saved', () => {
+    renderDrawer(fakeApi());
+    choose('Cap mode', /hard/i);
+    const margin = screen.getByLabelText(/margin \(%\)/i);
+    fireEvent.change(margin, { target: { value: '9'.repeat(400) } });
+    expect(margin).toHaveAccessibleDescription(/margin is too large/);
+  });
+
+  it.each([
+    ['0', /amount above 0/],
+    ['9'.repeat(400), /too large/],
+    ['1,000', /amount in digits/],
+  ])('says at the field why %.6s is not saved', (text, message) => {
+    renderDrawer(fakeApi());
+    const field = screen.getByLabelText(/monthly threshold/i);
+    fireEvent.change(field, { target: { value: text } });
+    expect(screen.getByRole('alert')).toHaveTextContent(message);
+    expect(field).toHaveAccessibleDescription(message);
+    expect(field).toHaveAccessibleDescription(/Self-service between/);
+    expect(screen.getByRole('button', { name: /save/i })).toBeDisabled();
+  });
+
+  it('links a guardrail refusal to the threshold', async () => {
+    const api = fakeApi({
+      updatePolicy: jest.fn(async () => {
+        throw new GcpSpendApiError(422, 'POLICY_REJECTED', 'refused', {
+          reason: 'below_minimum',
+        });
+      }),
+    });
+    renderDrawer(api);
+    await userEvent.click(screen.getByRole('button', { name: /save/i }));
+    await screen.findByText(/below the minimum/i);
+    expect(
+      screen.getByLabelText(/monthly threshold/i),
+    ).toHaveAccessibleDescription(/below the minimum/i);
+  });
+
+  it('names a stored hard cap that is no longer offered', () => {
+    renderDrawer(
+      fakeApi(),
+      project({
+        environment: 'prod',
+        policy: { ...project().policy!, capMode: 'HARD' },
+      }),
+    );
+    expect(screen.getByRole('button', { name: /Cap mode/ })).toHaveTextContent(
+      'Hard (current mode, not offered here)',
+    );
+  });
+
+  it.each(['0x10', '-5'])('does not save %s as an amount', async text => {
+    renderDrawer(fakeApi());
+    await setThreshold(text);
+    expect(screen.getByRole('button', { name: /save/i })).toBeDisabled();
+  });
+
+  it('says at the field that a hard-cap margin must be a whole number', async () => {
+    renderDrawer(fakeApi());
+    choose('Cap mode', /hard/i);
+    const margin = screen.getByLabelText(/margin \(%\)/i);
+    await userEvent.clear(margin);
+    await userEvent.type(margin, '2.5');
+    expect(screen.getByText('Enter a whole number.')).toBeInTheDocument();
+  });
+
+  it('says at the field that a threshold must be digits, and does not save it', async () => {
+    renderDrawer(fakeApi());
+    await setThreshold('1,000');
+    expect(screen.getByRole('alert')).toHaveTextContent(/amount in digits/);
+    expect(screen.getByRole('button', { name: /save/i })).toBeDisabled();
+  });
+
   it('is a dialog named after the project, prefilled with the current policy', () => {
     renderDrawer(fakeApi());
     expect(screen.getByRole('dialog', { name: /Demo A/ })).toBeInTheDocument();
-    expect(screen.getByLabelText(/monthly threshold/i)).toHaveValue(200);
+    expect(screen.getByLabelText(/monthly threshold/i)).toHaveValue('200');
     expect(screen.getByLabelText(/pacing alerts/i)).toBeChecked();
     expect(
       screen.getByText(/between €10\.00 and €500\.00/),
@@ -97,17 +277,19 @@ describe('PolicyDrawer', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(/FinOps/);
   });
 
-  it('offers the hard cap only where the environment allows it', () => {
+  it('offers the hard cap only where the environment allows it', async () => {
     renderDrawer(fakeApi(), project({ environment: 'prod' }));
+    await openCapModes();
+    expect(screen.getByRole('option', { name: /soft/i })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: /hard/i })).toBeNull();
   });
 
   it('shows the hard-cap impact with threshold x (1 + margin) and requires the confirmation', async () => {
     const api = fakeApi();
     renderDrawer(api);
-    await userEvent.selectOptions(screen.getByLabelText(/cap mode/i), 'HARD');
+    choose('Cap mode', /hard/i);
     const margin = screen.getByLabelText(/margin/i);
-    expect(margin).toHaveValue(10);
+    expect(margin).toHaveValue('10');
     await userEvent.clear(margin);
     await userEvent.type(margin, '25');
     expect(screen.getByRole('alert')).toHaveTextContent(/€250\.00/);
@@ -204,6 +386,7 @@ describe('PolicyDrawer', () => {
         jest.fn(),
         { ...adminOnly, canManage: true },
       );
+      await openCapModes();
       expect(hardOption()).not.toBeNull();
     });
 
@@ -212,7 +395,294 @@ describe('PolicyDrawer', () => {
         ...adminOnly,
         canManage: false,
       });
+      await openCapModes();
       expect(hardOption()).toBeNull();
     });
   });
+});
+
+describe('PolicyDrawer alert contacts', () => {
+  const withContacts: SpendSettings = {
+    ...settings,
+    alertContacts: {
+      enabled: true,
+      allowedDomains: ['example.com'],
+      max: 5,
+    },
+  };
+  const field = () => screen.getByLabelText(/alert contacts/i);
+  const save = () =>
+    userEvent.click(screen.getByRole('button', { name: /save/i }));
+
+  it('sends the typed addresses, one per line or comma separated', async () => {
+    const api = fakeApi();
+    renderDrawer(api, project({ alertContacts: [] }), jest.fn(), withContacts);
+    await userEvent.type(
+      field(),
+      'ana@example.com, bob@example.com{Enter}{Enter}',
+    );
+    await save();
+    expect(api.updatePolicy).toHaveBeenCalledWith(
+      'demo-project-001',
+      expect.objectContaining({
+        alertContacts: ['ana@example.com', 'bob@example.com'],
+      }),
+    );
+  });
+
+  it('leaves the contacts out of the change when they were not edited', async () => {
+    const api = fakeApi();
+    renderDrawer(
+      api,
+      project({
+        alertContacts: [{ email: 'ana@example.com', state: 'ACTIVE' }],
+      }),
+      jest.fn(),
+      withContacts,
+    );
+    expect(field()).toHaveValue('ana@example.com');
+    await save();
+    expect(api.updatePolicy.mock.calls[0][1]).not.toHaveProperty(
+      'alertContacts',
+    );
+  });
+
+  it('says which addresses receive nothing', () => {
+    renderDrawer(
+      fakeApi(),
+      project({
+        alertContacts: [
+          { email: 'ana@example.com', state: 'UNVERIFIED' },
+          { email: 'bob@example.com', state: 'DISABLED' },
+        ],
+      }),
+      jest.fn(),
+      withContacts,
+    );
+    expect(
+      screen.getByText(/ana@example.com.*not verified/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/bob@example.com.*disabled/i)).toBeInTheDocument();
+  });
+
+  it('shows the refusal of the backend at the field', async () => {
+    const api = fakeApi({
+      updatePolicy: jest.fn(async () => {
+        throw new GcpSpendApiError(
+          400,
+          'INVALID_REQUEST',
+          'alertContacts: address 1 is not of an accepted domain',
+          { field: 'alertContacts' },
+        );
+      }),
+    });
+    renderDrawer(api, project({ alertContacts: [] }), jest.fn(), withContacts);
+    await userEvent.type(field(), 'a@other.test');
+    await save();
+    expect(field()).toHaveAttribute('aria-invalid', 'true');
+    expect(
+      screen.getByText('address 1 is not of an accepted domain'),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ['the configuration offers none', settings, []],
+    ['the caller may not see them', withContacts, undefined],
+  ])('has no contact field when %s', (_, s, alertContacts) => {
+    renderDrawer(fakeApi(), project({ alertContacts }), jest.fn(), s);
+    expect(screen.queryByLabelText(/alert contacts/i)).not.toBeInTheDocument();
+  });
+});
+
+describe('PolicyDrawer existing channels and default recipients', () => {
+  const admin: SpendSettings = {
+    ...settings,
+    canManage: true,
+    alertContacts: { enabled: true, allowedDomains: ['example.com'], max: 5 },
+  };
+  const owner: SpendSettings = { ...admin, canManage: false };
+  const TEAM = 'projects/demo-project-001/notificationChannels/team';
+  const channels = () =>
+    screen.getByLabelText(/existing notification channel/i);
+  const off = () =>
+    screen.queryByRole('checkbox', { name: /stop e-mailing the billing/i });
+  const save = () =>
+    userEvent.click(screen.getByRole('button', { name: /save/i }));
+  const stored = {
+    alertContacts: [],
+    alertChannels: [],
+    disableDefaultRecipients: false,
+    defaultRecipientsDisabled: false,
+  };
+
+  it('sends the channel names, and the switch for FinOps, only once edited', async () => {
+    const api = fakeApi();
+    renderDrawer(api, project(stored), jest.fn(), admin);
+    await userEvent.type(channels(), TEAM);
+    await userEvent.click(off()!);
+    await save();
+    expect(api.updatePolicy).toHaveBeenCalledWith(
+      'demo-project-001',
+      expect.objectContaining({
+        alertChannels: [TEAM],
+        disableDefaultRecipients: true,
+      }),
+    );
+  });
+
+  it('sends neither when they were not edited', async () => {
+    const api = fakeApi();
+    renderDrawer(
+      api,
+      project({ ...stored, alertChannels: [{ name: TEAM, state: 'ACTIVE' }] }),
+      jest.fn(),
+      admin,
+    );
+    expect(channels()).toHaveValue(TEAM);
+    await save();
+    const [, change] = api.updatePolicy.mock.calls[0];
+    expect(change).not.toHaveProperty('alertChannels');
+    expect(change).not.toHaveProperty('disableDefaultRecipients');
+  });
+
+  it('gives the owner no switch, and says what FinOps chose', () => {
+    renderDrawer(
+      fakeApi(),
+      project({
+        ...stored,
+        disableDefaultRecipients: true,
+        defaultRecipientsDisabled: true,
+      }),
+      jest.fn(),
+      owner,
+    );
+    expect(off()).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/billing account administrators.*do not receive/i),
+    ).toBeInTheDocument();
+  });
+
+  it('says when the default recipients are kept although FinOps disabled them', () => {
+    renderDrawer(
+      fakeApi(),
+      project({ ...stored, disableDefaultRecipients: true }),
+      jest.fn(),
+      admin,
+    );
+    expect(screen.getByText(/still receive/i)).toBeInTheDocument();
+  });
+
+  /** The drawer as the page shows it: the project is read again after a save. */
+  function reloadable(s: SpendSettings, before: object, after: object) {
+    const api = fakeApi();
+    const page: { show?: (p: ProjectSpend) => void } = {};
+    const ui = (p: ProjectSpend) => (
+      <TestApiProvider apis={[[gcpSpendApiRef, api]]}>
+        <PolicyDrawer
+          project={p}
+          settings={s}
+          onClose={jest.fn()}
+          onSaved={async () => page.show!(project(after))}
+        />
+      </TestApiProvider>
+    );
+    const view = render(ui(project(before)));
+    page.show = p => view.rerender(ui(p));
+    return api;
+  }
+
+  // The owner has no switch; removing the last contact makes the backend drop what FinOps chose.
+  it('never sends the switch of a caller who does not have it, also after the stored value changed', async () => {
+    const contact = { email: 'ana@example.com', state: 'ACTIVE' as const };
+    const api = reloadable(
+      owner,
+      {
+        ...stored,
+        alertContacts: [contact],
+        disableDefaultRecipients: true,
+        defaultRecipientsDisabled: true,
+      },
+      stored,
+    );
+    await userEvent.clear(screen.getByLabelText(/alert contacts/i));
+    await save();
+    await save();
+    expect(api.updatePolicy).toHaveBeenCalledTimes(2);
+    expect(api.updatePolicy.mock.calls[1][1]).not.toHaveProperty(
+      'disableDefaultRecipients',
+    );
+  });
+
+  it('sends nothing again that was saved, and shows what is stored', async () => {
+    const api = reloadable(admin, stored, {
+      ...stored,
+      alertContacts: [{ email: 'ana@example.com', state: null }],
+      alertChannels: [{ name: TEAM, state: null }],
+    });
+    await userEvent.type(
+      screen.getByLabelText(/alert contacts/i),
+      'Ana@Example.com',
+    );
+    await userEvent.type(channels(), ` ${TEAM} `);
+    await userEvent.click(off()!);
+    await save();
+    expect(screen.getByLabelText(/alert contacts/i)).toHaveValue(
+      'ana@example.com',
+    );
+    expect(channels()).toHaveValue(TEAM);
+    expect(off()).not.toBeChecked();
+    await save();
+    const [, change] = api.updatePolicy.mock.calls[1];
+    expect(change).not.toHaveProperty('alertContacts');
+    expect(change).not.toHaveProperty('alertChannels');
+    expect(change).not.toHaveProperty('disableDefaultRecipients');
+  });
+
+  it('marks the field of the refused channel, not the contacts', async () => {
+    const api = fakeApi({
+      updatePolicy: jest.fn(async () => {
+        throw new GcpSpendApiError(400, 'INVALID_REQUEST', 'alertChannels: no', {
+          field: 'alertChannels',
+        });
+      }),
+    });
+    renderDrawer(api, project(stored), jest.fn(), admin);
+    await userEvent.type(channels(), TEAM);
+    await save();
+    expect(channels()).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByLabelText(/alert contacts/i)).not.toHaveAttribute(
+      'aria-invalid',
+      'true',
+    );
+  });
+
+  it('says which channels receive nothing', () => {
+    renderDrawer(
+      fakeApi(),
+      project({ ...stored, alertChannels: [{ name: TEAM, state: 'MISSING' }] }),
+      jest.fn(),
+      admin,
+    );
+    expect(screen.getByText(/team receives nothing/i)).toBeInTheDocument();
+  });
+
+  it.each(['alertChannels', 'disableDefaultRecipients'])(
+    'shows the refusal of %s next to the recipients',
+    async field => {
+      const api = fakeApi({
+        updatePolicy: jest.fn(async () => {
+          throw new GcpSpendApiError(
+            400,
+            'INVALID_REQUEST',
+            `${field}: refused for this reason`,
+            { field },
+          );
+        }),
+      });
+      renderDrawer(api, project(stored), jest.fn(), admin);
+      await userEvent.type(channels(), TEAM);
+      await save();
+      expect(screen.getByText('refused for this reason')).toBeInTheDocument();
+    },
+  );
 });

@@ -111,3 +111,27 @@ its billing account, so a publisher could make the backend list budgets once per
   answering 5xx would let a publisher make Pub/Sub redeliver it at will.
 
 No configuration key is added.
+
+## Amendment 2026-12-23: notification channels of the alert contacts (#95)
+
+Operator decision `alerts.contacts` adds one write path: Cloud Monitoring `projects.notificationChannels` create and
+delete in one configured project, `mutationMode: api` only, from the `budget-sync` job only (locked, so the calls of a
+project are single-threaded, as the API asks), each through `shadowWrite()`. **Ownership** is proven by the database: a
+row is written before each create and completed with the channel id, and the channel carries an installation label (a
+keyed hash of a database secret and `backend.baseUrl`) and a request label that finds it again after a lost answer. Only
+a channel proven by both is deleted, and only when no project lists the address, no link of the plugin and no budget of a
+known billing account names it; in doubt it is kept and reported. Channels are recognised by their record, never by the
+address read back ("partially populated on retrieval"), and compared by channel id. The budget's `notificationsRule` is merged
+with the one read, never replaced. The links the plugin makes are recorded before the budget write, so a lost answer
+neither orphans a link nor takes over someone else's.
+
+## Amendment 2026-12-24: existing channels and default recipients (#100)
+
+No write path is added: the same budget `notificationsRule` patch carries referred channels of the channel project (read,
+linked and unlinked, never changed nor deleted) and `disableDefaultIamRecipients`. The API reference asks a budget with
+threshold rules to keep at least one e-mail option ([NotificationsRule](https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets#NotificationsRule),
+discovery document revision 20261214, read 2026-12-24), and a channel or a budget can change with no save: every
+`budget-sync` run compares each budget with recipients (`budgets.list`) with the channels Monitoring shows, and queues
+the project when they differ, when either cannot be read, or when no one is left to alert, so the links are made again
+and the defaults come back (#112). Whether a channel delivers is what Monitoring says (`enabled`,
+`verificationStatus`).

@@ -17,6 +17,8 @@ bind this repository are recorded here.
 
 | Date | Scope key | Decision | Source | Status |
 |---|---|---|---|---|
+| 2026-12-23 | `ui.backstage-ui` | The whole plugin suite draws its screens with `@backstage/ui`, the official Backstage component library, and its design tokens: no hand-made control where the library has one (#101). Reason: the screens look and behave like the rest of a Backstage portal; replaces nothing. | Operator, 2026-12-23 (orchestrator relay; same key in gcp-core's `docs/DECISIONS.md`) | in force |
+| 2026-12-23 | `deps.ldapts` | The 7-day age gate is waived for `ldapts@9.3.11` only, the transitive dependency of `gcp-core-node` at the pinned commit; the exception in `.yarnrc.yml` is removed after 2026-12-29, and the gate stays on for everything else. Reason: the pin that carries the `@backstage/ui` kit needs it; replaces nothing. | Operator, 2026-12-23 (orchestrator relay; same key in gcp-core's `docs/DECISIONS.md`) | in force |
 | 2026-12-23 | `alerts.recipients-and-channels` | Next to the typed e-mail addresses, the plugin also offers to reference an existing notification channel and to disable the default IAM recipients of a budget's alerts. Reason: the operator chose to offer both now rather than wait for an adopter; extends `alerts.contacts`, replaces no row; who may use either is not decided; #100. | Operator, 2026-12-23 (orchestrator relay) | in force |
 | 2026-12-23 | `alerts.contacts-gitops` | In `mutationMode: gitops` the typed e-mail addresses are written in the budget file of the change request, the adopter's Terraform creates the notification channels, and the plugin gets no write permission for them. Reason: in this mode the plugin proposes a change and the adopter's Terraform applies it; accepted knowing that the addresses are visible in the Git repository; narrows `alerts.contacts`, under which the plugin creates the channels, to the other mode; #99. | Operator, 2026-12-23 (orchestrator relay) | in force |
 | 2026-12-23 | `budget-file.hard-cap` | Of the hard cap, the GitOps budget file carries only the mode and margin the plugin already stores, and only once LOT-003 enforces them; external systems that act on a cap use the `webhook` enforcement provider. Reason: the plugin stays the one that enforces, under ADR 0003 (never on a notification alone), which this follows and does not change; replaces nothing; #96. | Operator, 2026-12-23 (orchestrator relay) | in force |
@@ -50,3 +52,8 @@ bind until the operator accepts them; the accepted one moves to the table above 
 table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 
 - 2026-12-06 · `gitops.open-change-request` · In `mutationMode: gitops`, a save made while the project's change request is open waits (state `PENDING`, reason shown) and is proposed once that request is merged or closed; the open request is not updated, because gcp-core's GitOps provider cannot update one. Deviates from #16 ("updated, not duplicated"); ADR 0006, #38. Source: Agent proposal, 2026-12-06. Status: proposed.
+- 2026-12-24 · `alerts.recipients-and-channels-access` · Who may use what `alerts.recipients-and-channels` offers:
+  disabling a budget's default recipients needs `gcp.spend.admin.manage`; referring to an existing channel needs what
+  typing an address needs (`gcp.spend.project.configure` on the project), limited to channels of the channel project,
+  not created by the plugin, with an address of an accepted domain. Source: Agent proposal from #100, 2026-12-24. Status:
+  proposed.

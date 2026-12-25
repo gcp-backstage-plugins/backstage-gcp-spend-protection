@@ -9,6 +9,7 @@ import {
   createDatabaseAuditLog,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
+import { ContactsStore, createContactsStore } from './ContactsStore';
 import { AUDIT_TABLE } from './migrations';
 import { createOutboxStore, OutboxStore } from './OutboxStore';
 import { createSpendStore, SpendStore } from './SpendStore';
@@ -16,6 +17,7 @@ import { createSpendStore, SpendStore } from './SpendStore';
 export interface TransactionalWriteScope {
   store: Pick<SpendStore, 'upsertPolicy' | 'createThresholdRequest'>;
   outbox: Pick<OutboxStore, 'queueBudgetSync' | 'recordRequestNotification'>;
+  contacts: Pick<ContactsStore, 'setEmails'>;
   audit: Pick<AuditLog, 'append'>;
 }
 
@@ -29,6 +31,7 @@ export function createTransactionalWrites(knex: Knex): TransactionalWrites {
       fn({
         store: createSpendStore(trx),
         outbox: createOutboxStore(trx),
+        contacts: createContactsStore(trx),
         audit: createDatabaseAuditLog({ knex: trx, table: AUDIT_TABLE }),
       }),
     );
