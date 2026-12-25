@@ -96,6 +96,13 @@ describe('ProjectSpendPage', () => {
     expect(within(row).getByText(/default/i)).toBeInTheDocument();
   });
 
+  it('names the time zone of the figures', async () => {
+    renderPage(fakeApi());
+    expect(
+      await screen.findByText(/counted in US Pacific time/),
+    ).toBeInTheDocument();
+  });
+
   it('shows the shadow-mode badge and a shadow cap badge when writes are simulated', async () => {
     const api = fakeApi({
       getSettings: jest.fn(async () => ({ ...settings, shadowMode: true })),

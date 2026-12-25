@@ -188,9 +188,8 @@ export interface SpendStore {
     currentPeriodKey: string,
     quietHours: number,
   ): Promise<number>;
-  /** Replaces the cached days from `from` with those just read; nothing when there are none. */
+  /** Replaces the cached days from the earliest one just read with those; nothing when there are none. */
   replaceDailyCosts(
-    from: string,
     today: string,
     rows: Parameters<SpendStore['upsertDailyCosts']>[0],
   ): Promise<void>;
@@ -249,9 +248,6 @@ export const RETENTION = { dailyDays: 90, hourlyHours: 72 } as const;
 
 const num = (v: unknown): number =>
   v === null || v === undefined ? 0 : Number(v);
-const isoDate = (v: unknown): string =>
-  v instanceof Date ? v.toISOString().slice(0, 10) : String(v).slice(0, 10);
-
 const budgetIdOf = (resourceName: string | null) =>
   resourceName ? resourceName.split('/').pop() ?? null : null;
 
@@ -711,9 +707,11 @@ export function createSpendStore(knex: Knex): SpendStore {
         .onConflict(['project_id', 'usage_date'])
         .merge(['net_cost']);
     },
-    async replaceDailyCosts(from, today, rows) {
-      // An export that answers nothing (recreated, emptied) does not empty the cache.
+    async replaceDailyCosts(today, rows) {
+      // Replaced from the first day the export answered: what it no longer holds (nothing, or only recent days, when it
+      // was recreated) stays cached.
       if (rows.length === 0) return;
+      const from = rows.map(r => r.usageDate).sort()[0];
       await knex.transaction(async trx => {
         await trx('spend_cost_daily').where('usage_date', '>=', from).delete();
         // A snapshot dated after today was dated in UTC: it would hide today's.
@@ -754,6 +752,12 @@ export function createSpendStore(knex: Knex): SpendStore {
     async topServices(projectIds) {
       if (projectIds.length === 0) return {};
       const rows = await knex('spend_top_skus as t')
+        .select(
+          't.project_id',
+          't.service_id',
+          't.service_description',
+          't.net_cost',
+        )
         .whereIn('t.project_id', projectIds)
         .andWhere('t.sku_id', '*')
         .andWhere(
@@ -792,9 +796,10 @@ export function createSpendStore(knex: Knex): SpendStore {
         .where({ project_id: projectId })
         .whereBetween('usage_date', [fromDate, toDate])
         .orderBy('usage_date')
-        .select('usage_date', 'net_cost');
+        // As text: the driver would make the day a local midnight (one day early east of UTC once in UTC).
+        .select(knex.raw('usage_date::text as day'), 'net_cost');
       return rows.map(r => ({
-        usageDate: isoDate(r.usage_date),
+        usageDate: String(r.day),
         netCost: num(r.net_cost),
       }));
     },

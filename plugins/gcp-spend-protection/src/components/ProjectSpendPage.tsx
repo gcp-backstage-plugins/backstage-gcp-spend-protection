@@ -218,6 +218,9 @@ export function ProjectSpendPage() {
             Refresh
           </Button>
         </Flex>
+        <Text as="p" variant="body-small">
+          Months and days are counted in US Pacific time, as Google bills them.
+        </Text>
         {!!settings.budgetProblems?.length && (
           <Alert
             role="alert"

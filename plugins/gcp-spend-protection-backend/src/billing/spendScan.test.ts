@@ -376,6 +376,10 @@ describeWithPostgres('the scan at the end of a month (#130)', () => {
     await store.upsertDailyCosts([
       { projectId: 'demo-project-002', usageDate: '2026-12-01', netCost: 7 },
       { projectId: 'demo-project-002', usageDate: '2026-10-01', netCost: 3 },
+      // The export holds nothing before the 29th: what was cached for those days stays.
+      { projectId: 'demo-project-002', usageDate: '2026-11-28', netCost: 5 },
+      // A project with no cost left on the first day the answer holds: its cached one goes.
+      { projectId: 'demo-project-003', usageDate: '2026-11-29', netCost: 9 },
     ]);
     await store.upsertTopSkus([
       {
@@ -435,9 +439,19 @@ describeWithPostgres('the scan at the end of a month (#130)', () => {
     ).toEqual([
       // Older than what the scan reads: kept as it was.
       { usageDate: '2026-10-01', netCost: 3 },
+      { usageDate: '2026-11-28', netCost: 5 },
       { usageDate: '2026-11-29', netCost: 80 },
       { usageDate: '2026-11-30', netCost: 80 },
     ]);
+    expect(
+      await store.dailyCosts('demo-project-003', '2026-01-01', '2026-12-31'),
+    ).toEqual([]);
+    // Today's snapshot is dated by the billing day: 30 November, not 1 December.
+    expect(
+      (
+        await knex('spend_top_skus').select(knex.raw('usage_date::text as day'))
+      ).map(r => r.day),
+    ).toEqual(['2026-11-30']);
     expect(
       (await store.topServices(['demo-project-002']))['demo-project-002'].map(
         s => s.serviceId,
@@ -455,6 +469,6 @@ describeWithPostgres('the scan at the end of a month (#130)', () => {
     });
     expect(
       await store.dailyCosts('demo-project-002', '2026-01-01', '2026-12-31'),
-    ).toHaveLength(3);
+    ).toHaveLength(4);
   });
 });

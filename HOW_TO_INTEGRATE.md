@@ -903,9 +903,19 @@ on a new branch in the meantime.
 [Cloud Billing reports](https://docs.cloud.google.com/billing/docs/how-to/reports): the page's month and month to date,
 the daily figures, pacing, caps and the resolution of alerts of a past month. **Upgrading** from a version that counted
 them in UTC: the next scan reads its window again (`growthDetection.baselineDays` + 1 days, and the month to date) and
-replaces the cached days with it, so a figure may move from one day or month to the one before; days older than that
-window keep their UTC cut. An open alert stored under the next month (raised in the first hours of a UTC month) stays
+replaces the cached days from the first one the export answers, so a figure may move from one day or month to the one
+before; older days keep their UTC cut. An open alert stored under the next month (raised in the first hours of a UTC month) stays
 open until it is quiet or that month ends. Both versions must not run side by side: the older one writes UTC days.
+
+**To go back** to a version that counted in UTC: no migration to undo. Stop every backend instance and start the older
+version. It overwrites the days it reads again but removes none, so a cost could stay on two neighbouring days; to
+avoid that, delete what it will read again before starting it (its next scan writes it back), on the plugin's database:
+
+```sql
+DELETE FROM spend_cost_daily WHERE usage_date >= LEAST(date_trunc('month', now())::date, current_date - 29);
+```
+
+`29` is `growthDetection.baselineDays` + 1.
 
 ### Going live, and upgrading to gcp-core 0.2.0
 
