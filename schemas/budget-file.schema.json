@@ -73,6 +73,17 @@
     "pubsubTopic": {
       "type": "string",
       "pattern": "^projects\\/[^/]+\\/topics\\/[^/]+$"
+    },
+    "alertContacts": {
+      "minItems": 1,
+      "maxItems": 5,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 320,
+        "pattern": "^[^@\\s]+@[^@\\s]+$"
+      },
+      "uniqueItems": true
     }
   },
   "required": [

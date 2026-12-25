@@ -248,6 +248,12 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
               })
             : Promise.resolve([]);
         const channelProject = config && contactsProject(config);
+        // `gitops` (#99): the plugin creates no channel, so the accepted domains alone switch the contacts on.
+        const gitopsContactDomains =
+          config?.mutationMode === 'gitops' &&
+          config.alerts.contacts?.allowedDomains.length
+            ? config.alerts.contacts.allowedDomains
+            : undefined;
         const router = Router();
         router.get('/v1/health', (_req, res) => {
           // Key paths only: the route is not authenticated.
@@ -286,7 +292,13 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                   channelProject,
                   listChannels: () => channels.listEmail(channelProject, 'UX'),
                 }
-              : undefined,
+              : gitopsContactDomains && {
+                  allowedDomains: gitopsContactDomains,
+                  store: contacts,
+                  gitops: true,
+                  channelProject: '',
+                  listChannels: async () => [],
+                },
           }),
         );
 

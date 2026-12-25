@@ -43,7 +43,7 @@ variable "budget_reader_role" {
   default     = "roles/billing.viewer"
 }
 variable "alert_channel_project_id" {
-  description = "Same project as gcpSpendProtection.alerts.contacts.channelProject (mutationMode api); empty: no binding."
+  description = "Project of the alert e-mail channels: gcpSpendProtection.alerts.contacts.channelProject (mutationMode api), or budget_alert_channel_project_id of budgets.tf (gitops); empty: no binding."
   type        = string
   default     = ""
 }
@@ -84,6 +84,14 @@ resource "google_project_iam_member" "alert_channels" {
   project = var.alert_channel_project_id
   role    = var.alert_channel_role
   member  = "serviceAccount:${var.backstage_sa_email}"
+}
+
+# Alert contacts (mutationMode gitops): the IaC pipeline creates the channels of budgets.tf, the backend none.
+resource "google_project_iam_member" "pipeline_alert_channels" {
+  count   = !var.mutation_mode_api && var.alert_channel_project_id != "" && var.pipeline_sa_email != "" ? 1 : 0
+  project = var.alert_channel_project_id
+  role    = var.alert_channel_role
+  member  = "serviceAccount:${var.pipeline_sa_email}"
 }
 
 # mutationMode gitops: the backend writes no budget, but with pubsub.verifyBudget (default true) it lists the notified

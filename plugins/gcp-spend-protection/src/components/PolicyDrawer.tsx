@@ -99,6 +99,8 @@ export function PolicyDrawer(props: {
   const offered = settings.alertContacts?.enabled
     ? project.alertContacts
     : undefined;
+  // The budget file of `gitops` mode carries the typed addresses, and nothing else of the recipients.
+  const inGit = settings.mutationMode === 'gitops';
   const storedContacts = (offered ?? []).map(c => c.email).join('\n');
   const [edits, setEdits] = useState<Edits>({});
   const edit = (change: Edits) => setEdits(e => ({ ...e, ...change }));
@@ -207,10 +209,8 @@ export function PolicyDrawer(props: {
       await props.onSaved();
       // Saved: these fields show what is stored again; what was typed meanwhile stays.
       setEdits(now => ({
-        contacts:
-          now.contacts === edits.contacts ? undefined : now.contacts,
-        channels:
-          now.channels === edits.channels ? undefined : now.channels,
+        contacts: now.contacts === edits.contacts ? undefined : now.contacts,
+        channels: now.channels === edits.channels ? undefined : now.channels,
         disableDefaults:
           now.disableDefaults === edits.disableDefaults
             ? undefined
@@ -385,6 +385,12 @@ export function PolicyDrawer(props: {
                     receives the budget's alert e-mails: add only people who
                     expect them.
                   </Text>
+                  {inGit && (
+                    <Alert
+                      status="warning"
+                      title="These addresses are written to the Git repository of the budget files: everyone who can read it sees them, and its history keeps them."
+                    />
+                  )}
                   {contactsError && (
                     <div id={`${titleId}-ce`}>
                       <Alert
@@ -394,65 +400,72 @@ export function PolicyDrawer(props: {
                       />
                     </div>
                   )}
-                  <TextAreaField
-                    label="Existing notification channels (names)"
-                    value={channels}
-                    onChange={v => edit({ channels: v })}
-                    isInvalid={!!channelsError}
-                    aria-describedby={
-                      channelsError
-                        ? `${titleId}-che ${titleId}-ch`
-                        : `${titleId}-ch`
-                    }
-                  />
-                  <Text as="p" id={`${titleId}-ch`} variant="body-small">
-                    One per line, as projects/…/notificationChannels/…: e-mail
-                    channels that already exist in the channel project. They are
-                    linked, never changed, and count in the same limit.
-                  </Text>
-                  {channelsError && (
-                    <div id={`${titleId}-che`}>
-                      <Alert
-                        role="alert"
-                        status="danger"
-                        title={channelsError}
+                  {!inGit && (
+                    <>
+                      <TextAreaField
+                        label="Existing notification channels (names)"
+                        value={channels}
+                        onChange={v => edit({ channels: v })}
+                        isInvalid={!!channelsError}
+                        aria-describedby={
+                          channelsError
+                            ? `${titleId}-che ${titleId}-ch`
+                            : `${titleId}-ch`
+                        }
                       />
-                    </div>
+                      <Text as="p" id={`${titleId}-ch`} variant="body-small">
+                        One per line, as projects/…/notificationChannels/…:
+                        e-mail channels that already exist in the channel
+                        project. They are linked, never changed, and count in
+                        the same limit.
+                      </Text>
+                      {channelsError && (
+                        <div id={`${titleId}-che`}>
+                          <Alert
+                            role="alert"
+                            status="danger"
+                            title={channelsError}
+                          />
+                        </div>
+                      )}
+                      {isFinOps && (
+                        <Checkbox
+                          isSelected={disableDefaults}
+                          onChange={v => edit({ disableDefaults: v })}
+                        >
+                          Stop e-mailing the billing account administrators and
+                          users
+                        </Checkbox>
+                      )}
+                      {defaultsError && (
+                        <Alert
+                          role="alert"
+                          status="danger"
+                          title={defaultsError}
+                        />
+                      )}
+                      <Text as="p" variant="body-small">
+                        {defaultRecipientsText(project)}
+                      </Text>
+                      {[
+                        ...offered.map(c => ({ id: c.email, state: c.state })),
+                        ...(project.alertChannels ?? []).map(c => ({
+                          id: c.name,
+                          state: c.state,
+                        })),
+                      ]
+                        .filter(c => c.state && SILENT[c.state])
+                        .map(c => (
+                          <Alert
+                            key={c.id}
+                            status="warning"
+                            title={`${c.id} receives nothing: ${
+                              SILENT[c.state!]
+                            }.`}
+                          />
+                        ))}
+                    </>
                   )}
-                  {isFinOps && (
-                    <Checkbox
-                      isSelected={disableDefaults}
-                      onChange={v => edit({ disableDefaults: v })}
-                    >
-                      Stop e-mailing the billing account administrators and
-                      users
-                    </Checkbox>
-                  )}
-                  {defaultsError && (
-                    <Alert
-                      role="alert"
-                      status="danger"
-                      title={defaultsError}
-                    />
-                  )}
-                  <Text as="p" variant="body-small">
-                    {defaultRecipientsText(project)}
-                  </Text>
-                  {[
-                    ...offered.map(c => ({ id: c.email, state: c.state })),
-                    ...(project.alertChannels ?? []).map(c => ({
-                      id: c.name,
-                      state: c.state,
-                    })),
-                  ]
-                    .filter(c => c.state && SILENT[c.state])
-                    .map(c => (
-                      <Alert
-                        key={c.id}
-                        status="warning"
-                        title={`${c.id} receives nothing: ${SILENT[c.state!]}.`}
-                      />
-                    ))}
                 </Flex>
               )}
             </>

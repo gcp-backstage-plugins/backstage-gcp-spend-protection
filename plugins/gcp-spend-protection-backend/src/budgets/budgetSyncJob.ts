@@ -1067,6 +1067,36 @@ function branchLeft(error: unknown, projectId: string): unknown {
   );
 }
 
+/**
+ * The addresses of the project's budget file: those typed in `gitops` mode, of a domain accepted now. Nothing is
+ * accepted while `alerts.contacts.allowedDomains` is empty.
+ */
+async function contactsForGit(
+  deps: RunDeps,
+  projectId: string,
+): Promise<string[]> {
+  const stored = await deps.contacts.get(projectId);
+  if (!stored?.inGit) return [];
+  const domains = deps.config.alerts.contacts?.allowedDomains ?? [];
+  return stored.emails
+    .filter(e => checkAlertContacts([e], domains).ok)
+    .slice(0, MAX_ALERT_CHANNELS);
+}
+
+/** A provider may quote the file it refused: an error that names a contact keeps its code only. */
+function withoutContacts(
+  error: unknown,
+  addresses: readonly string[],
+): unknown {
+  if (!isGcpCoreError(error)) return error;
+  const message = error.message.toLowerCase();
+  if (!addresses.some(a => message.includes(a.toLowerCase()))) return error;
+  return new GcpCoreError(
+    error.code,
+    'the GitOps provider refused the change; its message quotes an alert contact and is left out',
+  );
+}
+
 async function syncGitOps(
   deps: RunDeps,
   row: BudgetSyncState,
@@ -1083,6 +1113,7 @@ async function syncGitOps(
         'CONFIG_INVALID: gcpSpendProtection.gitops.repository is required in gitops mode',
     };
   }
+  let alertContacts: string[] = [];
   try {
     if (row.changeRequest) {
       // Whether the request was opened for the latest save, from the save it records (the status may be FAILED
@@ -1120,7 +1151,8 @@ async function syncGitOps(
       };
     }
     const path = budgetPath(pathTemplate, target.projectId);
-    const content = stableJson(buildBudgetFile(target));
+    alertContacts = await contactsForGit(deps, target.projectId);
+    const content = stableJson(buildBudgetFile({ ...target, alertContacts }));
     const result = await shadowWriteKeepingWrites({
       onAuditFailure: () => {
         deps.auditFailures.n++;
@@ -1131,7 +1163,15 @@ async function syncGitOps(
       target: target.projectId,
       actor: ACTOR,
       audit: deps.audit,
-      details: { amount: target.amount, currency: target.currency, path },
+      // Counted, never named.
+      details: {
+        amount: target.amount,
+        currency: target.currency,
+        path,
+        ...(alertContacts.length
+          ? { alertContacts: alertContacts.length }
+          : {}),
+      },
       write: async () => {
         try {
           return await deps.gitops.openChangeRequest({
@@ -1154,7 +1194,12 @@ async function syncGitOps(
           // gcp-core audits the provider's write in its own log (`gcpcore.gitops.change_request.open`, overrides.audit)
           // and throws AuditAfterWriteError when that row fails after the request was opened: the request exists,
           // so it is kept (never opened twice) and the missing row is counted like this plugin's own.
-          if (!isAuditAfterWriteError(e)) throw branchLeft(e, target.projectId);
+          if (!isAuditAfterWriteError(e)) {
+            throw withoutContacts(
+              branchLeft(e, target.projectId),
+              alertContacts,
+            );
+          }
           deps.logger.error(
             `gcp-core audit row of the change request of ${target.projectId} not written after it was opened`,
           );
@@ -1172,6 +1217,9 @@ async function syncGitOps(
     return { status: 'SYNCED' }; // no_change: the file already holds this budget
   } catch (e) {
     // Provider down or refused: the project fails in this run and is retried with a growing delay (issue #16).
-    return { status: 'FAILED', error: errorSummary(e) };
+    return {
+      status: 'FAILED',
+      error: errorSummary(withoutContacts(e, alertContacts)),
+    };
   }
 }

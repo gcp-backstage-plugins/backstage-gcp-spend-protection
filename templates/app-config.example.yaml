@@ -97,9 +97,11 @@ gcpSpendProtection:
 
   alerts:
     quietHoursToResolve: 48
-    # E-mail addresses project owners type to be warned about their budget (mutationMode: api). The plugin creates the
-    # Cloud Monitoring e-mail channels in channelProject. Off until both keys are set. The same two keys offer existing
-    # channels of channelProject (by name) and, to FinOps, disabling a budget's default billing recipients.
+    # E-mail addresses project owners type to be warned about their budget. api: the plugin creates the Cloud Monitoring
+    # e-mail channels in channelProject; off until both keys are set; the same two keys offer existing channels of
+    # channelProject (by name) and, to FinOps, disabling a budget's default billing recipients.
+    # gitops: allowedDomains alone switches it on; THE ADDRESSES ARE WRITTEN TO THE GIT REPOSITORY of the budget files,
+    # and your Terraform creates the channels (HOW_TO_INTEGRATE.md > Alert contacts in gitops mode).
     contacts:
       channelProject: ${SPEND_ALERT_CHANNEL_PROJECT} # the plugin deletes there only what it created
       allowedDomains: # exact domains; a subdomain is its own entry; empty: nothing is accepted

@@ -14,6 +14,7 @@
  * - `notificationsRule.pubsubTopic` `projects/{projectId}/topics/{topic_id}` with `schemaVersion` "1.0", required when a
  *   topic is set.
  */
+import { MAX_ALERT_CHANNELS } from './contacts';
 import { z } from 'zod';
 
 /** @public */
@@ -72,6 +73,8 @@ export interface BudgetTarget {
   currency: string;
   /** `projects/<project>/topics/<topic>`; no notifications rule without it. */
   topic?: string;
+  /** `gitops` only: the addresses to warn, written in the budget file (#99). */
+  alertContacts?: readonly string[];
 }
 
 const NANOS = 1_000_000_000;
@@ -316,6 +319,20 @@ export const budgetFileSchema = z
       .string()
       .regex(/^projects\/[^/]+\/topics\/[^/]+$/)
       .optional(),
+    /** E-mail addresses the IaC creates notification channels for; absent when there is none (#99). */
+    alertContacts: z
+      .array(
+        z
+          .string()
+          .max(320)
+          .regex(/^[^@\s]+@[^@\s]+$/),
+      )
+      .min(1)
+      .max(MAX_ALERT_CHANNELS)
+      .refine(a => new Set(a).size === a.length, { message: 'must be unique' })
+      // A refinement does not reach the JSON Schema: said for the validators of the adopter's repository.
+      .meta({ uniqueItems: true })
+      .optional(),
   })
   .strict();
 
@@ -334,6 +351,9 @@ export function buildBudgetFile(target: BudgetTarget): BudgetFile {
     amount: { units: money.units, nanos: money.nanos },
     thresholdRules: BUDGET_THRESHOLD_RULES.map(r => ({ ...r })),
     ...(target.topic ? { pubsubTopic: target.topic } : {}),
+    ...(target.alertContacts?.length
+      ? { alertContacts: [...target.alertContacts] }
+      : {}),
   };
 }
 
