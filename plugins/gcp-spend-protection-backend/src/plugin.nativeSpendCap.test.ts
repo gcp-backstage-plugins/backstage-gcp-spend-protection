@@ -1606,12 +1606,14 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
           await run();
           google.spend(PROJECT, GEMINI, 700);
           await run();
-          if (where === 'the page') expect((await lift()).status).toBe(200);
-          else {
+          const inConsole = async () => {
             const budget: any = [...google.budgets.values()][0];
             budget.spendCap.outputState = 'AWAITING_NEXT_PERIOD';
             if (where === 'the console, seen') await run();
-          }
+            return { status: 200 };
+          };
+          const done = await (where === 'the page' ? lift() : inConsole());
+          expect(done.status).toBe(200);
           // 09:00 UTC is December in Pacific time.
           jest.setSystemTime(new Date('2026-12-01T09:00:00Z'));
           if (order === 'Google resets after our run') {

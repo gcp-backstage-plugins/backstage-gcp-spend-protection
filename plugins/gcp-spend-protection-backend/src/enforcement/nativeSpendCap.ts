@@ -152,8 +152,10 @@ const liftSeen = (
   budget: CloudBillingBudget | undefined,
   now: Date,
 ): Partial<NativeCap> | undefined => {
-  if (!budget || spendCapState(budget) !== 'AWAITING_NEXT_PERIOD') return;
-  if (row.pauseLifted) return;
+  if (!budget || spendCapState(budget) !== 'AWAITING_NEXT_PERIOD') {
+    return undefined;
+  }
+  if (row.pauseLifted) return undefined;
   const period = billingMonth(row.checkedAt ?? now);
   return {
     pauseLifted: true,
