@@ -317,6 +317,22 @@ describeWithPostgres('the hard cap in the budget file', () => {
       },
     ],
     [
+      'a webhook section left out',
+      { enforcement: { defaultProvider: 'webhook' } },
+    ],
+    [
+      'a workload stop on a project not allowed',
+      {
+        enforcement: {
+          defaultProvider: 'reversible-workload-stop',
+          reversibleWorkloadStop: {
+            environments: ['other'],
+            computeEngine: true,
+          },
+        },
+      },
+    ],
+    [
       'a custom provider no module adds',
       { enforcement: { defaultProvider: 'custom-absent' } },
     ],
@@ -332,6 +348,27 @@ describeWithPostgres('the hard cap in the budget file', () => {
     expect(file.capEnforcement.appliesTo).toBeUndefined();
     expect(file.capEnforcement.note).toContain('Nothing enforces');
     expect(description).toContain('nothing enforces it');
+  });
+
+  it('records that nothing would act on a cap saved in shadow mode', async () => {
+    const { run, save, requests } = await start({ mode: 'shadow' });
+    await save();
+    await run();
+    expect(requests).toEqual([]);
+    const rows = await knex('spend_audit_log').where({
+      action: 'budget.sync',
+      target: PROJECT,
+    });
+    expect(JSON.stringify(rows.at(-1))).toContain('provider');
+    expect(JSON.stringify(rows.at(-1))).toMatch(/provider\\*":\\* ?\\*"none/);
+  });
+
+  it('writes no cap for a soft budget that kept a margin', async () => {
+    const { run, save, proposed } = await start();
+    await save('SOFT');
+    await knex('spend_project_policies').update({ hard_cap_margin_pct: 20 });
+    await run();
+    expect(proposed().file).toEqual(PLAIN);
   });
 
   it('says none for a project that moved to an environment without hard caps', async () => {
