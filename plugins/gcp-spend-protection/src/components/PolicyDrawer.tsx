@@ -379,9 +379,16 @@ export function PolicyDrawer(props: {
                     <Alert
                       status="warning"
                       title={
-                        project.hardCapBlocker === 'environment_unknown'
-                          ? "Saved now, this hard cap would not be applied: gcp-core's inventory gives the project no environment."
-                          : "Saved now, this hard cap would not be applied: gcp-core's inventory gives the project another environment."
+                        {
+                          environment_unknown:
+                            "Saved now, this hard cap would not be applied: gcp-core's inventory gives the project no environment.",
+                          environment_changed:
+                            "Saved now, this hard cap would not be applied: gcp-core's inventory gives the project another environment.",
+                          not_allowed:
+                            'Saved now, this hard cap would not be applied: the project is not in the list of projects that may be capped.',
+                          excluded:
+                            'Saved now, this hard cap would not be applied: the project is excluded from caps by a label.',
+                        }[project.hardCapBlocker]
                       }
                     />
                   )}

@@ -194,7 +194,11 @@ export interface ProjectSummary {
   hardCap?: ProjectCapView['hardCap'];
   cap?: ProjectCapView['cap'];
   /** Why a hard cap saved now would never be applied. */
-  hardCapBlocker?: 'environment_unknown' | 'environment_changed';
+  hardCapBlocker?:
+    | 'environment_unknown'
+    | 'environment_changed'
+    | 'not_allowed'
+    | 'excluded';
 }
 
 const liftBodySchema = z

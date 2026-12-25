@@ -38,6 +38,13 @@ import { retryDelayMs } from '../store/OutboxStore';
 import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
 import { errorSummary } from '../util/errorSummary';
 import { shadowWriteKeepingWrites } from '../util/shadowWriteKeepingWrites';
+import {
+  NATIVE_CHECK_KEY,
+  NATIVE_PROVIDER,
+  NativeDeps,
+  NativeReason,
+  reconcileProject,
+} from './nativeSpendCap';
 import { availableProvider, ProviderRegistry } from './providers';
 import { MAX_PRE_STATE_BYTES } from './webhookProvider';
 
@@ -85,6 +92,8 @@ export interface EnforcementDeps {
   now: () => Date;
   /** The environment of a project as gcp-core's inventory says now; undefined when it does not. */
   environmentOf: (projectId: string) => Promise<string | undefined>;
+  /** The Google spend caps (issue #25); absent in the unit tests of the other providers. */
+  native?: NativeDeps;
   /** Tests only. */
   providerTimeoutMs?: number;
   /** Tests only: the wait between two tries of a late answer. */
@@ -466,12 +475,92 @@ async function retryLifts(deps: EnforcementDeps): Promise<number> {
   return retried.count;
 }
 
+/** At most `max` projects armed or amended in one run. */
+function armingCeiling(max: number) {
+  let armed = 0;
+  return {
+    forOneProject() {
+      let taken = false;
+      return {
+        take() {
+          if (!taken && armed >= max) return false;
+          if (!taken) armed++;
+          taken = true;
+          return true;
+        },
+      };
+    },
+  };
+}
+
+export interface StoredNativeCheck {
+  checkedAt: string;
+  projects: Record<string, NativeReason>;
+}
+
+/**
+ * Arms, amends, disarms and reads the Google spend caps of every project with a hard cap or with a cap armed before.
+ * Needs no billing export: Google measures the spend itself. `maxCapsPerRun` bounds the projects armed or amended.
+ */
+async function runNativeCaps(deps: EnforcementDeps): Promise<void> {
+  const { native, config, logger } = deps;
+  if (!native) return;
+  const rows = await native.records.list();
+  const hard =
+    config.enforcement.defaultProvider === NATIVE_PROVIDER
+      ? (await deps.store.listPolicies()).filter(p => p.capMode === 'HARD')
+      : [];
+  const projects = new Set([
+    ...hard.map(p => p.projectId),
+    ...rows.map(r => r.projectId),
+  ]);
+  if (!projects.size) return;
+  const max = config.enforcement.maxCapsPerRun ?? DEFAULT_MAX_CAPS_PER_RUN;
+  const deferred: string[] = [];
+  const reasons: StoredNativeCheck['projects'] = {};
+  const ceiling = armingCeiling(max);
+  for (const projectId of projects) {
+    const arming = ceiling.forOneProject();
+    try {
+      await withAdvisoryLock(deps.knex, lockKey(projectId), async () => {
+        const result = await reconcileProject(native, projectId, {
+          capAmount: capAmountOf,
+          arming,
+        });
+        reasons[projectId] = result.reason;
+        return result.deferred;
+      }).then(outcome => {
+        if (outcome.acquired && outcome.result) deferred.push(projectId);
+      });
+    } catch (e) {
+      reasons[projectId] = 'read_failed';
+      logger.error(`${ENFORCE_JOB}: ${projectId}: ${errorSummary(e)}`);
+    }
+  }
+  if (deferred.length) {
+    logger.info(
+      `${ENFORCE_JOB}: ${deferred.length} project(s) left for the next run (maxCapsPerRun)`,
+    );
+  }
+  const now = deps.now();
+  await deps.store.setState(
+    NATIVE_CHECK_KEY,
+    { checkedAt: now.toISOString(), projects: reasons },
+    now,
+  );
+}
+
 export async function runEnforcement(
   deps: EnforcementDeps,
 ): Promise<EnforcementSummary> {
   const { config, store, logger } = deps;
   // First, and whatever else is wrong: a lift asked and not answered is asked again.
   const liftsRetried = await retryLifts(deps);
+  try {
+    await runNativeCaps(deps);
+  } catch (e) {
+    logger.error(`${ENFORCE_JOB}: spend caps not handled: ${errorSummary(e)}`);
+  }
   const table = config.billingExport.bigqueryTable;
   if (!config.billingExport.enabled || !table) {
     return { status: 'skipped', reason: 'billing export disabled' };
@@ -574,7 +663,12 @@ export async function runEnforcement(
     const max = config.enforcement.maxCapsPerRun ?? DEFAULT_MAX_CAPS_PER_RUN;
     const calls = { made: 0 };
     const errors: string[] = [];
-    for (const listed of policies.filter(p => p.capMode === 'HARD')) {
+    // Google enforces its spend caps itself (above): a crossing calls no provider.
+    const byProvider =
+      config.enforcement.defaultProvider === NATIVE_PROVIDER
+        ? []
+        : policies.filter(p => p.capMode === 'HARD');
+    for (const listed of byProvider) {
       const { projectId } = listed;
       try {
         await withAdvisoryLock(deps.knex, lockKey(projectId), async () => {
@@ -708,7 +802,10 @@ type LiftDeps = Pick<
   | 'providerTimeoutMs'
   | 'notifications'
   | 'recipients'
->;
+> & {
+  /** Reads what a provider did on its own before a lift; false when it could not be read. */
+  observe?: (projectId: string) => Promise<boolean>;
+};
 
 /**
  * Lifts the cap of a project, also a cap not confirmed. The provider is called even in shadow mode: it undoes a write
@@ -729,6 +826,8 @@ export async function liftProjectCap(
     deps.knex,
     lockKey(projectId),
     async (): Promise<LiftOutcome> => {
+      // Google may have paused a service since the last run of the job.
+      const observed = (await deps.observe?.(projectId)) ?? true;
       const records = await deps.caps.list([projectId]);
       const held = capInForce(records);
       const asked = records.filter(c => !c.shadow);
@@ -738,7 +837,12 @@ export async function liftProjectCap(
           ...asked.filter(c => c.unanswered),
         ]),
       ];
-      if (!targets.length) return { ok: false, reason: 'not_capped' };
+      if (!targets.length) {
+        return {
+          ok: false,
+          reason: observed ? 'not_capped' : 'provider_failed',
+        };
+      }
       const policy = await deps.store.getPolicy(projectId);
       const amountNow = policy ? capAmountOf(policy) : null;
       let first: Cap | undefined;

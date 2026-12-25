@@ -1,0 +1,21 @@
+// The Google spend cap budgets the plugin armed (issue #25): one per project and service. A row is written before the
+// call that creates or changes a budget. New table only: the previous version runs alongside unchanged.
+exports.up = async function up(knex) {
+  await knex.schema.createTable('spend_native_caps', t => {
+    t.string('project_id').notNullable();
+    t.string('service_id').notNullable();
+    t.string('billing_account_id').notNullable();
+    t.string('budget_name');
+    t.decimal('amount', 20, 4).notNullable();
+    t.string('currency', 3).notNullable();
+    t.string('state').notNullable();
+    t.string('output_state');
+    t.timestamp('checked_at', { useTz: true });
+    t.timestamp('updated_at', { useTz: true }).notNullable();
+    t.primary(['project_id', 'service_id']);
+  });
+};
+
+exports.down = async function down(knex) {
+  await knex.schema.dropTable('spend_native_caps');
+};

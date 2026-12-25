@@ -3,6 +3,10 @@
 The enforcement provider contract (`GcpSpendEnforcementProvider`) and its extension point
 (`gcpSpendEnforcementExtensionPoint`). Adopters: `HOW_TO_INTEGRATE.md` > Hard caps.
 
+The built-in `gcp-native-spend-cap` is the exception to what follows: Google enforces its spend cap budgets by itself,
+so the plugin arms them ahead of the crossing and records a cap when Google says it paused a service
+(`enforceCap` is never called). Its lift follows the rules below.
+
 ## What a provider promises
 
 1. `capId` is the idempotency key: `enforceCap` acts once per `capId`, however often it is asked.

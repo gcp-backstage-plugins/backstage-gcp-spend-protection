@@ -4,6 +4,7 @@
  * and the rest of the plugin keeps working.
  */
 import { z } from 'zod';
+import { NativeSpendCapConfig, nativeSpendCapSchema } from './nativeSpendCap';
 import {
   configBoolean,
   configNumber,
@@ -106,6 +107,8 @@ export interface SpendProtectionConfig {
       bearerToken?: string;
       timeoutSeconds?: number;
     };
+    /** `gcp-native-spend-cap`; absent: the provider is not available. */
+    nativeSpendCap?: NativeSpendCapConfig;
   };
 }
 
@@ -347,6 +350,7 @@ const enforcementKeys = {
   maxExportAgeHours: configNumber(24, { min: 1 }).optional(),
   maxCapsPerRun: configNumber(5, { min: 1, int: true }).optional(),
   scheduleCron: z.string().min(1).optional(),
+  nativeSpendCap: nativeSpendCapSchema,
 };
 const webhookKeys = {
   url: z.string().url().startsWith('https://').optional(),
