@@ -114,6 +114,32 @@ describe('ProjectSpendPage', () => {
     expect(screen.getByText('Hard +20% (shadow)')).toBeInTheDocument();
   });
 
+  it('shows in the list the recipients switched off and an amount changed outside Backstage', async () => {
+    renderPage(
+      fakeApi({
+        listProjects: jest.fn(async () => ({
+          periodKey: '2026-12',
+          projects: [
+            project({
+              disableDefaultRecipients: true,
+              budgetDifference: {
+                google: '900 EUR',
+                backstage: 200,
+                currency: 'EUR',
+              },
+            }),
+          ],
+        })),
+      }),
+    );
+    expect(
+      await screen.findByText('default recipients off'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Google holds 900 EUR, changed outside/),
+    ).toBeInTheDocument();
+  });
+
   it('says that budgets are not written, and which configured entries match nothing', async () => {
     renderPage(
       fakeApi({

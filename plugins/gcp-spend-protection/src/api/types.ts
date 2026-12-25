@@ -60,6 +60,12 @@ export interface ProjectSpend {
     /** Workload stop: resources left running. */
     keptRunning?: number;
   } | null;
+  /** Google's budget holds another amount than the saved one, changed outside Backstage. */
+  budgetDifference?: {
+    google: string;
+    backstage: number;
+    currency: string | null;
+  };
   /** Why a hard cap saved now would never be applied. */
   /** Google spend caps not wanted anymore and not proven disarmed, by service name. */
   armedAtGoogle?: string[];
