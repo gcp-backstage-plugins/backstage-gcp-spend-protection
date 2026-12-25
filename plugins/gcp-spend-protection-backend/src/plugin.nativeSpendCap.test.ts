@@ -1634,6 +1634,15 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
                 b.spendCap && b.budgetFilter.services[0].endsWith(GEMINI),
             ),
           ).toHaveLength(1);
+          // No cap record says it was lifted in December either.
+          for (const record of await knex('spend_caps')) {
+            expect(record.lifted_at?.toISOString() ?? '').not.toContain(
+              '2026-12-01T09',
+            );
+            expect(record.lifted_at?.toISOString() ?? '').not.toContain(
+              '2026-12-01T15',
+            );
+          }
           // November's, or none at all when Google reset before the plugin saw the lift.
           expect([null, '2026-11']).toContain(
             (await knex('spend_native_caps').where('service_id', GEMINI))[0]
@@ -1666,6 +1675,66 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     expect(await audits('cap.native.lifted_in_google')).toHaveLength(2);
   });
 
+  it('a lift asked in December of a pause still standing holds December', async () => {
+    jest.useFakeTimers({
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+    try {
+      jest.setSystemTime(new Date('2026-12-01T05:00:00Z'));
+      const { run, save, lift, google } = await start();
+      await save();
+      await run();
+      google.spend(PROJECT, GEMINI, 700);
+      await run();
+      jest.setSystemTime(new Date('2026-12-01T09:00:00Z'));
+      // The read before the lift fails: the last one the plugin has is November's.
+      google.fail('budgets.list');
+      expect((await lift()).status).toBe(200);
+      await run();
+      expect(
+        (await knex('spend_native_caps').where('service_id', GEMINI))[0]
+          .lift_period,
+      ).toBe('2026-12');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('records the lift of a pause that followed a lifted one with no run between', async () => {
+    const { run, save, google } = await start();
+    await save();
+    await run();
+    google.spend(PROJECT, GEMINI, 700);
+    await run();
+    const budget: any = [...google.budgets.values()][0];
+    budget.spendCap.outputState = 'AWAITING_NEXT_PERIOD';
+    await run();
+    // Google ends the month and pauses again before the plugin looks.
+    google.nextMonth();
+    google.spend(PROJECT, GEMINI, 700);
+    await knex('spend_native_caps').update({ lift_period: '2000-01' });
+    await run();
+    budget.spendCap.outputState = 'AWAITING_NEXT_PERIOD';
+    [...google.budgets.values()].forEach((b: any) => {
+      if (b.name === budget.name) {
+        b.spendCap.outputState = 'AWAITING_NEXT_PERIOD';
+      }
+    });
+    await run();
+    expect(await audits('cap.native.lifted_in_google')).toHaveLength(2);
+  });
+
   it('writes a row for every arming and disarming beside a refusal', async () => {
     const { run, save, google } = await start();
     google.broken.add(RUN);
@@ -1686,18 +1755,97 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     await run();
     // The same refusal again: silent.
     expect(await audits('cap.native.arm')).toHaveLength(2);
+    // The same refusal of another amount is not identical.
+    await save(600);
+    await run();
+    expect(await audits('cap.native.arm')).toHaveLength(3);
+    await save();
+    await retry();
+    await older();
+    await run();
+    // Another refusal is not a repeat of it.
+    google.brokenAs.code = 'INVALID_REQUEST';
+    await retry();
+    await run();
+    expect(await audits('cap.native.arm')).toHaveLength(5);
     google.broken.clear();
     await retry();
     await run();
     // Armed at last: written.
-    expect(await audits('cap.native.arm')).toHaveLength(3);
+    expect(await audits('cap.native.arm')).toHaveLength(6);
     await save(500, 'SOFT');
     await run();
     expect(await audits('cap.native.disarm')).toHaveLength(2);
+    await save();
+    await run();
+    expect(await audits('cap.native.arm')).toHaveLength(8);
   });
 });
 
 describe('the lift of the provider', () => {
+  it.each([
+    [
+      'the inventory gives no account',
+      async (): Promise<string | undefined> => undefined,
+      async (): Promise<number> => 600,
+    ],
+    [
+      'the inventory and the policy cannot be read',
+      async (): Promise<string> => {
+        throw new Error('down');
+      },
+      async (): Promise<number> => {
+        throw new Error('down');
+      },
+    ],
+  ])(
+    'frees a late budget from the account of the record when %s',
+    async (_n, account, capAmount) => {
+      const paused = {
+        name: 'billingAccounts/a/budgets/late',
+        displayName: spendCapDisplayName('install', GEMINI, PROJECT),
+        spendCap: { outputState: 'ENFORCED' } as { outputState: string },
+        amount: { specifiedAmount: { currencyCode: 'EUR', units: '600' } },
+      };
+      const asked: string[] = [];
+      const provider = createNativeSpendCapProvider({
+        budgets: {
+          listForScope: async (id: string) => {
+            asked.push(id);
+            return id === ACCOUNT ? [paused] : [];
+          },
+          get: async () => paused,
+          patch: async () => {
+            paused.spendCap = { outputState: 'AWAITING_NEXT_PERIOD' };
+          },
+        } as any,
+        records: {
+          list: async () => [
+            {
+              projectId: PROJECT,
+              serviceId: GEMINI,
+              billingAccountId: ACCOUNT,
+              budgetName: null,
+              amount: 600,
+            } as any,
+          ],
+          save: jest.fn(),
+        },
+        capAmount,
+        installation: async () => 'install',
+        account,
+        now: () => new Date(),
+      });
+      const result = await provider.liftCap(PROJECT, OWNER, {
+        capId: 'c',
+        signal: new AbortController().signal,
+      });
+      expect(result.status).toBe('lifted');
+      expect(asked).toEqual([ACCOUNT]);
+      expect(paused.spendCap.outputState).toBe('AWAITING_NEXT_PERIOD');
+    },
+  );
+
   it('frees a budget of the marker that no record names', async () => {
     const paused = (name: string) => ({
       name,

@@ -346,7 +346,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             },
             installation: installationLabel,
             account: async projectId =>
-              (await listInventory().catch(() => [])).find(
+              (await listInventory()).find(
                 p => p.projectId === projectId,
               )?.billingAccountId ?? config?.billingAccountId,
             now: () => new Date(),

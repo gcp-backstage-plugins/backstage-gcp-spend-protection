@@ -30,6 +30,7 @@ export function createSimulatedSpendCapApi() {
   const refused = new Set<string>();
   /** Creations of these service ids are refused. */
   const broken = new Set<string>();
+  const brokenAs = { code: 'FORBIDDEN' as 'FORBIDDEN' | 'INVALID_REQUEST' };
   /** A lift accepted and not yet applied (`reconciling`). */
   const slow = { lifts: false };
   const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v));
@@ -106,7 +107,7 @@ export function createSimulatedSpendCapApi() {
       }
       const [service] = (filter.services ?? []) as string[];
       if (broken.has(String(service).slice('services/'.length))) {
-        throw new GcpCoreError('FORBIDDEN', 'permission denied');
+        throw new GcpCoreError(brokenAs.code, 'refused');
       }
       if (body.spendCap) {
         if (
@@ -184,6 +185,7 @@ export function createSimulatedSpendCapApi() {
     unlisted,
     refused,
     broken,
+    brokenAs,
     hold(operation: string) {
       let reached!: () => void;
       let release!: () => void;
