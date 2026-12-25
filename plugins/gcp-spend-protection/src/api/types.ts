@@ -54,6 +54,12 @@ export interface ProjectSpend {
       | 'lifted'
       | 'lift_unconfirmed';
   } | null;
+  /** Google's budget holds another amount than the saved one, changed outside Backstage. */
+  budgetDifference?: {
+    google: string;
+    backstage: number;
+    currency: string | null;
+  };
   /** Why a hard cap saved now would never be applied. */
   hardCapBlocker?: 'environment_unknown' | 'environment_changed';
   dailySpend: Array<{ date: string; netCost: number }>;
@@ -119,7 +125,7 @@ export interface SpendSettings {
   budgetProblems?: string[];
   /** FinOps only: projects the `budgets` configuration names and that have no saved threshold. */
   budgetUnmatched?: string[];
-  /** FinOps only: recorded budgets that are written only once `budgets.adopt` names them. */
+  /** FinOps only: recorded budgets that are left alone unless `budgets.adopt` names them. */
   budgetsToAdopt?: { projectId: string; budget: string }[];
   /** The caller holds `gcp.spend.admin.manage` (FinOps); absent from an older backend, read as false. */
   canManage?: boolean;

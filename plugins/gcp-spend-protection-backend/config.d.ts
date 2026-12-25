@@ -34,8 +34,8 @@ export interface Config {
         budget: string;
       }[];
       /**
-       * A project that already has a budget for it alone and its whole spend gets no second one from the plugin unless
-       * it is named here (or `true`: every project). An unknown key or a bad value in `budgets` stops every budget write.
+       * No effect any more: the plugin makes its own budget next to another one and says that both alert. Still read,
+       * so that an earlier configuration stays valid. An unknown key or a bad value in `budgets` stops every write.
        */
       allowSecond?: boolean | string[];
     };

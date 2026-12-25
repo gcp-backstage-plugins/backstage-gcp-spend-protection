@@ -3,6 +3,7 @@ import { mockServices } from '@backstage/backend-test-utils';
 import {
   createInMemoryAuditLog,
   createSimulatedGitOpsProvider,
+  createSimulatedNotificationProvider,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   BUDGET_THRESHOLD_RULES,
@@ -42,6 +43,7 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
   let outbox: OutboxStore;
   let budgets: ReturnType<typeof createSimulatedBudgetsClient>;
   let audit: ReturnType<typeof createInMemoryAuditLog>;
+  let mail: ReturnType<typeof createSimulatedNotificationProvider>;
   let clock = 0;
 
   beforeAll(async () => {
@@ -60,6 +62,10 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
     }
     budgets = createSimulatedBudgetsClient();
     audit = createInMemoryAuditLog();
+    mail = createSimulatedNotificationProvider();
+    if (await knex.schema.hasTable('spend_state')) {
+      await knex('spend_state').del();
+    }
     clock = 0;
   });
 
@@ -101,6 +107,7 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
       mode: over.mode ?? 'active',
       currency: 'EUR',
       billingAccountId: ACCOUNT,
+      notifications: { finopsRecipients: ['finops@example.com'] },
       pubsub: { topic: TOPIC },
       ...(over.channels
         ? {
@@ -136,6 +143,7 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
       gitops: createSimulatedGitOpsProvider(),
       audit,
       config: read.config,
+      notifications: mail,
       coreShadowMode: false,
       lookupProject: over.lookup ?? (async () => undefined),
       logger: mockServices.logger.mock(),
@@ -175,13 +183,12 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
   const recorded = async () => (await store.getPolicy(P))?.budgetResourceName;
   const writes = () => budgets.calls.filter(c => /^(create|patch)/.test(c));
 
-  it('a budget of the plugin display name it did not create is not taken over: nothing is written, and why', async () => {
+  it('a budget of the plugin display name it did not create is not taken over: left as it is, next to its own', async () => {
     const before = hand('theirs', { displayName: OWN_NAME });
     await save(500);
-    expect(await run()).toMatchObject({ failed: 1 });
-    expect(writes()).toEqual([]);
+    expect(await run()).toMatchObject({ synced: 1 });
     expect(read('theirs')).toEqual(before);
-    expect(await recorded()).toBeNull();
+    expect(await recorded()).not.toBe(nameOf('theirs'));
     expect((await state()).lastError).toContain('theirs');
     expect((await state()).lastError).toContain('budgets.adopt');
   });
@@ -195,18 +202,9 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
     await save(500);
     await run();
     const { lastError } = await state();
-    for (const part of [...ids, 'Nothing is written']) {
+    for (const part of [...ids, '3 budgets now send alerts']) {
       expect(lastError).toContain(part);
     }
-  });
-
-  it('several budgets of that name are all named, none written', async () => {
-    hand('one', { displayName: OWN_NAME });
-    hand('two', { displayName: OWN_NAME });
-    await save(500);
-    await run();
-    expect(writes()).toEqual([]);
-    expect((await state()).lastError).toMatch(/one.*two/);
   });
 
   it('adopting a configured budget writes its amount and the missing topic, and keeps the rest', async () => {
@@ -321,7 +319,7 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
     const before = hand('cap', { displayName: OWN_NAME, spendCap: {} });
     await save(500);
     await run();
-    expect(writes()).toEqual([]);
+    expect(writes()).toHaveLength(1);
     expect(read('cap')).toEqual(before);
   });
 
@@ -456,10 +454,11 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
     });
 
     it('a refusal', async () => {
-      hand('theirs', { displayName: OWN_NAME });
       await save(500);
-      expect(await run({ mode: 'shadow' })).toMatchObject({ failed: 1 });
-      expect((await state()).lastError).toContain('budgets.adopt');
+      expect(
+        await run({ mode: 'shadow', adopt: nameOf('gone') }),
+      ).toMatchObject({ failed: 1 });
+      expect((await state()).lastError).toContain('does not exist');
     });
 
     it('is listed again a day later, with the budgets and configuration of that day', async () => {
@@ -545,29 +544,20 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
   });
 
   describe('a project that already has a budget under another name', () => {
-    it.each(['active', 'shadow'])(
-      '%s: no second budget without a choice in configuration',
-      async mode => {
-        hand('other');
+    it.each<[string, Record<string, unknown>]>([
+      ['nothing about it', {}],
+      // Kept so that a configuration written for the earlier rule still reads.
+      ['allowSecond', { allowSecond: [P] }],
+    ])(
+      'with %s in the configuration: the plugin makes its own',
+      async (_, budgetsConfig) => {
+        const before = hand('other');
         await save(500);
-        expect(await run({ mode })).toMatchObject({ failed: 1 });
-        expect(writes()).toEqual([]);
-        for (const part of ['other', 'budgets.adopt', 'budgets.allowSecond']) {
-          expect((await state()).lastError).toContain(part);
-        }
+        expect(await run({ budgetsConfig })).toMatchObject({ synced: 1 });
+        expect(creations()).toHaveLength(1);
+        expect(read('other')).toEqual(before);
       },
     );
-
-    it.each<[string, Record<string, unknown>]>([
-      ['for the project', { allowSecond: [P] }],
-      ['for all', { allowSecond: 'true' }],
-    ])('allowSecond %s: the plugin makes its own', async (_, budgetsConfig) => {
-      const before = hand('other');
-      await save(500);
-      expect(await run({ budgetsConfig })).toMatchObject({ synced: 1 });
-      expect(creations()).toHaveLength(1);
-      expect(read('other')).toEqual(before);
-    });
   });
 
   it('a bad budgets configuration stops every budget write, and says where', async () => {
@@ -586,16 +576,14 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
     expect((await state()).lastError).toMatch(
       /simulator.*go-live would create/,
     );
-    hand('other');
     await save(500);
-    await run({ mode: 'shadow', simulated: true });
-    expect((await state()).lastError).toMatch(/simulator.*already has/);
+    await run({ mode: 'shadow', simulated: true, adopt: nameOf('gone') });
+    expect((await state()).lastError).toMatch(/simulator.*does not exist/);
   });
 
   it('a shadow refusal has its audit row', async () => {
-    hand('theirs', { displayName: OWN_NAME });
     await save(500);
-    await run({ mode: 'shadow' });
+    await run({ mode: 'shadow', adopt: nameOf('gone') });
     expect(audit.entries).toContainEqual(
       expect.objectContaining({
         action: 'budget.sync',
@@ -606,27 +594,27 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
   });
 
   describe('a recorded budget is written only with proof of where it comes from', () => {
-    async function refusedForLackOfProof(over: RunOptions = {}) {
-      const before = budgets.calls.filter(c =>
-        /^(create|patch)/.test(c),
-      ).length;
+    /** The recorded budget is left as it is; the plugin makes and records its own. */
+    async function leftAlone(name: string, over: RunOptions = {}) {
+      const before = JSON.parse(JSON.stringify(budgets.budgets.get(name)));
       await save(600);
-      expect(await run(over)).toMatchObject({ failed: 1 });
-      expect(writes()).toHaveLength(before);
-      expect((await state()).lastError).toContain('budgets.adopt');
+      expect(await run(over)).toMatchObject({ synced: 1 });
+      expect(budgets.budgets.get(name)).toEqual(before);
+      expect(await recorded()).not.toBe(name);
+      expect((await state()).lastError).toContain(name.split('/').pop());
     }
 
     it('a copy of the database served elsewhere writes nothing of the original', async () => {
       await save(500);
       await run();
-      await refusedForLackOfProof({ url: 'https://copy.example.com' });
+      await leftAlone((await recorded())!, { url: 'https://copy.example.com' });
     });
 
     it('a budget recorded from a gitops notification, then mutationMode api', async () => {
       hand('tied', { displayName: OWN_NAME });
       await save(500);
       await store.setBudgetResource(P, nameOf('tied'), null);
-      await refusedForLackOfProof();
+      await leftAlone(nameOf('tied'));
     });
 
     it('naming it in budgets.adopt is the proof: kept once the entry is gone', async () => {
@@ -980,26 +968,24 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
         },
       ],
     ])(
-      'one of the whole project %s blocks, and adopt is not suggested',
+      'one of the whole project %s does not block either, and counts as a second one',
       async (_, over) => {
-        hand('same', over);
+        const before = hand('same', over);
         await save(500);
         await run();
-        expect(writes()).toEqual([]);
-        const { lastError } = await state();
-        expect(lastError).toContain('same');
-        expect(lastError).toContain('budgets.allowSecond');
-        expect(lastError).not.toContain('budgets.adopt');
+        expect(creations()).toHaveLength(1);
+        expect(read('same')).toEqual(before);
+        expect((await state()).lastError).toContain('two budgets now send');
       },
     );
 
-    it('a recorded spend cap budget without proof: adopt is not suggested', async () => {
-      hand('cap', { spendCap: {} });
+    it('a recorded spend cap budget without proof is left alone too', async () => {
+      const before = hand('cap', { spendCap: {} });
       await save(500);
       await store.setBudgetResource(P, nameOf('cap'), null);
       await run();
-      expect((await state()).lastError).toContain('spend cap');
-      expect((await state()).lastError).not.toContain('budgets.adopt');
+      expect(read('cap')).toEqual(before);
+      expect(await recorded()).not.toBe(nameOf('cap'));
     });
   });
 
@@ -1117,6 +1103,139 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
         foreignChannelIds: [],
         defaultsOffChannels: null,
       });
+    });
+  });
+
+  const rows = async (action: string) =>
+    audit.entries.filter(e => e.action === action);
+
+  describe('a hand-made budget does not stop the plugin: it creates its own and warns (question 9)', () => {
+    it.each<[string, Partial<CloudBillingBudget>]>([
+      ['a budget doing the same job', {}],
+      ['one with the plugin display name', { displayName: OWN_NAME }],
+      ['a spend cap budget', { spendCap: { inputState: 'CONFIGURED' } } as any],
+    ])('%s is left as it is, next to the plugin budget', async (_n, over) => {
+      const before = hand('theirs', over);
+      await save(500);
+      expect(await run()).toMatchObject({ synced: 1, failed: 0 });
+      expect(read('theirs')).toEqual(before);
+      expect(budgets.budgets.size).toBe(2);
+      expect(await recorded()).not.toBe(nameOf('theirs'));
+      const { status, lastError } = await state();
+      expect(status).toBe('SYNCED');
+      expect(lastError).toContain('two budgets now send alerts');
+      expect(lastError).toContain('theirs');
+    });
+
+    it('says it once in the audit for one state, and again when the state changes', async () => {
+      hand('theirs');
+      await save(500);
+      await run();
+      await save(600);
+      await run();
+      expect(await rows('budget.two_budgets')).toHaveLength(1);
+      hand('more');
+      await save(700);
+      await run();
+      expect(await rows('budget.two_budgets')).toHaveLength(2);
+      expect((await state()).lastError).toContain('3 budgets now send alerts');
+    });
+
+    it('says it in the shadow run, before anything is written', async () => {
+      hand('theirs');
+      await save(500);
+      await run({ mode: 'shadow' });
+      expect(writes()).toEqual([]);
+      expect((await state()).lastError).toContain('would create');
+      expect((await state()).lastError).toContain('two budgets');
+      expect(await rows('budget.two_budgets')).toMatchObject([
+        { dryRun: true },
+      ]);
+    });
+
+    it('leaves a recorded budget it cannot prove its own, and records the new one', async () => {
+      const before = hand('tied');
+      await save(500);
+      await store.setBudgetResource(P, nameOf('tied'), null);
+      expect(await run()).toMatchObject({ synced: 1 });
+      expect(read('tied')).toEqual(before);
+      expect(await recorded()).not.toBe(nameOf('tied'));
+      expect((await state()).lastError).toContain('tied');
+    });
+  });
+
+  describe('an amount changed by hand in Google is not overwritten (question 10)', () => {
+    const own = async () => budgets.budgets.get((await recorded())!)!;
+    const byHand = async (units: string) => {
+      (await own()).amount = eur(units);
+    };
+    const difference = async () => (await store.getPolicy(P))?.googleAmount;
+
+    async function managed(adopted: boolean) {
+      if (adopted) hand('theirs');
+      const over = adopted ? { adopt: nameOf('theirs') } : {};
+      await save(500);
+      await run(over);
+      expect((await own()).amount).toEqual(eur('500'));
+      return over;
+    }
+
+    it.each([
+      ['the plugin budget', false],
+      ['an adopted budget', true],
+    ])('on %s: kept, shown, audited and mailed once', async (_n, adopted) => {
+      const over = await managed(adopted);
+      await byHand('900');
+      await run(over); // nothing saved: found by the run itself
+      expect((await own()).amount).toEqual(eur('900'));
+      expect(await difference()).toBe('900 EUR');
+      await save(500);
+      await run(over);
+      expect((await own()).amount).toEqual(eur('900'));
+      expect(await rows('budget.amount_difference')).toMatchObject([
+        { details: { google: '900 EUR', backstage: 500 } },
+      ]);
+      expect(mail.outbox).toHaveLength(1);
+      expect(mail.outbox[0].text).toContain('900 EUR');
+      expect(mail.outbox[0].text).toContain('500 EUR');
+    });
+
+    it('a new amount saved in Backstage is written, and ends the difference', async () => {
+      await managed(false);
+      await byHand('900');
+      await run();
+      await save(600);
+      await run();
+      expect((await own()).amount).toEqual(eur('600'));
+      expect(await difference()).toBeNull();
+    });
+
+    it('asked to put the amount back, the next sync writes it', async () => {
+      await managed(false);
+      await byHand('900');
+      await run();
+      await store.amountState(P, { amountToWrite: true });
+      await outbox.queueBudgetSync(P, at(clock));
+      await run();
+      expect((await own()).amount).toEqual(eur('500'));
+      expect(await difference()).toBeNull();
+    });
+
+    it('a difference that went away by hand is forgotten', async () => {
+      await managed(false);
+      await byHand('900');
+      await run();
+      await byHand('500');
+      await run();
+      expect(await difference()).toBeNull();
+    });
+
+    it('the shadow run says that the amount is kept', async () => {
+      await managed(false);
+      await byHand('900');
+      await save(500);
+      await run({ mode: 'shadow' });
+      expect((await state()).lastError).toContain('keeps the amount 900 EUR');
     });
   });
 });

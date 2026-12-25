@@ -541,6 +541,41 @@ describeWithPostgres('hard caps of the started plugin', () => {
     });
   });
 
+  it('puts the saved amount back on one action, only where Google holds another', async () => {
+    await reset();
+    const t = await start();
+    await save(t.server);
+    const restore = () =>
+      request(t.server)
+        .post(`${BASE}/projects/${PROJECT}/budget/restore-amount`)
+        .set(AUTH);
+    expect((await restore()).body.error.code).toBe('NOTHING_TO_RESTORE');
+    await knex('spend_project_policies').update({
+      google_amount: '900 EUR',
+      amount_to_write: false,
+    });
+    expect((await projectOf(t.server)).budgetDifference).toEqual({
+      google: '900 EUR',
+      backstage: 500,
+      currency: 'EUR',
+    });
+    expect((await restore()).status).toBe(202);
+    const [row] = await knex('spend_project_policies');
+    expect(row.amount_to_write).toBe(true);
+    expect(await projectOf(t.server)).not.toHaveProperty('budgetDifference');
+    expect(
+      await knex('spend_audit_log').where({ action: 'budget.amount_restore' }),
+    ).toHaveLength(1);
+    const reader = await start({ level: 'read' });
+    expect(
+      (
+        await request(reader.server)
+          .post(`${BASE}/projects/${PROJECT}/budget/restore-amount`)
+          .set(AUTH)
+      ).status,
+    ).toBe(403);
+  });
+
   it('refuses a provider that is not reversible', async () => {
     await expect(start({ reversible: false })).rejects.toThrow(
       /is not reversible/,

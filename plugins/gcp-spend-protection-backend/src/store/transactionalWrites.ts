@@ -15,7 +15,10 @@ import { createOutboxStore, OutboxStore } from './OutboxStore';
 import { createSpendStore, SpendStore } from './SpendStore';
 
 export interface TransactionalWriteScope {
-  store: Pick<SpendStore, 'upsertPolicy' | 'createThresholdRequest'>;
+  store: Pick<
+    SpendStore,
+    'upsertPolicy' | 'createThresholdRequest' | 'amountState'
+  >;
   outbox: Pick<OutboxStore, 'queueBudgetSync' | 'recordRequestNotification'>;
   contacts: Pick<ContactsStore, 'setEmails'>;
   audit: Pick<AuditLog, 'append'>;

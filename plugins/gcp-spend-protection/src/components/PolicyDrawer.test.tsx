@@ -570,7 +570,7 @@ describe('PolicyDrawer existing channels and default recipients', () => {
     expect(change).not.toHaveProperty('disableDefaultRecipients');
   });
 
-  it('gives the owner no switch, and says what FinOps chose', () => {
+  it('gives the owner the switch, and says what is lost with it (question 8)', () => {
     renderDrawer(
       fakeApi(),
       project({
@@ -581,9 +581,14 @@ describe('PolicyDrawer existing channels and default recipients', () => {
       jest.fn(),
       owner,
     );
-    expect(off()).not.toBeInTheDocument();
+    expect(off()).toBeInTheDocument();
     expect(
       screen.getByText(/billing account administrators.*do not receive/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /no billing administrator will be told by e-mail when this project overspends/i,
+      ),
     ).toBeInTheDocument();
   });
 
@@ -616,8 +621,8 @@ describe('PolicyDrawer existing channels and default recipients', () => {
     return api;
   }
 
-  // The owner has no switch; removing the last contact makes the backend drop what FinOps chose.
-  it('never sends the switch of a caller who does not have it, also after the stored value changed', async () => {
+  // Removing the last contact makes the backend bring the default recipients back.
+  it('never sends a switch nobody touched, also after the stored value changed', async () => {
     const contact = { email: 'ana@example.com', state: 'ACTIVE' as const };
     const api = reloadable(
       owner,
@@ -768,5 +773,30 @@ describe('PolicyDrawer in gitops mode (#99)', () => {
     expect(
       screen.getByText(/replaces the 2 addresses kept from api mode/i),
     ).toBeVisible();
+  });
+});
+
+describe('PolicyDrawer: Google holds another amount (question 10)', () => {
+  const differing = project({
+    budgetDifference: { google: '900 EUR', backstage: 500, currency: 'EUR' },
+  });
+
+  it('shows both amounts and which one the plugin uses, and puts Backstage back on one action', async () => {
+    const api = fakeApi();
+    renderDrawer(api, differing);
+    expect(screen.getByText(/900 EUR/)).toHaveTextContent(/500\.00/);
+    expect(screen.getByText(/900 EUR/)).toHaveTextContent(
+      /alerts and hard cap use/i,
+    );
+    await userEvent.click(screen.getByRole('button', { name: /put .* back/i }));
+    expect(api.restoreBudgetAmount).toHaveBeenCalledWith('demo-project-001');
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      /next budget sync/i,
+    );
+  });
+
+  it('shows nothing of it otherwise', () => {
+    renderDrawer(fakeApi(), project());
+    expect(screen.queryByRole('button', { name: /put .* back/i })).toBeNull();
   });
 });

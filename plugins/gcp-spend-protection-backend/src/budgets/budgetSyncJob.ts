@@ -23,6 +23,7 @@ import {
   AuditLog,
   GcpGitOpsProvider,
   isAuditAfterWriteError,
+  NotificationProvider,
   replaceFileMutation,
   stableJson,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
@@ -88,6 +89,10 @@ export interface BudgetSyncDeps {
   store: Pick<
     SpendStore,
     | 'getPolicy'
+    | 'listPolicies'
+    | 'amountState'
+    | 'getState'
+    | 'setState'
     | 'setBudgetResource'
     | 'budgetCreation'
     | 'saveBudgetCreation'
@@ -123,6 +128,8 @@ export interface BudgetSyncDeps {
   ): Promise<{ projectNumber?: string; billingAccountId?: string } | undefined>;
   logger: LoggerService;
   now: () => Date;
+  /** FinOps is mailed when an amount was changed outside Backstage. */
+  notifications?: NotificationProvider;
 }
 
 type RunDeps = BudgetSyncDeps & { auditFailures: { n: number } };
@@ -152,6 +159,7 @@ export async function runBudgetSync(
     const shadow = deps.config.mode !== 'active' || deps.coreShadowMode;
     const run: RunDeps = { ...deps, auditFailures: { n: 0 } };
     await checkRecipients(run, shadow);
+    await checkAmounts(run, shadow);
     const due = await deps.outbox.dueBudgetSyncs(
       deps.now(),
       BUDGET_SYNC_BATCH,
@@ -708,17 +716,15 @@ async function syncApi(
     });
   // Shadow mode reads, and lists what the first live write would change (#117).
   let plan: string | undefined;
+  let doubles: string[] = [];
   if (shadow) {
     const source = deps.simulatedClients
       ? 'SIMULATED Google clients (gcpCore.clients.mode: simulated): read from the simulator, not from your billing account. '
       : '';
     try {
-      plan = `${source}${await previewWrite(
-        deps,
-        target,
-        desired,
-        await decide(),
-      )}`;
+      const decision = await decide();
+      doubles = decision.doubles;
+      plan = `${source}${await previewWrite(deps, target, desired, decision)}`;
     } catch (e) {
       if (!(e instanceof BudgetRefusal)) throw e;
       const why = `${source}${e.message}`;
@@ -750,6 +756,7 @@ async function syncApi(
     write: async () => {
       const decision = await decide();
       others = decision.others;
+      doubles = decision.doubles;
       let current = decision.current;
       let created = false;
       const record = async (name: string) => {
@@ -793,12 +800,23 @@ async function syncApi(
         // Persisted after the record of the new budget, which clears what was recorded of the previous one.
         await channels.before();
         await channels.after();
+        await deps.store.amountState(
+          target.projectId,
+          { amountToWrite: false, googleAmount: null },
+          policy.updatedAt,
+        );
         return current.name;
       }
       created = decision.created;
       current = decision.current;
       if (decision.link) {
         details.adopted = true;
+        // Adoption writes the saved amount: kept as asked until written, also if this sync fails after the record.
+        if (!created) {
+          await deps.store.amountState(target.projectId, {
+            amountToWrite: true,
+          });
+        }
         // The proof of where it comes from: found again after a lost answer, or named by budgets.adopt.
         await deps.store.saveBudgetCreation(
           target.projectId,
@@ -841,9 +859,15 @@ async function syncApi(
           !created,
         );
         const blocked = budgetReadingProblems(read, target.currency);
-        const fields: string[] = blocked.length
+        let fields: string[] = blocked.length
           ? []
           : budgetFieldsToWrite(desired, read, { created });
+        // An amount changed outside Backstage is kept: written only when a save or a request asks for it.
+        const differs =
+          fields.includes('amount') &&
+          !policy.amountToWrite &&
+          !(decision.link && !created);
+        if (differs) fields = fields.filter(f => f !== 'amount');
         const theirTopic = topicDiffers(desired, read) && !created;
         const topic = desired.notificationsRule?.pubsubTopic;
         const writesTopic =
@@ -900,6 +924,15 @@ async function syncApi(
           );
         }
         await channels.after();
+        if (differs) {
+          await noteDifference(deps, policy, read);
+        } else if (!blocked.length) {
+          await deps.store.amountState(
+            target.projectId,
+            { amountToWrite: false, googleAmount: null },
+            policy.updatedAt,
+          );
+        }
       };
       try {
         await apply(current);
@@ -927,9 +960,10 @@ async function syncApi(
       return name;
     },
   });
+  await noteDoubles(deps, target.projectId, doubles, shadow);
   if (!result.executed) return { status: 'SHADOW', error: plan };
   // What could be written is; the rest is said, and retried with the usual delay.
-  const note = alsoAlerting(others);
+  const note = alsoAlerting(others, doubles);
   if (problem) {
     return {
       status: 'FAILED',
@@ -937,6 +971,155 @@ async function syncApi(
     };
   }
   return note ? { status: 'SYNCED', error: note } : { status: 'SYNCED' };
+}
+
+const amountText = (budget: CloudBillingBudget) => {
+  const m = budget.amount?.specifiedAmount;
+  if (!m) return "last period's spend";
+  return `${Number(m.units ?? 0) + (m.nanos ?? 0) / 1e9} ${m.currencyCode}`;
+};
+
+/** Said once per state in the audit and the log: more than one budget alerts for the project. */
+async function noteDoubles(
+  deps: RunDeps,
+  projectId: string,
+  doubles: string[],
+  shadow: boolean,
+): Promise<void> {
+  const key = `budget.doubles:${projectId}`;
+  const budgets = [...doubles].sort();
+  const said = (await deps.store.getState<string[]>(key)) ?? [];
+  if (said.join() === budgets.join()) return;
+  if (budgets.length) {
+    deps.logger.warn(
+      `${BUDGET_SYNC_JOB}: ${projectId}: ${alsoAlerting(budgets, budgets)}`,
+    );
+    await deps.audit.append({
+      actor: ACTOR,
+      action: 'budget.two_budgets',
+      target: projectId,
+      dryRun: shadow,
+      details: { budgets },
+    });
+  }
+  await deps.store.setState(key, budgets, deps.now());
+}
+
+/** An amount Google holds instead of the saved one: kept there, and said once to the page, the audit and FinOps. */
+async function noteDifference(
+  deps: RunDeps,
+  policy: ProjectPolicy,
+  budget: CloudBillingBudget,
+): Promise<void> {
+  const google = amountText(budget);
+  if (policy.googleAmount === google) return;
+  const { projectId, monthlyThreshold, currency } = policy;
+  await deps.store.amountState(
+    projectId,
+    { googleAmount: google },
+    policy.updatedAt,
+  );
+  await deps.audit.append({
+    actor: ACTOR,
+    action: 'budget.amount_difference',
+    target: projectId,
+    dryRun: false,
+    details: {
+      budget: budgetId(budget),
+      google,
+      backstage: monthlyThreshold,
+      currency,
+    },
+  });
+  const text = `${projectId}: the amount of budget ${budgetId(
+    budget,
+  )} was changed outside Backstage: Google holds ${google}, Backstage ${monthlyThreshold} ${currency}. Google's amount is kept. The plugin's pacing alerts and hard cap use ${monthlyThreshold} ${currency}; Google's own alert e-mails follow Google's amount.`;
+  deps.logger.warn(`${BUDGET_SYNC_JOB}: ${text}`);
+  const to = deps.config.notifications.finopsRecipients;
+  if (!deps.notifications || !to.length) return;
+  try {
+    const sent = await deps.notifications.send({
+      to,
+      subject: `Budget amount of ${projectId} changed outside Backstage`,
+      text,
+      topic: 'spend.budget',
+      severity: 'normal',
+    });
+    if (sent.status === 'failed') {
+      deps.logger.warn(`${projectId}: budget difference not mailed`);
+    }
+  } catch (e) {
+    deps.logger.warn(
+      `${projectId}: budget difference not mailed: ${errorSummary(e)}`,
+    );
+  }
+}
+
+/**
+ * Nothing saves a project when its budget's amount is changed by hand: each run compares, for the budgets the plugin
+ * created or adopted, what Google holds with the saved amount. A read only, so shadow mode does it too.
+ */
+async function checkAmounts(deps: RunDeps, shadow: boolean): Promise<void> {
+  if (deps.config.mutationMode !== 'api') return;
+  const installation = async () =>
+    installationOf(
+      await deps.channelRecords.installationSecret(),
+      deps.installationUrl,
+    ).label;
+  try {
+    const listings = new Map<string, Map<string, CloudBillingBudget>>();
+    let label: string | undefined;
+    for (const policy of await deps.store.listPolicies()) {
+      const name = policy.budgetResourceName;
+      const account = name && billingAccountIdOf(name);
+      // A save or a request not synced yet: the sync says what happens.
+      if (!name || !account || !policy.currency || policy.amountToWrite) {
+        continue;
+      }
+      const proof = await deps.store.budgetCreation(policy.projectId);
+      label ??= await installation();
+      if (proof?.name !== name || proof.installation !== label) continue;
+      let listing = listings.get(account);
+      if (!listing) {
+        const listed = await deps.budgets.listAll(account);
+        listing = new Map(listed.map(b => [b.name!, b]));
+        listings.set(account, listing);
+      }
+      const budget = listing.get(name);
+      // Gone, capped or measuring something else: the sync says it, and its amount is not one to write.
+      if (
+        !budget ||
+        budget.spendCap ||
+        budgetReadingProblems(budget, policy.currency).length
+      ) {
+        continue;
+      }
+      const fields = budgetFieldsToWrite(
+        buildBudget({
+          projectId: policy.projectId,
+          amount: policy.monthlyThreshold,
+          currency: policy.currency,
+        }),
+        budget,
+        { created: false },
+      );
+      if (fields.includes('amount')) {
+        await noteDifference(deps, policy, budget);
+      } else if (policy.googleAmount) {
+        await deps.store.amountState(
+          policy.projectId,
+          { googleAmount: null },
+          policy.updatedAt,
+        );
+      }
+    }
+  } catch (e) {
+    deps.logger.warn(
+      `${BUDGET_SYNC_JOB}: budget amounts not compared${
+        shadow ? ' (shadow mode)' : ''
+      }, retried next run: ${errorSummary(e)}`,
+    );
+  }
 }
 
 /** The budget to create: the plugin's, with the planned channels and default recipients. */
@@ -1006,7 +1189,7 @@ async function previewWrite(
       ? ['disables the default billing recipients']
       : []),
   ];
-  const note = alsoAlerting(decision.others);
+  const note = alsoAlerting(decision.others, decision.doubles);
   const beside = note ? `; ${note}` : '';
   if (!decision.current) {
     return `go-live would create a budget of ${target.amount} ${
@@ -1031,12 +1214,14 @@ async function previewWrite(
     !!topic &&
     topic !== current.notificationsRule?.pubsubTopic &&
     (created || !current.notificationsRule?.pubsubTopic);
-  const { changes, kept } = describeWrite(
-    desired,
-    current,
-    budgetFieldsToWrite(desired, current, { created }),
-    addsTopic,
-  );
+  let fields = budgetFieldsToWrite(desired, current, { created });
+  // Changed outside Backstage: kept, unless a save or a request asks for the saved amount (or it is being adopted).
+  const keepsAmount =
+    fields.includes('amount') &&
+    !(await deps.store.getPolicy(target.projectId))?.amountToWrite &&
+    !(link && !created);
+  if (keepsAmount) fields = fields.filter(f => f !== 'amount');
+  const { changes, kept } = describeWrite(desired, current, fields, addsTopic);
   const all = [
     ...changes,
     ...alerts,
@@ -1048,7 +1233,13 @@ async function previewWrite(
     link && !created ? 'adopt' : 'update'
   } budget ${id}: ${
     all.length ? all.join(', ') : 'nothing to change'
-  }; kept: ${kept.join(', ')}${beside}`;
+  }; kept: ${kept.join(', ')}${
+    keepsAmount
+      ? `; keeps the amount ${amountText(current)} changed outside Backstage (${
+          target.amount
+        } ${target.currency} saved)`
+      : ''
+  }${beside}`;
 }
 
 const quotes = (text: string, addresses: readonly string[]) => {

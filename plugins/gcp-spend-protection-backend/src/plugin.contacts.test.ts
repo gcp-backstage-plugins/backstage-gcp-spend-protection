@@ -370,34 +370,34 @@ describeWithPostgres('alert contacts of the plugin on PostgreSQL 16', () => {
       expect(res.status).toBe(200);
     });
 
-    it('lets only FinOps disable or re-enable the default recipients', async () => {
+    it('lets whoever may set the project disable and re-enable the default recipients, audited (question 8)', async () => {
       const owner = await startOwner();
       const id = await ownedProject(owner.server);
-      const refused = await put(owner.server, id, {
-        alertContacts: ['ana@example.com'],
-        disableDefaultRecipients: true,
-      });
-      expect(refused.status).toBe(403);
-      expect(await knex('spend_project_policies')).toEqual([]);
-      const admin = await start();
-      const res = await put(admin.server, id, {
+      const audited = async () =>
+        (
+          await knex('spend_audit_log')
+            .where('action', 'like', 'alerts.default_recipients.%')
+            .orderBy('id')
+        ).map(r => r.action);
+      const before = (await audited()).length;
+      const res = await put(owner.server, id, {
         alertContacts: ['ana@example.com'],
         disableDefaultRecipients: true,
       });
       expect(res.status).toBe(200);
+      // FinOps sees it in the list.
+      const admin = await start();
       expect(await projectOf(admin.server, id)).toMatchObject({
         disableDefaultRecipients: true,
-        defaultRecipientsDisabled: false,
       });
-      // The owner saves other things, the unchanged value included.
-      const again = await put(owner.server, id, {
-        disableDefaultRecipients: true,
-      });
-      expect(again.status).toBe(200);
-      const back = await put(owner.server, id, {
-        disableDefaultRecipients: false,
-      });
-      expect(back.status).toBe(403);
+      expect(
+        (await put(owner.server, id, { disableDefaultRecipients: false }))
+          .status,
+      ).toBe(200);
+      expect((await audited()).slice(before)).toEqual([
+        'alerts.default_recipients.disable',
+        'alerts.default_recipients.enable',
+      ]);
     });
 
     it.each([

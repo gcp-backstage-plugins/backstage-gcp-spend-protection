@@ -19,6 +19,8 @@ import type { BudgetsClient } from './budgetsClient';
 export type BudgetDecision = {
   /** The other budgets the listing returns for the project (ids): left alone, their alerts may reach the same people. */
   others: string[];
+  /** Among them, those doing the same job (this project alone, its whole monthly spend): two budgets alert. */
+  doubles: string[];
 } & (
   | /** No budget to write: the plugin creates one. */
   { current?: undefined }
@@ -26,12 +28,31 @@ export type BudgetDecision = {
   | { current: CloudBillingBudget; link: boolean; created: boolean }
 );
 
-export const alsoAlerting = (others: string[]) =>
-  others.length
-    ? `alerts may also come from budget(s) ${others.join(
-        ', ',
-      )}, which also cover this project`
-    : undefined;
+export function alsoAlerting(
+  others: string[],
+  doubles: string[] = [],
+): string | undefined {
+  const rest = others.filter(id => !doubles.includes(id));
+  const said = [
+    ...(doubles.length
+      ? [
+          `${
+            doubles.length === 1 ? 'two' : doubles.length + 1
+          } budgets now send alerts: the plugin's and budget(s) ${doubles.join(
+            ', ',
+          )}, which do the same job and are left as they are (delete the one you do not want in the console; to have one taken over instead, delete the plugin's and name it in gcpSpendProtection.budgets.adopt)`,
+        ]
+      : []),
+    ...(rest.length
+      ? [
+          `alerts may also come from budget(s) ${rest.join(
+            ', ',
+          )}, which also cover this project`,
+        ]
+      : []),
+  ];
+  return said.length ? said.join('; ') : undefined;
+}
 
 /** What a status may show of a budget: its id, never the billing account. */
 export const budgetId = (b: CloudBillingBudget | string) =>
@@ -63,15 +84,6 @@ const cannotTell = (why: string): never => {
     'UPSTREAM_UNAVAILABLE',
   );
 };
-
-/** Whether the configuration lets the plugin make its own budget next to another one of the project. */
-export const secondAllowed = (
-  config: SpendProtectionConfig,
-  projectId: string,
-) =>
-  config.budgets.allowSecond === true ||
-  (Array.isArray(config.budgets.allowSecond) &&
-    config.budgets.allowSecond.includes(projectId));
 
 export const topicDiffers = (
   desired: CloudBillingBudget,
@@ -134,13 +146,21 @@ export async function decideBudget(
   let listing: Promise<CloudBillingBudget[]> | undefined;
   const listForProject = () =>
     (listing ??= deps.budgets.listForScope(account, scope));
+  /** Whether a listed budget measures the same thing as the plugin's: the whole monthly spend of this project. */
+  const doesTheSameJob = (b: CloudBillingBudget) =>
+    budgetIsOwnedBy(b, owner, { scopeListed: true }) &&
+    budgetReadingProblems(
+      b,
+      b.amount?.specifiedAmount?.currencyCode ?? currency,
+    ).length === 0;
   /** Named in the state and the audit row; a listing that fails names none and stops nothing. */
   const beside = async (current?: CloudBillingBudget) => {
-    const others = (await listForProject().catch(() => []))
-      .filter(b => b.name !== current?.name)
-      .map(budgetId);
+    const found = (await listForProject().catch(() => [])).filter(
+      b => b.name !== current?.name,
+    );
+    const others = found.map(budgetId);
     if (others.length) details.alsoAlerting = others;
-    return others;
+    return { others, doubles: found.filter(doesTheSameJob).map(budgetId) };
   };
 
   /** Whether `budget` tracks this project alone; without the number, the listing of the project may vouch for it. */
@@ -180,6 +200,12 @@ export async function decideBudget(
   } else if (known && !current) {
     details.recreated = true; // deleted outside the plugin, or on another billing account
   }
+  // Recorded without proof (an older version, a GitOps notification, another installation) and not named by the
+  // configuration: it is not one the plugin writes. The plugin makes its own and says that both alert.
+  if (current && proof?.name !== current.name && configured !== current.name) {
+    if (!configured) details.notOurs = budgetId(current);
+    current = undefined;
+  }
   if (current) {
     if (configured && configured !== current.name) {
       refuse(
@@ -195,27 +221,15 @@ export async function decideBudget(
         current,
         link: false,
         created: !proof!.adopted,
-        others: await beside(current),
+        ...(await beside(current)),
       };
     }
-    // Recorded without proof (an older version, a GitOps notification, another installation): only the
-    // configuration makes it one the plugin writes.
-    if (configured !== current.name) {
-      // Naming a spend cap budget would not get it written: not suggested.
-      if (current.spendCap) {
-        refuse(`budget ${budgetId(current)}: ${SPEND_CAP}`);
-      }
-      refuse(
-        `budget ${budgetId(
-          current,
-        )} is recorded for this project, but nothing shows that this installation created or adopted it: add it to gcpSpendProtection.budgets.adopt to have it written`,
-      );
-    }
+    // Named by the configuration: that is the proof.
     return {
       current,
       link: true,
       created: false,
-      others: await beside(current),
+      ...(await beside(current)),
     };
   }
 
@@ -252,7 +266,7 @@ export async function decideBudget(
       current: found,
       link: true,
       created: false,
-      others: await beside(found),
+      ...(await beside(found)),
     };
   }
 
@@ -275,52 +289,24 @@ export async function decideBudget(
       current: mine[0],
       link: true,
       created: !proof!.adopted,
-      others: await beside(mine[0]),
+      ...(await beside(mine[0])),
     };
   }
   if (input.lookupFailed) {
     cannotTell("gcp-core could not give the project's data");
   }
-  // Only a budget doing the same job stands in the way: this project alone, and its whole monthly spend. One over
-  // more projects, the whole account or a part of the spend is named, never in the way.
-  const sameJob = listed.filter(
-    b =>
-      budgetIsOwnedBy(b, owner, { scopeListed: true }) &&
-      budgetReadingProblems(
-        b,
-        b.amount?.specifiedAmount?.currencyCode ?? currency,
-      ).length === 0,
-  );
-  // An answer was lost and a budget of that name is there: it may be the plugin's own, so not even `allowSecond`.
-  const maybeOurs =
-    !!proof && !proof.name && sameJob.some(b => named.includes(b));
-  if (
-    sameJob.length &&
-    (maybeOurs || !secondAllowed(deps.config, owner.projectId))
-  ) {
-    const adoptable = sameJob.filter(
-      b =>
-        !b.spendCap &&
-        budgetReadingProblems(b, currency).length === 0 &&
-        !topicDiffers(desired, b),
-    );
-    const second = maybeOurs
-      ? 'rename it for the plugin to make another'
-      : 'add the project to gcpSpendProtection.budgets.allowSecond for a second budget of the plugin';
-    const way = adoptable.length
-      ? `name ${adoptable
-          .map(budgetId)
-          .join(
-            ' or ',
-          )} in gcpSpendProtection.budgets.adopt to have it taken over (its name alone never does), or ${second}`
-      : `it cannot be taken over (spend cap, other currency or other Pub/Sub topic): ${second}`;
+  const sameJob = listed.filter(doesTheSameJob);
+  // An answer was lost and a budget of that name is there: it may be the plugin's own, so no second one is made.
+  if (proof && !proof.name && sameJob.some(b => named.includes(b))) {
     refuse(
-      `the project already has budget(s) ${sameJob
+      `the project has budget(s) ${sameJob
         .map(budgetId)
-        .join(', ')} for it alone and its whole monthly spend: ${way}`,
+        .join(
+          ', ',
+        )}, one of which may be the plugin's own, whose creation was not recorded: name it in gcpSpendProtection.budgets.adopt, or rename it for the plugin to make another`,
     );
   }
-  return { others: await beside() };
+  return { ...(await beside()) };
 }
 
 const money = (amount: CloudBillingBudget['amount'] | undefined) => {

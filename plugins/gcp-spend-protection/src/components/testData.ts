@@ -75,6 +75,7 @@ export function fakeApi(
     })),
     getSettings: jest.fn(async () => settings),
     listMyRequests: jest.fn(async () => []),
+    restoreBudgetAmount: jest.fn(async () => {}),
     updatePolicy: jest.fn(async () => ({
       outcome: 'applied' as const,
       budgetSync: 'PENDING',

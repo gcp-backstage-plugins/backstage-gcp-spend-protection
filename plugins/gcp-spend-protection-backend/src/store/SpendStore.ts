@@ -33,6 +33,10 @@ export interface ProjectPolicy {
   /** The last save was FinOps' (`gcp.spend.admin.manage`). */
   savedByAdmin?: boolean;
   updatedAt: Date;
+  /** The next budget sync may write the saved amount: a save changed it, or somebody asked for it back. */
+  amountToWrite?: boolean;
+  /** What Google's budget holds instead of the saved amount, changed outside Backstage. */
+  googleAmount?: string | null;
 }
 
 /**
@@ -119,6 +123,15 @@ export interface SpendStore {
   knownProjectIds(): Promise<string[]>;
   /** Saves a policy. The budget resource name is only set on insert: afterwards only the budget-sync job sets it. */
   upsertPolicy(policy: ProjectPolicy): Promise<void>;
+  /**
+   * What the budget sync knows of the amount. With `ifUpdatedAt`, nothing changes when the policy was saved since it
+   * was read: that save has its own amount to write.
+   */
+  amountState(
+    projectId: string,
+    state: { amountToWrite?: boolean; googleAmount?: string | null },
+    ifUpdatedAt?: Date,
+  ): Promise<void>;
   /**
    * Records the Cloud Billing budget of the project. With `expected` (the value the caller read, `null` for none) it
    * is a compare-and-set: false, and nothing written, when another writer changed it meanwhile.
@@ -247,6 +260,8 @@ function toPolicy(r: any): ProjectPolicy {
     updatedBy: r.updated_by,
     savedByAdmin: r.saved_by_admin,
     updatedAt: r.updated_at,
+    amountToWrite: r.amount_to_write,
+    googleAmount: r.google_amount,
   };
 }
 
@@ -464,24 +479,47 @@ export function createSpendStore(knex: Knex): SpendStore {
           is_capped: p.isCapped ?? false,
           capped_at: p.cappedAt ?? null,
           updated_by: p.updatedBy,
+          amount_to_write: true,
           saved_by_admin: p.savedByAdmin ?? false,
           updated_at: p.updatedAt,
         })
         .onConflict('project_id')
-        .merge([
-          'environment',
-          'monthly_threshold',
-          'currency',
-          'cap_mode',
-          'hard_cap_margin_pct',
-          'enforcement_provider',
-          'pacing_enabled',
-          'pacing_config_json',
-          // Not `is_capped` / `capped_at`: only enforcement writes them, a save from an older read must not undo it.
-          'updated_by',
-          'saved_by_admin',
-          'updated_at',
-        ]);
+        .merge({
+          ...Object.fromEntries(
+            [
+              'environment',
+              'monthly_threshold',
+              'currency',
+              'cap_mode',
+              'hard_cap_margin_pct',
+              'enforcement_provider',
+              'pacing_enabled',
+              'pacing_config_json',
+              // Not `is_capped` / `capped_at`: only enforcement writes them, a save from an older read must not undo it.
+              'updated_by',
+              'saved_by_admin',
+              'updated_at',
+            ].map(column => [column, knex.raw('excluded.??', [column])]),
+          ),
+          // Only a save that changes the amount asks for it to be written over Google's.
+          amount_to_write: knex.raw(
+            `spend_project_policies.amount_to_write
+             OR spend_project_policies.monthly_threshold <> excluded.monthly_threshold
+             OR spend_project_policies.currency IS DISTINCT FROM excluded.currency`,
+          ),
+        });
+    },
+    async amountState(projectId, state, ifUpdatedAt) {
+      const q = knex('spend_project_policies').where({ project_id: projectId });
+      if (ifUpdatedAt) q.where({ updated_at: ifUpdatedAt });
+      await q.update({
+        ...(state.amountToWrite === undefined
+          ? {}
+          : { amount_to_write: state.amountToWrite }),
+        ...(state.googleAmount === undefined
+          ? {}
+          : { google_amount: state.googleAmount }),
+      });
     },
     async setBudgetResource(projectId, resourceName, expected) {
       return knex.transaction(async trx => {

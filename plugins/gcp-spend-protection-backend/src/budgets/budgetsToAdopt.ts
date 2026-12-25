@@ -1,5 +1,5 @@
 /**
- * The budgets recorded for a project that are written only once `budgets.adopt` names them: no proof that this
+ * The budgets recorded for a project that are left alone unless `budgets.adopt` names them: no proof that this
  * installation created or adopted them (recorded by an earlier version, or from a GitOps notification). Listed at
  * start, with the entries to paste; one that `adopt` would still not get written is left out. Read only.
  */

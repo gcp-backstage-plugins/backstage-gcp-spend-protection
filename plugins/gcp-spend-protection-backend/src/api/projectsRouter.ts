@@ -48,7 +48,10 @@ import type { LiftOutcome } from '../enforcement/enforceJob';
 import type { EnforcementView, ProjectCapView } from '../enforcement/view';
 import type { OutboxStore } from '../store/OutboxStore';
 import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
-import type { TransactionalWrites } from '../store/transactionalWrites';
+import type {
+  TransactionalWrites,
+  TransactionalWriteScope,
+} from '../store/transactionalWrites';
 
 /** Who calls, and what they may do; built from `httpAuth`, `userInfo`, the catalog and `permissions` in plugin.ts. */
 export interface RequestAccess {
@@ -90,7 +93,7 @@ export interface ProjectsRouterDeps {
   /** Why `budgets` cannot be read (no budget is written meanwhile), and the projects it names to no effect. */
   budgetProblems: readonly string[];
   unmatchedBudgetEntries(): Promise<string[]>;
-  /** Recorded budgets that are written only once `budgets.adopt` names them. */
+  /** Recorded budgets that are left alone unless `budgets.adopt` names them. */
   budgetsToAdopt(): Promise<{ projectId: string; budget: string }[]>;
   /** Every state change and its audit row, in one database transaction. */
   writes: TransactionalWrites;
@@ -129,7 +132,7 @@ const policyBodySchema = z.object({
   alertContacts: z.array(z.string().max(320)).max(100).optional(),
   /** Names of existing channels of the channel project; omitted: unchanged; empty: none. */
   alertChannels: z.array(z.string().max(320)).max(20).optional(),
-  /** FinOps only: no e-mail to the billing account administrators and users. Omitted: unchanged. */
+  /** No e-mail to the billing account administrators and users. Omitted: unchanged. */
   disableDefaultRecipients: z.boolean().optional(),
 });
 
@@ -193,6 +196,12 @@ export interface ProjectSummary {
   /** Whether the hard cap of this project is enforced, and why not. */
   hardCap?: ProjectCapView['hardCap'];
   cap?: ProjectCapView['cap'];
+  /** Google's budget holds another amount than the saved one, changed outside Backstage. */
+  budgetDifference?: {
+    google: string;
+    backstage: number;
+    currency: string | null;
+  };
   /** Why a hard cap saved now would never be applied. */
   hardCapBlocker?: 'environment_unknown' | 'environment_changed';
 }
@@ -325,28 +334,20 @@ interface Recipients {
 }
 
 /**
- * The recipients a policy body asks for, checked before anything is written. `forbidden`: only FinOps changes the
- * default recipients. Removing the last contact or channel brings them back.
+ * The recipients a policy body asks for, checked before anything is written. Whoever may set the project may also
+ * disable its default recipients (question 8). Removing the last contact or channel brings them back.
  */
 async function checkRecipients(
   contacts: NonNullable<ProjectsRouterDeps['contacts']>,
   stored: AlertContacts | undefined,
   body: z.infer<typeof policyBodySchema>,
-  isAdmin: boolean,
-): Promise<
-  | Refusal
-  | { ok: false; forbidden: true }
-  | { ok: true; next: Recipients; changed: boolean }
-> {
+): Promise<Refusal | { ok: true; next: Recipients; changed: boolean }> {
   const before: Recipients = {
     emails: stored?.emails ?? [],
     channelRefs: stored?.channelRefs ?? [],
     disableDefaults: stored?.disableDefaults ?? false,
   };
   const asked = body.disableDefaultRecipients;
-  if (asked !== undefined && asked !== before.disableDefaults && !isAdmin) {
-    return { ok: false, forbidden: true };
-  }
   const domains = contacts.allowedDomains;
   let listed: NotificationChannel[] | undefined;
   const channelsById = async () => {
@@ -647,6 +648,15 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         dailySpend,
         topServices: top[p.projectId] ?? [],
         ...capViews?.get(p.projectId),
+        ...(policy?.googleAmount && !policy.amountToWrite
+          ? {
+              budgetDifference: {
+                google: policy.googleAmount,
+                backstage: policy.monthlyThreshold,
+                currency: policy.currency,
+              },
+            }
+          : {}),
         ...(deps.contacts && readsAddresses(p)
           ? {
               ...recipientsOf(
@@ -866,6 +876,65 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
     }),
   );
 
+  // The one explicit way to write the saved amount over the one Google holds (question 10): the next sync does it.
+  router.post('/v1/projects/:projectId/budget/restore-amount', (req, res) =>
+    guarded(req, res, async () => {
+      if (
+        !(await deps.access.isAllowed(req, gcpSpendProjectConfigurePermission))
+      ) {
+        sendError(
+          res,
+          403,
+          'FORBIDDEN',
+          'gcp.spend.project.configure is required',
+        );
+        return;
+      }
+      const { who, isAdmin, projects } = await scope(req);
+      const projectId = req.params.projectId;
+      const project = projects.find(p => p.projectId === projectId);
+      if (!project) {
+        sendError(res, 404, 'NOT_FOUND', 'project not found');
+        return;
+      }
+      if (!isAdmin && project.accessLevel === 'read') {
+        sendError(
+          res,
+          403,
+          'FORBIDDEN',
+          'configure access to this project is required',
+        );
+        return;
+      }
+      const policy = await deps.store.getPolicy(projectId);
+      if (!policy?.googleAmount) {
+        sendError(
+          res,
+          409,
+          'NOTHING_TO_RESTORE',
+          'no amount changed outside Backstage is known for this project',
+        );
+        return;
+      }
+      const now = deps.now();
+      await deps.writes(async tx => {
+        await tx.store.amountState(projectId, { amountToWrite: true });
+        await tx.outbox.queueBudgetSync(projectId, now);
+        await tx.audit.append({
+          actor: who.email,
+          action: 'budget.amount_restore',
+          target: projectId,
+          dryRun: false,
+          details: {
+            google: policy.googleAmount,
+            backstage: policy.monthlyThreshold,
+          },
+        });
+      });
+      res.status(202).json({ budgetSync: 'PENDING' });
+    }),
+  );
+
   router.put('/v1/projects/:projectId/policy', (req, res) =>
     guarded(req, res, async () => {
       if (
@@ -902,7 +971,12 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
       }
       // Recipients are checked before anything is written; `recipientChange` is set only when they differ.
       let recipientChange:
-        | { next: Recipients; audit: Record<string, unknown> }
+        | {
+            next: Recipients;
+            audit: Record<string, unknown>;
+            /** The default recipients are switched off or on: its own audit row. */
+            defaults?: 'disable' | 'enable';
+          }
         | undefined;
       const { alertContacts, alertChannels, disableDefaultRecipients } =
         body.data;
@@ -937,12 +1011,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         );
         let check: Awaited<ReturnType<typeof checkRecipients>>;
         try {
-          check = await checkRecipients(
-            deps.contacts,
-            stored,
-            body.data,
-            await deps.access.isAllowed(req, gcpSpendAdminManagePermission),
-          );
+          check = await checkRecipients(deps.contacts, stored, body.data);
         } catch (e) {
           if (!(e instanceof GcpCoreError)) throw e;
           // The provider's message may name a channel or an address: not passed on.
@@ -956,27 +1025,22 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
           return;
         }
         if (!check.ok) {
-          if ('forbidden' in check) {
-            sendError(
-              res,
-              403,
-              'FORBIDDEN',
-              'gcp.spend.admin.manage is required to change the default recipients',
+          if (check.cause) {
+            deps.logger.info(
+              `${projectId}: notification channel refused: ${check.cause}`,
             );
-          } else {
-            if (check.cause) {
-              deps.logger.info(
-                `${projectId}: notification channel refused: ${check.cause}`,
-              );
-            }
-            refuseRecipients(res, check);
           }
+          refuseRecipients(res, check);
           return;
         }
         if (check.changed) {
           const { next } = check;
+          const was = stored?.disableDefaults ?? false;
           recipientChange = {
             next,
+            ...(next.disableDefaults === was
+              ? {}
+              : { defaults: next.disableDefaults ? 'disable' : 'enable' }),
             // Counts and the switch: never an address.
             audit: {
               alertContacts: {
@@ -995,6 +1059,15 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
           };
         }
       }
+      const auditDefaults = async (tx: TransactionalWriteScope) => {
+        if (!recipientChange?.defaults) return;
+        await tx.audit.append({
+          actor: who.email,
+          action: `alerts.default_recipients.${recipientChange.defaults}`,
+          target: projectId,
+          dryRun: false,
+        });
+      };
       const current = await deps.store.getPolicy(projectId);
       const environment = project.environment ?? current?.environment ?? '';
       const decision = evaluatePolicyChange({
@@ -1036,6 +1109,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
               deps.contacts?.gitops ? { inGit: true } : recipientChange.next,
             );
             if (current) await tx.outbox.queueBudgetSync(projectId, now);
+            await auditDefaults(tx);
           }
           await tx.audit.append({
             actor: who.email,
@@ -1100,6 +1174,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
             now,
             deps.contacts?.gitops ? { inGit: true } : recipientChange.next,
           );
+          await auditDefaults(tx);
         }
         await tx.outbox.queueBudgetSync(projectId, now);
         await tx.audit.append({

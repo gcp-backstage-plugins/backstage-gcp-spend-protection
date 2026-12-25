@@ -133,6 +133,7 @@ function setup(
           async upsertPolicy(p: ProjectPolicy) {
             staged.saved.push(p);
           },
+          async amountState() {},
           async createThresholdRequest(r: any) {
             if (opts.pendingOfAnother)
               return { id: 6, updated: false, conflict: true };

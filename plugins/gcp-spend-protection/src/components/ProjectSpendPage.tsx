@@ -233,7 +233,7 @@ export function ProjectSpendPage() {
             <Alert
               status="warning"
               icon
-              title="These recorded budgets are not written until the configuration names them. Add to gcpSpendProtection.budgets.adopt:"
+              title="The plugin does not write these recorded budgets and makes its own next to them. To keep one instead, add to gcpSpendProtection.budgets.adopt:"
             />
             <Box as="pre" m="0" aria-label="budgets.adopt lines">
               {settings.budgetsToAdopt
@@ -447,6 +447,17 @@ function ProjectRow(props: {
             ) : (
               <Text>{statusLabel(sync.status)}</Text>
             ))}
+          {p.budgetDifference && (
+            <Text as="div" variant="body-small">
+              Google holds {p.budgetDifference.google}, changed outside
+              Backstage
+            </Text>
+          )}
+          {(p.disableDefaultRecipients || p.defaultRecipientsDisabled) && (
+            <Text as="div" variant="body-small">
+              default recipients off
+            </Text>
+          )}
           {sync?.lastError && (
             <Text as="div" variant="body-small">
               {splitLinks(sync.lastError).map((part, i) =>
