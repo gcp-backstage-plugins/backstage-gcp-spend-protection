@@ -193,15 +193,16 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
       await knex('spend_caps').update({ next_attempt_at: null });
       await run();
     };
-    const save = async () => {
+    const save = async (capMode = 'HARD') => {
       const res = await request(server)
         .put(`${BASE}/projects/${PROJECT}/policy`)
         .set(AUTH)
         .send({
           monthlyThreshold: 500,
-          capMode: 'HARD',
-          hardCapMarginPct: 20,
-          hardCapConfirmed: true,
+          capMode,
+          ...(capMode === 'HARD'
+            ? { hardCapMarginPct: 20, hardCapConfirmed: true }
+            : {}),
         });
       expect(res.status).toBe(200);
     };
@@ -535,4 +536,42 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
     expect((await after.lift()).status).toBe(200);
     expect(vmStates(google).web).toBe('RUNNING');
   });
+
+  it.each([
+    ['the policy soft then hard', {}, 'SOFT'],
+    ['shadow mode and back', { mode: 'shadow' }, 'HARD'],
+    [
+      'the allow-list and back',
+      { section: { environments: ['other'], computeEngine: true } },
+      'HARD',
+    ],
+    [
+      'the exclusion label and back',
+      { labels: { 'spend-cap-exempt': '' } },
+      'HARD',
+    ],
+    ['a restart', {}, 'HARD'],
+  ])(
+    'a lift holds through %s: nothing is stopped again this month',
+    async (_n, options, mode) => {
+      const google = workloads();
+      const first = await start(google);
+      await first.save();
+      await first.run();
+      expect((await first.lift()).status).toBe(200);
+      google.calls.length = 0;
+      const during = await start(google, options);
+      if (mode === 'SOFT') await during.save(mode);
+      await during.run();
+      const back = await start(google);
+      await back.save();
+      await back.runAgain();
+      expect(google.calls).toEqual([]);
+      expect((await back.view()).hardCap).toEqual({
+        enforced: false,
+        reason: 'lifted',
+      });
+    },
+  );
 });
+
