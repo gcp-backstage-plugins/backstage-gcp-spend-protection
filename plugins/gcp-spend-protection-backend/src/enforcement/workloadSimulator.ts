@@ -42,7 +42,7 @@ export function createSimulatedWorkloadApi(now: () => Date = () => new Date()) {
     ZoneOperation & { resource: string; done: () => void }
   > = [];
   /** Instance operations stay pending until `finish()`; `fail`: how they end. */
-  const slow = { stop: false, start: false, startError: '' };
+  const slow = { stop: false, start: false, startError: '', stopError: '' };
   let seq = 0;
   const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 
@@ -67,10 +67,10 @@ export function createSimulatedWorkloadApi(now: () => Date = () => new Date()) {
       done: () => {
         if (op.status === 'DONE') return;
         op.status = 'DONE';
-        if (type === 'start' && slow.startError) {
-          (op as ZoneOperation).error = {
-            errors: [{ code: slow.startError }],
-          };
+        const error = type === 'start' ? slow.startError : slow.stopError;
+        if (error) {
+          (op as ZoneOperation).error = { errors: [{ code: error }] };
+          if (type === 'stop') vm.status = 'RUNNING';
           return;
         }
         if (type === 'stop') {

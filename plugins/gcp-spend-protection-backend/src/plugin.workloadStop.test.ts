@@ -888,6 +888,9 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
     ['Cloud Run', 'services.list'],
   ])('never says enforced when %s cannot be listed', async (_n, operation) => {
     const { run, view, google } = await one();
+    // Something else is stopped all the same.
+    google.addService(PROJECT, 'api');
+    google.addVm(PROJECT, 'batch');
     google.fail(operation);
     await run();
     expect((await view()).cap?.status).not.toBe('enforced');

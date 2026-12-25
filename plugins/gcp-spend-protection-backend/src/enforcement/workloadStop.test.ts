@@ -6,7 +6,9 @@ import { createWorkloadStopProvider, notRestorable } from './workloadStop';
 
 const PROJECT = 'demo-project-001';
 
-function setup(options: { maxResources?: number; step?: number } = {}) {
+function setup(
+  options: { maxResources?: number; step?: number; regions?: boolean } = {},
+) {
   let clock = Date.parse('2026-06-01T00:00:00Z');
   const google = createSimulatedWorkloadApi(() => new Date(clock));
   const rows = new Map<string, WorkloadStop>();
@@ -29,7 +31,7 @@ function setup(options: { maxResources?: number; step?: number } = {}) {
       projects: [],
       excludeLabel: 'spend-cap-exempt',
       computeEngine: true,
-      cloudRunRegions: [],
+      cloudRunRegions: options.regions ? ['europe-west1'] : [],
       maxResources: options.maxResources ?? 100,
     }),
     lookup: async () => ({ projectId: PROJECT, environment: 'dev' }),
@@ -93,6 +95,99 @@ describe('the deadline of a call', () => {
   });
 });
 
+describe('a lift and the operations', () => {
+  it('leaves nothing for a later enforce of the same cap', async () => {
+    const { google, rows, enforce, lift } = setup();
+    google.addVm(PROJECT, 'web');
+    await lift();
+    expect((await enforce()).error).toMatch(/lift of this cap was asked/);
+    expect(rows.size).toBe(0);
+    expect(google.calls).toEqual([]);
+  });
+
+  it('waits for a stop operation even while the VM still reads as running', async () => {
+    const { google, enforce, lift } = setup();
+    google.addVm(PROJECT, 'web');
+    google.slow.stop = true;
+    await enforce();
+    [...google.vms.values()][0].status = 'RUNNING';
+    expect(await lift()).toMatchObject({ pending: true });
+  });
+
+  it('does not start a VM whose stop operation failed', async () => {
+    const { google, enforce, lift } = setup();
+    google.addVm(PROJECT, 'web');
+    google.slow.stop = true;
+    await enforce();
+    google.slow.stopError = 'INTERNAL_ERROR';
+    google.finish();
+    // Stopped later by somebody else.
+    [...google.vms.values()][0].status = 'TERMINATED';
+    google.calls.length = 0;
+    const result = await lift();
+    expect(result.status).toBe('lifted');
+    expect(result.actions.join(' ')).toContain('web: left as it is');
+    expect(google.calls).toEqual([]);
+  });
+
+  it('asks a start once while its operation is under way', async () => {
+    const { google, enforce, lift } = setup();
+    google.addVm(PROJECT, 'web');
+    await enforce();
+    google.slow.start = true;
+    await lift();
+    await lift();
+    await lift();
+    expect(
+      google.calls.filter(c => c.startsWith('instances.start')),
+    ).toHaveLength(1);
+  });
+
+  it('says a scaling changed by hand is left, not running again', async () => {
+    const { google, rows, enforce, lift } = setup({ regions: true });
+    google.addService(PROJECT, 'api');
+    await enforce();
+    [...google.services.values()][0].scaling = {
+      scalingMode: 'MANUAL',
+      manualInstanceCount: 3,
+    };
+    const result = await lift();
+    expect(result.actions.join(' ')).toContain('api: left as it is');
+    expect([...rows.values()][0].state).toBe('left');
+  });
+
+  it('does not say restored a scaling that does not read back', async () => {
+    const { google, enforce, lift } = setup({ regions: true });
+    google.addService(PROJECT, 'api');
+    await enforce();
+    google.fail('services.patch', { noEffect: true });
+    expect(await lift()).toMatchObject({ status: 'failed', pending: true });
+  });
+
+  it('does not stop again a VM started by hand before the retry', async () => {
+    const { google, enforce } = setup();
+    google.addVm(PROJECT, 'web');
+    google.addVm(PROJECT, 'batch');
+    google.fail('instances.stop', { code: 'FORBIDDEN', resource: 'web' });
+    await enforce();
+    const batch = [...google.vms.values()].find(v => v.name === 'batch')!;
+    batch.status = 'RUNNING';
+    batch.lastStartTimestamp = '2026-06-01T00:00:00.000Z';
+    google.calls.length = 0;
+    await enforce();
+    expect(google.calls).toHaveLength(1);
+    expect(google.calls[0]).toContain('web');
+  });
+
+  it('does not wait for a stop that Google refused', async () => {
+    const { google, enforce, lift } = setup();
+    google.addVm(PROJECT, 'web');
+    google.fail('instances.stop', { code: 'FORBIDDEN' });
+    await enforce();
+    expect((await lift()).status).toBe('lifted');
+  });
+});
+
 describe('long lists', () => {
   it('follows every page', async () => {
     const vm = (name: string) => ({
@@ -116,10 +211,10 @@ describe('long lists', () => {
   });
 
   it('refuses an endless one', async () => {
-    const clients = createWorkloadClients({
-      request: (async () => ({ nextPageToken: 'n' })) as never,
-    });
+    const request = jest.fn(async () => ({ nextPageToken: 'n' }));
+    const clients = createWorkloadClients({ request: request as never });
     await expect(clients.listInstances(PROJECT)).rejects.toThrow('too long');
+    expect(request).toHaveBeenCalledTimes(20);
   });
 });
 

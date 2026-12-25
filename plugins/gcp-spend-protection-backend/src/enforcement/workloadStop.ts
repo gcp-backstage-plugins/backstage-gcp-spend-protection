@@ -416,9 +416,6 @@ export function createWorkloadStopProvider(
           `${plan.length - within.length} resource(s) above maxResources`,
         );
       }
-      // Everything is saved before the first call.
-      for (const { stop } of within) await records.save(stop);
-
       for (const { stop, service } of within) {
         if (signal.aborted) {
           errors.push('out of time');
@@ -430,6 +427,7 @@ export function createWorkloadStopProvider(
           break;
         }
         const asked = { ...stop, askedAt: deps.now() };
+        // The state before is saved before the call.
         await save(asked, {});
         try {
           if (stop.kind === 'vm') {
