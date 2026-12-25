@@ -620,6 +620,9 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
           let json: unknown;
           if (init.method === 'GET' && url.pathname === P) {
             json = { default_branch: 'main' };
+          } else if (url.pathname === `${P}/repository/branches/main`) {
+            // gcp-core reads the files at this commit and creates the request branch from it.
+            json = { commit: { id: 'base' } };
           } else if (url.pathname === `${P}/repository/commits`) {
             json = { id: 'abc' };
           } else if (url.pathname === `${P}/merge_requests`) {
@@ -642,8 +645,9 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
         s => s.method === 'POST' && s.path === `${P}/merge_requests`,
       )!;
       expect(mr.body.title).toBe('Budget of project-123456: 500 EUR');
-      expect(commit.body.commit_message).toContain(
-        'Budget of project-123456: 500 EUR',
+      // The title, then the line gcp-core adds to prove that a branch is its own (HOW_TO_INTEGRATE.md).
+      expect(commit.body.commit_message).toMatch(
+        /^Budget of project-123456: 500 EUR\n\nGcp-Core-Request: [0-9a-f-]{36}$/,
       );
       expect(mr.body.description).toContain(
         'Monthly budget of project-123456 set to 500 EUR',
