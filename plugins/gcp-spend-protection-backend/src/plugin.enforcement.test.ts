@@ -300,7 +300,7 @@ describeWithPostgres('hard caps of the started plugin', () => {
     expect(res.status).toBe(403);
   });
 
-  it('says a hard cap is not enforced when its provider is not built yet', async () => {
+  it('says a hard cap is not enforced when its provider is not configured', async () => {
     const { server } = await start({ provider: 'gcp-native-spend-cap' });
     expect(
       (await request(server).get(`${BASE}/settings`).set(AUTH)).body

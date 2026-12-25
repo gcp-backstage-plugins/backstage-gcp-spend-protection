@@ -51,6 +51,19 @@ Deviations from the spec that an agent proposes (each with its ADR and a `status
 bind until the operator accepts them; the accepted one moves to the table above as `in force`. Kept outside the
 table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 
+- 2026-12-25 · `enforcement.native-arm-ahead` · The Google spend caps are created as soon as a hard cap is saved, before
+  the crossing (no call pauses a service on demand), without reading the billing export; the plugin's net-cost crossing
+  triggers nothing for this provider (#25). Source: Agent proposal, 2026-12-25. Status: proposed.
+- 2026-12-25 · `enforcement.native-lift-scope` · A lift resumes the paused services only, and holds for them; the caps
+  of the project not reached stay armed (the Budgets API lifts an enforced cap only) (#25). Source: Agent proposal. Status: proposed.
+- 2026-12-25 · `enforcement.native-disarm` · A spend cap no longer wanted (soft cap, another provider, shadow mode,
+  environment, allow-list or label that no longer permits it) is turned into an alerts-only budget by the job, shadow
+  mode included; nothing is deleted (#25). Source: Agent proposal. Status: proposed.
+- 2026-12-25 · `enforcement.native-gitops` · Spend cap budgets are written by API in `mutationMode: gitops` too: they
+  are enforcement, not the project's budget (#25). Source: Agent proposal. Status: proposed.
+- 2026-12-25 · `enforcement.google-allow-list` · The Google providers act only on a project whose environment or id is
+  listed, and never on one carrying the exclusion label (`spend-cap-exempt` by default) (#25, #24). Source: Agent
+  proposal. Status: proposed.
 - 2026-12-06 · `gitops.open-change-request` · In `mutationMode: gitops`, a save made while the project's change request is open waits (state `PENDING`, reason shown) and is proposed once that request is merged or closed; the open request is not updated, because gcp-core's GitOps provider cannot update one. Deviates from #16 ("updated, not duplicated"); ADR 0006, #38. Source: Agent proposal, 2026-12-06. Status: proposed.
 - 2026-12-24 · `alerts.recipients-and-channels-access` · Who may use what `alerts.recipients-and-channels` offers:
   disabling a budget's default recipients needs `gcp.spend.admin.manage`; referring to an existing channel needs what

@@ -1,4 +1,10 @@
-import { buildCostQueries, MAX_RESULT_ROWS, quoteTable } from './queries';
+import {
+  buildCostQueries,
+  buildEnforcementQueries,
+  buildGrossServiceQuery,
+  MAX_RESULT_ROWS,
+  quoteTable,
+} from './queries';
 
 describe('quoteTable', () => {
   it('quotes a validated <project>.<dataset>.<table> in backticks', () => {
@@ -114,3 +120,20 @@ describe('buildCostQueries: top services', () => {
     });
   });
 });
+
+describe('the month of a cap', () => {
+  const table = 'demo-billing-project.billing.export_v1';
+  // 03:00 UTC on 1 December is still November in US Pacific time.
+  const now = new Date('2026-12-01T03:00:00Z');
+
+  it('sums the spend a cap decides on from midnight Pacific time', () => {
+    expect(
+      buildEnforcementQueries({ table, now }).monthToDate.params,
+    ).toEqual({ from: new Date('2026-11-01T07:00:00Z') });
+    expect(
+      buildGrossServiceQuery({ table, now, services: ['AEFD-7695-64FA'] })
+        .params,
+    ).toEqual({ from: new Date('2026-11-01T07:00:00Z') });
+  });
+});
+

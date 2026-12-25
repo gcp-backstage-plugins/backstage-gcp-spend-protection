@@ -1,5 +1,5 @@
 # Reference IAM bindings for the Backstage backend's service account (docs/iam-permissions.md). Adapt in your landing
-# zone; every value is a variable. Enforcement bindings are opt-in (var.enable_enforcement). This file uses the topic of
+# zone; every value is a variable. Enforcement bindings are opt-in (native_spend_cap_project_ids, empty by default). This file uses the topic of
 # pubsub.tf (same module): the budget topic binding below needs it.
 
 variable "backstage_sa_email" {
@@ -141,4 +141,32 @@ resource "google_pubsub_topic_iam_member" "budget_topic_iam" {
   topic    = local.budget_topic_name
   role     = var.budget_topic_iam_role != "" ? var.budget_topic_iam_role : one(google_project_iam_custom_role.budget_topic_iam[*].name)
   member   = each.value
+}
+
+# gcp-native-spend-cap only (docs/iam-permissions.md, Enforcement): empty, the default, grants nothing.
+variable "native_spend_cap_project_ids" {
+  description = "Projects the gcp-native-spend-cap provider may cap: those of enforcement.nativeSpendCap."
+  type        = set(string)
+  default     = []
+}
+
+resource "google_project_iam_custom_role" "native_spend_cap" {
+  for_each    = var.native_spend_cap_project_ids
+  project     = each.value
+  role_id     = "gcpSpendNativeCap"
+  title       = "gcp-spend-protection spend caps"
+  description = "Arm, lift and disarm Google spend cap budgets of this project."
+  permissions = [
+    "billing.resourcebudgets.configureSpendCap",
+    "billing.resourcebudgets.read",
+    "billing.resourcebudgets.write",
+    "resourcemanager.projects.get",
+  ]
+}
+
+resource "google_project_iam_member" "native_spend_cap" {
+  for_each = var.native_spend_cap_project_ids
+  project  = each.value
+  role     = google_project_iam_custom_role.native_spend_cap[each.value].name
+  member   = "serviceAccount:${var.backstage_sa_email}"
 }

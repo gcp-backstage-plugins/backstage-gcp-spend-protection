@@ -53,9 +53,27 @@ export interface ProjectSpend {
       | 'dry_run'
       | 'lifted'
       | 'lift_unconfirmed';
+    /** Google spend caps: the services Google paused. */
+    pausedServices?: string[];
   } | null;
   /** Why a hard cap saved now would never be applied. */
-  hardCapBlocker?: 'environment_unknown' | 'environment_changed';
+  /** Google spend caps not wanted anymore and not proven disarmed, by service name. */
+  armedAtGoogle?: string[];
+  /** Spend caps changed by hand in Google; `googleAmount` null when removed. */
+  changedInGoogle?: Array<{
+    service: string;
+    amount: number;
+    googleAmount: number | null;
+  }>;
+  /** The billing export is not read: an immediate pause cannot be told. */
+  grossUnchecked?: boolean;
+  /** Month-to-date gross cost of the services a spend cap would cover. */
+  serviceGross?: Array<{ service: string; gross: number }>;
+  hardCapBlocker?:
+    | 'environment_unknown'
+    | 'environment_changed'
+    | 'not_allowed'
+    | 'excluded';
   dailySpend: Array<{ date: string; netCost: number }>;
   topServices: Array<{
     serviceId: string;

@@ -82,6 +82,15 @@ describe('view helpers', () => {
   it('says of a cap in force whether it is confirmed', () => {
     const cap = { status: 'enforced' as const };
     expect(capState({ ...base, cap })).toBe('capped');
+    expect(
+      capState({
+        ...base,
+        cap: { status: 'enforced', pausedServices: ['Gemini API'] },
+      }),
+    ).toBe('capped: Gemini API paused');
+    expect(capState({ ...base, armedAtGoogle: ['Gemini API'] })).toBe(
+      'a cap is still armed at Google',
+    );
     expect(capState({ ...base, cap: { status: 'lift_unconfirmed' } })).toBe(
       'lift not confirmed',
     );
@@ -147,6 +156,8 @@ describe('view helpers', () => {
   it('words the hard-cap impact after the enforcement provider (decisions enforcement.native-cap-scope, cloud-run-zero)', () => {
     const native = hardCapImpact('gcp-native-spend-cap', '€250.00');
     expect(native).toMatch(/each eligible service/i);
+    expect(native).toMatch(/gross cost/i);
+    expect(native).toMatch(/keep running and accruing charges/i);
     expect(native).toMatch(/project total is not capped/i);
     expect(hardCapImpact('reversible-workload-stop', '€250.00')).toMatch(
       /scaled to zero/i,
