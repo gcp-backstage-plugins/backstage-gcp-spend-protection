@@ -715,7 +715,8 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           // Lifts under way at a provider (a long shutdown, a start not visible yet) are followed every minute.
           await deps.scheduler.scheduleTask({
             id: FOLLOW_LIFTS_JOB,
-            frequency: { minutes: 1 },
+            // A cron, so nothing runs at start.
+            frequency: { cron: '* * * * *' },
             timeout: { minutes: 5 },
             fn: createLockedTask({
               knex,

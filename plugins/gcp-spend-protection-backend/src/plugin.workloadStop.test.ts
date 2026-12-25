@@ -17,6 +17,7 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
 import request from 'supertest';
+import { createWorkloadClients } from './enforcement/workloadClients';
 import { createSimulatedWorkloadApi } from './enforcement/workloadSimulator';
 import { gcpSpendProtectionPlugin } from './plugin';
 import { createTestDatabase, describeWithPostgres } from './store/testDatabase';
@@ -723,15 +724,10 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
     const { run, lift, google } = await one();
     google.fail('instances.stop');
     await run();
-    await google.http.request({
-      method: 'POST',
-      url: `https://compute.googleapis.com/compute/v1/${
-        [...google.vms.keys()][0]
-      }/stop`,
-      query: { requestId: 'theirs' },
-      target: 'compute',
-      operation: 'instances.stop',
-    });
+    await createWorkloadClients(google.http).stopInstance(
+      [...google.vms.keys()][0],
+      'theirs',
+    );
     google.calls.length = 0;
     await lift();
     expect(google.calls).toEqual([]);

@@ -796,7 +796,7 @@ describe('PolicyDrawer and a workload stop (#24)', () => {
 
   it('says before the cap what would stay up, by reason', async () => {
     const api = fakeApi();
-    api.capPreview = jest.fn(async () => ({
+    jest.mocked(api.capPreview).mockResolvedValue({
       preview: {
         wouldStop: 1,
         wouldStayUp: [
@@ -805,7 +805,7 @@ describe('PolicyDrawer and a workload stop (#24)', () => {
         ],
         partial: true,
       },
-    }));
+    });
     renderDrawer(api, project(), jest.fn(), stop);
     choose('Cap mode', /hard/i);
     expect(
@@ -817,9 +817,7 @@ describe('PolicyDrawer and a workload stop (#24)', () => {
 
   it('says when it could not be checked', async () => {
     const api = fakeApi();
-    api.capPreview = jest.fn(async () => {
-      throw new Error('no');
-    });
+    jest.mocked(api.capPreview).mockRejectedValue(new Error('no'));
     renderDrawer(api, project(), jest.fn(), stop);
     choose('Cap mode', /hard/i);
     expect(
