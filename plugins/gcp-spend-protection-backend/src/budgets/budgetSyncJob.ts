@@ -16,6 +16,7 @@ import { LoggerService } from '@backstage/backend-plugin-api';
 import {
   GcpCoreError,
   GitOpsChangeResult,
+  isGcpCoreError,
 } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import {
   AuditLog,
@@ -76,6 +77,8 @@ import type { NotificationChannelsClient } from './notificationChannelsClient';
 export const BUDGET_SYNC_JOB = 'budget-sync';
 /** In shadow mode, how often the list of what a live write would change is made again. */
 const SHADOW_REFRESH_MS = 24 * 3_600_000;
+/** First segment of the branches this plugin opens in `mutationMode: gitops`. */
+const BRANCH_PREFIX = 'gcp-spend/';
 /** Projects handled per run; the rest wait for the next run. */
 export const BUDGET_SYNC_BATCH = 50;
 const ACTOR = `system:${BUDGET_SYNC_JOB}`;
@@ -1047,6 +1050,23 @@ async function previewWrite(
   }; kept: ${kept.join(', ')}${beside}`;
 }
 
+/**
+ * gcp-core could not delete the branch it created, and its message names it. An error filter replaces a run of 32
+ * characters or more, which `gcp-spend/<project id>-<epoch ms>` is, with `<redacted>` (#119): the prefix and the
+ * project are told apart instead, so that the audit row, the log and the page all say where to look. Any other error is
+ * returned as it is.
+ */
+function branchLeft(error: unknown, projectId: string): unknown {
+  if (!isGcpCoreError(error) || error.details?.branchLeft === undefined) {
+    return error;
+  }
+  return new GcpCoreError(
+    error.code,
+    `the GitOps provider failed and left a branch: look for it, and maybe its change request, under the prefix ${BRANCH_PREFIX} for project ${projectId}`,
+    { reason: 'branch-left', projectId },
+  );
+}
+
 async function syncGitOps(
   deps: RunDeps,
   row: BudgetSyncState,
@@ -1118,7 +1138,9 @@ async function syncGitOps(
             repository,
             baseBranch,
             // One branch per attempt: gcp-core refuses an existing branch.
-            branch: `gcp-spend/${target.projectId}-${deps.now().getTime()}`,
+            branch: `${BRANCH_PREFIX}${target.projectId}-${deps
+              .now()
+              .getTime()}`,
             title: `Budget of ${target.projectId}: ${target.amount} ${target.currency}`,
             description: `Monthly budget of ${target.projectId} set to ${target.amount} ${target.currency} in Backstage (gcp-spend-protection).`,
             mutations: [replaceFileMutation(path, content)],
@@ -1132,7 +1154,7 @@ async function syncGitOps(
           // gcp-core audits the provider's write in its own log (`gcpcore.gitops.change_request.open`, overrides.audit)
           // and throws AuditAfterWriteError when that row fails after the request was opened: the request exists,
           // so it is kept (never opened twice) and the missing row is counted like this plugin's own.
-          if (!isAuditAfterWriteError(e)) throw e;
+          if (!isAuditAfterWriteError(e)) throw branchLeft(e, target.projectId);
           deps.logger.error(
             `gcp-core audit row of the change request of ${target.projectId} not written after it was opened`,
           );

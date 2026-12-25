@@ -544,6 +544,15 @@ request opened by a run that could not record it is named in the backend log (it
 the next attempt, after the retry delay (5 minutes, doubling up to 6 hours: each attempt is counted before it
 writes), opens a new one.
 
+**The file belongs to the plugin**: saving a budget proposes the whole file again, so it proposes to overwrite edits
+made by hand in it. They show as reverted in the diff of the change request: read it before you merge, and keep your own
+settings in your IaC, not in the file.
+
+**A branch left behind**: when a write fails and gcp-core cannot delete the branch it created, the project's state
+(`FAILED`), the backend log and the audit row say to look under the prefix `gcp-spend/` for that project. Look at the
+branches `gcp-spend/<project-id>-…` and at their change requests, if any, and delete what is left. The write is retried
+on a new branch in the meantime.
+
 ## Phase 6. Verify, in shadow mode
 
 - `GET /api/gcp-spend-protection/v1/health` answers `{"status":"ok"}`.
