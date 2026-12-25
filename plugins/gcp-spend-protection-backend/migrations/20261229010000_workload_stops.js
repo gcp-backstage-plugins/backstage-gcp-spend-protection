@@ -1,0 +1,27 @@
+// What `reversible-workload-stop` (issue #24) is about to change, written before each call, and the caps whose lift was
+// asked. New tables only: the previous version runs alongside unchanged.
+exports.up = async function up(knex) {
+  await knex.schema.createTable('spend_workload_caps', t => {
+    t.string('cap_id').primary();
+    t.string('project_id').notNullable();
+    t.timestamp('lift_requested_at', { useTz: true });
+  });
+  await knex.schema.createTable('spend_workload_stops', t => {
+    t.string('cap_id').notNullable();
+    // `projects/<p>/zones/<z>/instances/<i>` or `projects/<p>/locations/<r>/services/<s>`.
+    t.string('resource', 500).notNullable();
+    t.string('project_id').notNullable();
+    t.string('kind').notNullable();
+    t.string('state').notNullable();
+    // The state before, as JSON with its own version number `v`.
+    t.text('before_json').notNullable();
+    t.timestamp('asked_at', { useTz: true });
+    t.timestamp('updated_at', { useTz: true }).notNullable();
+    t.primary(['cap_id', 'resource']);
+  });
+};
+
+exports.down = async function down(knex) {
+  await knex.schema.dropTable('spend_workload_stops');
+  await knex.schema.dropTable('spend_workload_caps');
+};

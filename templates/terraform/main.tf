@@ -1,5 +1,6 @@
 # Reference IAM bindings for the Backstage backend's service account (docs/iam-permissions.md). Adapt in your landing
-# zone; every value is a variable. Enforcement bindings are opt-in (native_spend_cap_project_ids, empty by default). This file uses the topic of
+# zone; every value is a variable. Enforcement bindings are opt-in (native_spend_cap_project_ids,
+# workload_stop_*_project_ids, all empty by default). This file uses the topic of
 # pubsub.tf (same module): the budget topic binding below needs it.
 
 variable "backstage_sa_email" {
@@ -168,5 +169,58 @@ resource "google_project_iam_member" "native_spend_cap" {
   for_each = var.native_spend_cap_project_ids
   project  = each.value
   role     = google_project_iam_custom_role.native_spend_cap[each.value].name
+  member   = "serviceAccount:${var.backstage_sa_email}"
+}
+
+# reversible-workload-stop only: empty, the default, grants nothing. List the projects of
+# enforcement.reversibleWorkloadStop.
+variable "workload_stop_compute_project_ids" {
+  description = "Projects whose Compute Engine VMs the plugin may stop and start."
+  type        = set(string)
+  default     = []
+}
+variable "workload_stop_run_project_ids" {
+  description = "Projects whose Cloud Run services the plugin may scale to zero and back."
+  type        = set(string)
+  default     = []
+}
+
+resource "google_project_iam_custom_role" "workload_stop_compute" {
+  for_each = var.workload_stop_compute_project_ids
+  project  = each.value
+  role_id  = "gcpSpendWorkloadStopCompute"
+  title    = "gcp-spend-protection stop VMs"
+  permissions = [
+    "compute.addresses.list",
+    "compute.instances.get",
+    "compute.instances.list",
+    "compute.instances.start",
+    "compute.instances.stop",
+  ]
+}
+
+resource "google_project_iam_member" "workload_stop_compute" {
+  for_each = var.workload_stop_compute_project_ids
+  project  = each.value
+  role     = google_project_iam_custom_role.workload_stop_compute[each.value].name
+  member   = "serviceAccount:${var.backstage_sa_email}"
+}
+
+resource "google_project_iam_custom_role" "workload_stop_run" {
+  for_each = var.workload_stop_run_project_ids
+  project  = each.value
+  role_id  = "gcpSpendWorkloadStopRun"
+  title    = "gcp-spend-protection scale Cloud Run"
+  permissions = [
+    "run.services.get",
+    "run.services.list",
+    "run.services.update",
+  ]
+}
+
+resource "google_project_iam_member" "workload_stop_run" {
+  for_each = var.workload_stop_run_project_ids
+  project  = each.value
+  role     = google_project_iam_custom_role.workload_stop_run[each.value].name
   member   = "serviceAccount:${var.backstage_sa_email}"
 }

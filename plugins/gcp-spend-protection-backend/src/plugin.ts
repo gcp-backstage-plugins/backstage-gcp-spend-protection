@@ -46,6 +46,13 @@ import {
   reconcileProject,
 } from './enforcement/nativeSpendCap';
 import { createSimulatedSpendCapApi } from './enforcement/spendCapSimulator';
+import { createWorkloadClients } from './enforcement/workloadClients';
+import { createSimulatedWorkloadApi } from './enforcement/workloadSimulator';
+import {
+  createWorkloadStopProvider,
+  workloadStopProblem,
+} from './enforcement/workloadStop';
+import { createWorkloadStopStore } from './store/WorkloadStopStore';
 import { createNativeCapStore } from './store/NativeCapStore';
 import { createWebhookProvider } from './enforcement/webhookProvider';
 import { createCapStore } from './store/CapStore';
@@ -314,6 +321,22 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             budgets: spendCapBudgets,
             records: nativeRecords,
           }),
+          // No `problem`: a configuration that stops nothing must still lift what was stopped.
+          createWorkloadStopProvider({
+            clients: createWorkloadClients(
+              deps.gcpCore.settings.clientsMode === 'google'
+                ? deps.gcpCore.http
+                : createSimulatedWorkloadApi().http,
+            ),
+            records: createWorkloadStopStore(knex),
+            config: () => config?.enforcement.reversibleWorkloadStop,
+            lookup: async projectId =>
+              (await deps.gcpCore.inventory.listProjects()).find(
+                p => p.projectId === projectId,
+              ),
+            logger,
+            now: () => new Date(),
+          }),
           ...added,
         ]);
         const chosen = config?.enforcement.defaultProvider;
@@ -346,6 +369,16 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
         if (chosen === 'gcp-native-spend-cap' && nativeProblem(config)) {
           logger.warn(
             `The gcp-native-spend-cap enforcement provider is not available: ${nativeProblem(
+              config,
+            )}`,
+          );
+        }
+        if (
+          chosen === 'reversible-workload-stop' &&
+          workloadStopProblem(config)
+        ) {
+          logger.warn(
+            `The reversible-workload-stop enforcement provider is not available: ${workloadStopProblem(
               config,
             )}`,
           );

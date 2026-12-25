@@ -5,6 +5,7 @@
  */
 import { z } from 'zod';
 import { NativeSpendCapConfig, nativeSpendCapSchema } from './nativeSpendCap';
+import { WorkloadStopConfig, workloadStopSchema } from './workloadStop';
 import {
   configBoolean,
   configNumber,
@@ -109,6 +110,8 @@ export interface SpendProtectionConfig {
     };
     /** `gcp-native-spend-cap`; absent: the provider is not available. */
     nativeSpendCap?: NativeSpendCapConfig;
+    /** `reversible-workload-stop`; absent: the provider is not available. */
+    reversibleWorkloadStop?: WorkloadStopConfig;
   };
 }
 
@@ -351,6 +354,7 @@ const enforcementKeys = {
   maxCapsPerRun: configNumber(5, { min: 1, int: true }).optional(),
   scheduleCron: z.string().min(1).optional(),
   nativeSpendCap: nativeSpendCapSchema,
+  reversibleWorkloadStop: workloadStopSchema,
 };
 const webhookKeys = {
   url: z.string().url().startsWith('https://').optional(),

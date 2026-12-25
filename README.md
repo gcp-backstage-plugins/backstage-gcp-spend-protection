@@ -32,7 +32,7 @@ burn thousands before that. This plugin compares month-to-date spend with the el
 last 6 and 24 hours against a 28-day robust baseline (**growth**: median/MAD, doubling time), counts a repeated signal
 on its open alert instead of raising another, and lets a project owner set the budget within per-environment
 guardrails. A **reversible hard cap** with a safety margin calls your webhook or your own provider module and can be
-lifted, or arms Google spend caps per service; the workload stop and quota providers are not built yet. Shadow mode by
+lifted, arms Google spend caps per service, or stops VMs and Cloud Run services and restores them. Shadow mode by
 default. Status:
 **pre-alpha** (see [Progress](#progress)).
 
@@ -43,7 +43,7 @@ default. Status:
 | A budget email after the money is spent | A pacing alert when spend runs ahead of the month, a growth alert within hours of an explosion |
 | A ticket to FinOps to change a project budget | Self-service within per-environment ceilings; above them, an exception request with justification |
 | Pub/Sub budget messages several times a day, each one an email | One open alert per project and signal (per crossed threshold for a budget); a repeat is counted on it, and a new one opens only after it resolved (new month, or a quiet period). Shown on the page, not mailed |
-| "Hard caps" that unlink billing and can destroy resources | Reversible caps only, opt-in per environment, with margin, audit and a lift action, through Google spend caps (per service), a webhook or a provider module. Workload stop and quota override are not built yet |
+| "Hard caps" that unlink billing and can destroy resources | Reversible caps only, opt-in per environment, with margin, audit and a lift action, through Google spend caps (per service), a workload stop, a webhook or a provider module |
 
 ![The /gcp-spend page in shadow mode, synthetic data: three projects with month-to-date spend, threshold or environment default, % of threshold, pacing (one WARNING with an open alert), cap mode, 30-day sparkline, top 3 services and budget sync state (a change request awaiting merge, a newer amount waiting for it with its reason, a shadow sync), then the user's pending exception request](docs/assets/gcp-spend-page.png)
 
@@ -81,7 +81,9 @@ What a project owner sees, and what a budget change goes through:
   calls the enforcement provider (`webhook`, `dry-run`, or yours). The page says `(not enforced)` when nothing would.
 - **Google spend caps:** with `gcp-native-spend-cap`, allow-listed projects get one Google cap per listed service
   ahead of time; Google pauses the service, the page says which, and `lift-cap` resumes it.
-- **Not built yet:** deciding a request in the plugin, the workload stop and the quota override.
+- **Workload stop:** with `reversible-workload-stop`, a crossing stops the running VMs and Cloud Run services of an
+  allow-listed project; `lift-cap` restores exactly those.
+- **Not built yet:** deciding a request in the plugin. No quota override: it could not be undone.
 
 What the repository contains, and what it talks to:
 

@@ -503,7 +503,7 @@ A project saved with a **hard** cap asks the plugin to stop its spend once the m
 | `dry-run` | Records and logs the crossing; nothing is stopped |
 | `custom-<name>` | A provider your backend module adds (below); if no module adds it, nothing is capped (the log says so) |
 | `gcp-native-spend-cap` (default) | Arms a Google spend cap on each eligible service you list; Google pauses the service itself (below). Not available until `nativeSpendCap` names services and who may be capped |
-| `reversible-workload-stop` | **Not built yet** (#24): nothing is stopped |
+| `reversible-workload-stop` | Stops the project's running VMs and scales its Cloud Run services to zero; a lift puts back what it stopped (below). Not available until `reversibleWorkloadStop` names resource types and who may be stopped |
 
 The page says `(not enforced)` next to a hard cap, and why in the drawer, whenever a crossing would not stop anything:
 shadow mode, no billing export, simulated gcp-core clients, a provider that is not available or is a dry run, an
@@ -611,6 +611,45 @@ budget, read back within `maxExportAgeHours`; a paused service shows as `capped:
 
 **Stop and ask** before listing a project or an environment. No call of this provider was made against a real billing
 account when it was written: try it on a sandbox project first.
+
+#### Stopping workloads (`reversible-workload-stop`)
+
+```yaml
+  enforcement:
+    defaultProvider: reversible-workload-stop
+    reversibleWorkloadStop:
+      computeEngine: true
+      cloudRunRegions: [europe-west1] # Cloud Run is listed region by region; empty: left alone
+      # Who may be stopped: a project whose environment or id is listed. Both empty: nobody.
+      environments: [dev, sandbox]
+      projects: []
+      excludeLabel: spend-cap-exempt # on a project, a VM or a service: never stopped
+      maxResources: 100 # per attempt; more makes the cap partial, and it is retried
+```
+
+At the crossing (billing export, as for `webhook`), for a project listed now:
+
+- **Compute Engine**: each running VM is stopped (`instances.stop`); disks and reserved addresses stay, and are still
+  billed. A VM is **left running** when it could not be put back as it was: managed instance group (GKE nodes
+  included), Local SSD, Spot, preemptible or other non-standard provisioning, run limit, customer-supplied disk key,
+  external IPv6, or an external IPv4 address that is not reserved
+  ([ephemeral addresses are released on stop](https://docs.cloud.google.com/compute/docs/instances/instance-lifecycle)).
+- **Cloud Run**: each service is set to manual scaling with 0 instances
+  ([manual scaling](https://docs.cloud.google.com/run/docs/configuring/services/manual-scaling)); requests fail until
+  the lift. Jobs and worker pools are not touched.
+- **Quotas** are not overridden: a quota preference cannot be deleted, so it could not be undone.
+- The page says `capped`, with how many resources were left running. A stop that is partial, refused or not read back
+  is `cap not confirmed`, retried, and liftable. When everything running had to be left, it says not enforced.
+- A cap stops what runs at that moment. What is created or started afterwards keeps running, an instance schedule or a
+  deployment pipeline included.
+- **Lift**: starts the VMs and restores the `scaling` block it saved before the stop, only for what this cap stopped.
+  Left as they are, and reported in `spend_enforcement_log`: what was stopped before the cap, started or stopped by
+  somebody since, rescaled, recreated or deleted. A VM may fail to start for lack of capacity or quota in its zone:
+  the lift then stays not confirmed and is asked again.
+- The state before is in `spend_workload_stops`: keep it in the database backups.
+
+**Stop and ask** before listing a project or an environment, and never list production by default. No call of this
+provider was made against a real project when it was written: try it on a sandbox first.
 
 #### Webhook contract
 

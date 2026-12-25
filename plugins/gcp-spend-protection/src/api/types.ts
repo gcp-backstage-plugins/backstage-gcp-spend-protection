@@ -55,6 +55,8 @@ export interface ProjectSpend {
       | 'lift_unconfirmed';
     /** Google spend caps: the services Google paused. */
     pausedServices?: string[];
+    /** Workload stop: resources left running. */
+    keptRunning?: number;
   } | null;
   /** Why a hard cap saved now would never be applied. */
   hardCapBlocker?:

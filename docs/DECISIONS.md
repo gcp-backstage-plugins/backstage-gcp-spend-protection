@@ -64,6 +64,9 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 - 2026-12-25 · `enforcement.google-allow-list` · The Google providers act only on a project whose environment or id is
   listed, and never on one carrying the exclusion label (`spend-cap-exempt` by default) (#25, #24). Source: Agent
   proposal. Status: proposed.
+- 2026-12-25 · `enforcement.workload-stop-excluded` · `reversible-workload-stop` never touches a resource it could not
+  restore exactly, a VM with an ephemeral external address included (most VMs with a public address), and overrides no
+  quota (deviates from spec §5.3 and ADR 0003) (#24). Source: Agent proposal, 2026-12-25. Status: proposed.
 - 2026-12-06 · `gitops.open-change-request` · In `mutationMode: gitops`, a save made while the project's change request is open waits (state `PENDING`, reason shown) and is proposed once that request is merged or closed; the open request is not updated, because gcp-core's GitOps provider cannot update one. Deviates from #16 ("updated, not duplicated"); ADR 0006, #38. Source: Agent proposal, 2026-12-06. Status: proposed.
 - 2026-12-24 · `alerts.recipients-and-channels-access` · Who may use what `alerts.recipients-and-channels` offers:
   disabling a budget's default recipients needs `gcp.spend.admin.manage`; referring to an existing channel needs what
