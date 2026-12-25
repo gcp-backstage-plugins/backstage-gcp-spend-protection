@@ -11,6 +11,7 @@ import { AuthorizeResult } from '@backstage/plugin-permission-common';
 import { catalogServiceMock } from '@backstage/plugin-catalog-node/testUtils';
 import {
   createGcpCoreService,
+  createSimulatedBigQueryReader,
   createSimulatedProjectAccessResolver,
   gcpCoreServiceRef,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
@@ -55,8 +56,10 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     labels?: Record<string, string>;
     inventoryFails?: boolean;
     enforcement?: object;
-    /** A second project the owner configures. */
-    second?: boolean;
+    noProjectNumber?: boolean;
+    account?: string;
+    /** Month-to-date gross cost of Gemini in the billing export; switches the export on. */
+    gross?: number;
   }
 
   async function start(
@@ -73,6 +76,21 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     const logger = mockServices.logger.mock();
     logger.child.mockReturnValue(logger);
     google.numbers.set(PROJECT, String(10 ** 11 + 1));
+    const mails: string[] = [];
+    const inventory = { reads: 0 };
+    const bigQuery = createSimulatedBigQueryReader([
+      {
+        match: /gross_cost/,
+        rows: () => [
+          { project_id: PROJECT, service_id: GEMINI, gross_cost: now.gross },
+        ],
+      },
+      { match: /month_to_date_net_cost/, rows: () => [] },
+      {
+        match: /MAX\(export_time\)/,
+        rows: () => [{ export_time: new Date().toISOString() }],
+      },
+    ]);
     const { server } = await startTestBackend({
       features: [
         gcpSpendProtectionPlugin,
@@ -110,6 +128,7 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
                 value: {
                   id: 'test',
                   listProjects: async () => {
+                    inventory.reads++;
                     if (now.inventoryFails) throw new Error('down');
                     return [
                       {
@@ -117,8 +136,10 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
                         displayName: 'Project',
                         environment: now.environment ?? 'dev',
                         labels: now.labels ?? {},
-                        billingAccountId: ACCOUNT,
-                        projectNumber: String(10 ** 11 + 1),
+                        billingAccountId: now.account ?? ACCOUNT,
+                        ...(now.noProjectNumber
+                          ? {}
+                          : { projectNumber: String(10 ** 11 + 1) }),
                       },
                       {
                         projectId: 'demo-project-002',
@@ -132,6 +153,15 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
                 },
               },
               http: { value: google.http },
+              clients: { value: { ...core.clients, bigQuery } },
+              notifications: {
+                value: {
+                  send: async (m: { text: string }) => {
+                    mails.push(m.text);
+                    return { status: 'sent' };
+                  },
+                },
+              },
               settings: {
                 value: {
                   ...core.settings,
@@ -151,6 +181,15 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
               mode: options.mode ?? 'active',
               mutationMode: 'gitops',
               currency: 'EUR',
+              notifications: { finopsRecipients: ['finops@example.com'] },
+              ...(options.gross === undefined
+                ? {}
+                : {
+                    billingExport: {
+                      enabled: true,
+                      bigqueryTable: 'demo-billing-project.billing.export_v1',
+                    },
+                  }),
               environments: {
                 dev: {
                   maxSelfServiceThreshold: 5000,
@@ -225,7 +264,24 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
         .post(`${BASE}/projects/${PROJECT}/lift-cap`)
         .set(AUTH)
         .send({});
-    return { server, run, save, view, lift, google, now, logger };
+    const restore = () =>
+      request(server)
+        .post(`${BASE}/projects/${PROJECT}/restore-cap-amount`)
+        .set(AUTH)
+        .send({});
+    return {
+      server,
+      run,
+      save,
+      view,
+      lift,
+      restore,
+      google,
+      now,
+      logger,
+      mails,
+      inventory,
+    };
   }
 
   const budgetsOf = (google: ReturnType<typeof createSimulatedSpendCapApi>) =>
@@ -348,28 +404,6 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     await Promise.all([one.run(), two.run()]);
     await one.run();
     expect(budgetsOf(google)).toHaveLength(2);
-  });
-
-  it('leaves a budget changed by hand until the policy is saved again', async () => {
-    const { run, save, view, google } = await start();
-    await save();
-    await run();
-    const [first] = [...google.budgets.values()];
-    first.amount.specifiedAmount!.units = '50';
-    google.budgets.delete([...google.budgets.keys()][1]);
-    await run();
-    await run();
-    expect(writes(google)).toHaveLength(2);
-    expect((await view()).hardCap).toEqual({
-      enforced: false,
-      reason: 'by_hand',
-    });
-    await save(500);
-    await run();
-    expect(budgetsOf(google).map(b => [b.amount, b.state])).toEqual([
-      ['600', 'CONFIGURED'],
-      ['600', 'CONFIGURED'],
-    ]);
   });
 
   it.each([
@@ -565,5 +599,442 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
       enforced: false,
       reason: 'not_armed',
     });
+  });
+
+  describe('a lift holds for its month, whatever happens in between', () => {
+    type App = Awaited<ReturnType<typeof start>>;
+    const BASE_OPTIONS: Options = {};
+    /** What happens to the project between the lift and the next run, then goes back. */
+    const EVENTS: Array<
+      [string, Options, ((app: App) => Promise<void>) | undefined]
+    > = [
+      ['the policy soft then hard', {}, app => app.save(500, 'SOFT')],
+      ['shadow mode and back', { mode: 'shadow' }, undefined],
+      [
+        'the allow-list and back',
+        { native: { services: [GEMINI, RUN], environments: ['other'] } },
+        undefined,
+      ],
+      [
+        'the exclusion label and back',
+        { labels: { 'spend-cap-exempt': '' } },
+        undefined,
+      ],
+      ['the environment and back', { environment: 'prod' }, undefined],
+      ['another provider and back', { provider: 'dry-run' }, undefined],
+      ['a restart', {}, undefined],
+    ];
+
+    async function liftedThen(
+      options: Options,
+      action: ((app: App) => Promise<void>) | undefined,
+      state: 'same month' | 'month after the cap' | 'raised' | 'next month',
+    ) {
+      const google = createSimulatedSpendCapApi();
+      const first = await start(google, BASE_OPTIONS);
+      await first.save();
+      await first.run();
+      google.spend(PROJECT, GEMINI, 700);
+      await first.run();
+      expect((await first.lift()).status).toBe(200);
+      await first.run();
+      if (state === 'month after the cap') {
+        // The cap was of an earlier month; the lift is of this one.
+        await knex('spend_caps').update({ period_key: '2000-01' });
+      }
+      const during = await start(google, options);
+      await action?.(during);
+      await during.run();
+      if (state === 'next month') {
+        google.nextMonth();
+        google.spend(PROJECT, GEMINI, 700);
+        await knex('spend_native_caps').update({ lift_period: '2000-01' });
+      }
+      const back = await start(google, BASE_OPTIONS);
+      await back.save(state === 'raised' ? 600 : 500);
+      await back.run();
+      await back.run();
+      const gemini = [...google.budgets.values()]
+        .filter(
+          (b: any) =>
+            b.spendCap && b.budgetFilter.services[0].endsWith(GEMINI),
+        )
+        .map((b: any) => [
+          b.amount.specifiedAmount.units,
+          b.spendCap.outputState,
+        ]);
+      return { gemini, view: await back.view() };
+    }
+
+    it.each(EVENTS)(
+      '%s: not paused again in the month of the lift',
+      async (_n, options, action) => {
+        for (const state of ['same month', 'month after the cap'] as const) {
+          await knex('spend_native_caps').del();
+          await knex('spend_caps').del();
+          await knex('spend_project_policies').del();
+          const { gemini, view } = await liftedThen(options, action, state);
+          expect(
+            gemini.filter(([, s]) => s !== 'AWAITING_NEXT_PERIOD'),
+          ).toEqual([]);
+          expect(view.policy.isCapped).toBe(false);
+        }
+      },
+    );
+
+    it.each(EVENTS)(
+      '%s: armed again once the amount is raised',
+      async (_n, options, action) => {
+        const { gemini } = await liftedThen(options, action, 'raised');
+        expect(gemini).toEqual([['720', 'CONFIGURED']]);
+      },
+    );
+
+    it.each(EVENTS)(
+      '%s: armed again the next month',
+      async (_n, options, action) => {
+        const { gemini } = await liftedThen(options, action, 'next month');
+        expect(gemini).toEqual([['600', 'ENFORCED']]);
+      },
+    );
+  });
+
+  it('a lift made in the Google console holds like one of the page', async () => {
+    const { run, save, google } = await start();
+    await save();
+    await run();
+    google.spend(PROJECT, GEMINI, 700);
+    await run();
+    const budget: any = [...google.budgets.values()][0];
+    budget.spendCap.outputState = 'AWAITING_NEXT_PERIOD';
+    await run();
+    await save(500, 'SOFT');
+    await run();
+    await save();
+    await run();
+    expect(budgetsOf(google).filter(b => b.state === 'ENFORCED')).toEqual([]);
+  });
+
+  it('keeps an amount changed by hand, shows both, and restores on demand', async () => {
+    const { run, save, view, restore, google } = await start();
+    await save();
+    await run();
+    const [first] = [...google.budgets.values()];
+    first.amount.specifiedAmount!.units = '50';
+    google.budgets.delete([...google.budgets.keys()][1]);
+    await run();
+    await save(500);
+    await run();
+    expect(writes(google)).toHaveLength(2);
+    expect(await view()).toMatchObject({
+      hardCap: { enforced: false, reason: 'by_hand' },
+      changedInGoogle: [
+        { service: 'Cloud Run', amount: 600, googleAmount: null },
+        { service: 'Gemini API', amount: 600, googleAmount: 50 },
+      ],
+    });
+    expect((await restore()).status).toBe(200);
+    expect(budgetsOf(google).map(b => [b.amount, b.state])).toEqual([
+      ['600', 'CONFIGURED'],
+      ['600', 'CONFIGURED'],
+    ]);
+    expect((await view()).hardCap).toEqual({ enforced: true });
+  });
+
+  it('a save that changes the amount replaces the hand-made one', async () => {
+    const { run, save, google } = await start();
+    await save();
+    await run();
+    [...google.budgets.values()][0].amount.specifiedAmount!.units = '50';
+    await run();
+    await save(600);
+    await run();
+    expect(budgetsOf(google).map(b => b.amount)).toEqual(['720', '720']);
+  });
+
+  it.each([
+    ['soft', undefined],
+    ['shadow mode', { mode: 'shadow' }],
+  ])(
+    'disarms a budget changed by hand when the policy is %s',
+    async (_n, options) => {
+      const google = createSimulatedSpendCapApi();
+      const app = await start(google);
+      await app.save();
+      await app.run();
+      [...google.budgets.values()][0].amount.specifiedAmount!.units = '50';
+      await app.run();
+      const after = await start(google, options);
+      if (!options) await after.save(500, 'SOFT');
+      await after.run();
+      expect(budgetsOf(google).map(b => b.state)).toEqual([
+        'alerts-only',
+        'alerts-only',
+      ]);
+      expect((await after.view()).armedAtGoogle).toBeUndefined();
+    },
+  );
+
+  it('does not read a missing project number as a change by hand', async () => {
+    const { run, save, view, google, now } = await start();
+    await save();
+    await run();
+    now.noProjectNumber = true;
+    await run();
+    expect((await view()).hardCap).toEqual({ enforced: true });
+    expect(writes(google)).toHaveLength(2);
+  });
+
+  it('says a cap is still armed until it is proven disarmed, and tells FinOps once', async () => {
+    const { run, save, view, google, mails } = await start();
+    await save();
+    await run();
+    await save(500, 'SOFT');
+    // Before any run.
+    expect((await view()).armedAtGoogle).toEqual(['Cloud Run', 'Gemini API']);
+    google.fail('budgets.patch', { times: 4 });
+    await run();
+    await run();
+    expect((await view()).armedAtGoogle).toEqual(['Cloud Run', 'Gemini API']);
+    expect(mails.filter(m => /still armed at Google/.test(m))).toHaveLength(1);
+    expect(
+      await knex('spend_audit_log').where('action', 'cap.native.still_armed'),
+    ).toHaveLength(1);
+    await run();
+    expect((await view()).armedAtGoogle).toBeUndefined();
+  });
+
+  it('a service that cannot be armed hides no pause, and the pause is mailed once', async () => {
+    const { run, save, view, google, mails } = await start();
+    google.broken.add(RUN);
+    await save();
+    await run();
+    google.spend(PROJECT, GEMINI, 700);
+    await run();
+    await run();
+    expect(await view()).toMatchObject({
+      policy: { isCapped: true },
+      cap: { status: 'enforced', pausedServices: ['Gemini API'] },
+    });
+    expect(mails.filter(m => /Gemini API paused/.test(m))).toHaveLength(1);
+  });
+
+  it('creates no second budget while a lost creation is not listed yet', async () => {
+    const { run, save, view, google } = await start(
+      createSimulatedSpendCapApi(),
+      { native: { services: [GEMINI], environments: ['dev'] } },
+    );
+    await save();
+    google.fail('budgets.create', { after: true });
+    await run();
+    const [late] = google.budgets.keys();
+    google.unlisted.add(late);
+    await run();
+    await run();
+    expect(google.budgets.size).toBe(1);
+    google.unlisted.clear();
+    await run();
+    expect(google.budgets.size).toBe(1);
+    expect((await view()).hardCap).toEqual({ enforced: true });
+  });
+
+  it('disarms the one that shows up after a second was created', async () => {
+    const { run, save, google } = await start(createSimulatedSpendCapApi(), {
+      native: { services: [GEMINI], environments: ['dev'] },
+    });
+    await save();
+    google.fail('budgets.create', { after: true });
+    await run();
+    const [late] = google.budgets.keys();
+    google.unlisted.add(late);
+    for (let i = 0; i < 4; i++) await run();
+    expect(google.budgets.size).toBe(2);
+    google.unlisted.clear();
+    await run();
+    await run();
+    expect(budgetsOf(google).map(b => b.state).sort()).toEqual([
+      'CONFIGURED',
+      'alerts-only',
+    ]);
+  });
+
+  it('a project whose creations fail leaves maxCapsPerRun to the others', async () => {
+    const { run, save, google } = await start(createSimulatedSpendCapApi(), {
+      enforcement: { maxCapsPerRun: 1 },
+    });
+    google.refused.add(PROJECT);
+    await save();
+    await save(500, 'HARD', 'demo-project-002');
+    await run();
+    expect(budgetsOf(google)).toHaveLength(2);
+  });
+
+  it('moves the caps to the new billing account, disarming the old ones', async () => {
+    const { run, save, google, now } = await start();
+    await save();
+    await run();
+    now.account = '111111-111111-111111';
+    await run();
+    expect(
+      [...google.budgets.values()].map((b: any) => [
+        b.name.split('/')[1],
+        !!b.spendCap,
+      ]),
+    ).toEqual([
+      [ACCOUNT, false],
+      [ACCOUNT, false],
+      ['111111-111111-111111', true],
+      ['111111-111111-111111', true],
+    ]);
+  });
+
+  it('never arms below what was asked, nor at zero', async () => {
+    const { run, save, google } = await start();
+    await save(0.0025);
+    await run();
+    expect(budgetsOf(google).map(b => b.amount)).toEqual(['1', '1']);
+    await save(500.001);
+    await run();
+    const amount: any = [...google.budgets.values()][0].amount;
+    expect(amount.specifiedAmount).toMatchObject({
+      units: '600',
+      nanos: 10_000_000,
+    });
+  });
+
+  it('reads the inventory once per run', async () => {
+    const { run, save, inventory } = await start();
+    await save();
+    await save(500, 'HARD', 'demo-project-002');
+    await run();
+    inventory.reads = 0;
+    await run();
+    expect(inventory.reads).toBe(1);
+  });
+
+  it('gives the gross cost of a service, to warn of an immediate pause', async () => {
+    const { run, save, view } = await start(createSimulatedSpendCapApi(), {
+      gross: 650,
+    });
+    await save();
+    await run();
+    expect((await view()).serviceGross).toEqual([
+      { service: 'Gemini API', gross: 650 },
+    ]);
+  });
+
+  it('holds the project after a lift of a cap of another provider', async () => {
+    const { run, save, google } = await start();
+    await save();
+    const now = new Date();
+    await knex('spend_caps').insert({
+      id: 'other',
+      project_id: PROJECT,
+      period_key: now.toISOString().slice(0, 7),
+      cap_amount: 600,
+      monthly_threshold: 500,
+      margin_pct: 20,
+      current_spend: 700,
+      currency: 'EUR',
+      provider: 'webhook',
+      status: 'lifted',
+      shadow: false,
+      attempts: 1,
+      created_at: now,
+      updated_at: now,
+      lifted_at: now,
+    });
+    await run();
+    expect(writes(google)).toEqual([]);
+  });
+
+  it.each(['the page', 'the Google console'])(
+    'holds a lift made on %s with no run before the policy goes soft and back',
+    async where => {
+      const { run, save, lift, google } = await start();
+      await save();
+      await run();
+      google.spend(PROJECT, GEMINI, 700);
+      await run();
+      const inConsole = () => {
+        const budget: any = [...google.budgets.values()][0];
+        budget.spendCap.outputState = 'AWAITING_NEXT_PERIOD';
+        return Promise.resolve({ status: 200 });
+      };
+      const done = await (where === 'the page' ? lift() : inConsole());
+      expect(done.status).toBe(200);
+      await save(500, 'SOFT');
+      await run();
+      await save();
+      await run();
+      expect(budgetsOf(google).filter(b => b.state === 'ENFORCED')).toEqual([]);
+    },
+  );
+
+  it('a lift after Google ended the month also disarms what would pause again', async () => {
+    const { run, save, lift, google } = await start();
+    await save();
+    await run();
+    google.spend(PROJECT, GEMINI, 700);
+    await run();
+    google.nextMonth();
+    expect((await lift()).status).toBe(200);
+    await run();
+    google.spend(PROJECT, GEMINI, 700);
+    expect(budgetsOf(google).filter(b => b.state === 'ENFORCED')).toEqual([]);
+  });
+
+  it('a month Google ended by itself is no lift', async () => {
+    const { run, save, google } = await start();
+    await save();
+    await run();
+    google.spend(PROJECT, GEMINI, 700);
+    await run();
+    google.nextMonth();
+    await run();
+    const [record] = await knex('spend_caps');
+    expect([record.status, record.lifted_at]).toEqual(['lifted', null]);
+  });
+
+  it('a lift waits for the run that arms the project', async () => {
+    const { run, save, lift, google } = await start();
+    await save();
+    const gate = google.hold('budgets.create');
+    const running = run();
+    await gate.reached;
+    const answer = await lift();
+    gate.release();
+    await running;
+    expect([answer.status, answer.body.error.code]).toEqual([409, 'CAP_BUSY']);
+  });
+
+  it('amends a cap while the inventory gives no project number', async () => {
+    const { run, save, google, now } = await start();
+    await save();
+    await run();
+    now.noProjectNumber = true;
+    await save(600);
+    await run();
+    expect(budgetsOf(google).map(b => b.amount)).toEqual(['720', '720']);
+  });
+
+  it('cannot judge an unlisted budget without the project number', async () => {
+    const { run, save, view, google, now } = await start();
+    await save();
+    await run();
+    now.noProjectNumber = true;
+    for (const name of google.budgets.keys()) google.unlisted.add(name);
+    await run();
+    expect((await view()).changedInGoogle).toBeUndefined();
+  });
+
+  it('asks a refused creation again at the next run', async () => {
+    const { run, save, google } = await start();
+    google.refused.add(PROJECT);
+    await save();
+    await run();
+    google.refused.clear();
+    await run();
+    expect(budgetsOf(google)).toHaveLength(2);
   });
 });

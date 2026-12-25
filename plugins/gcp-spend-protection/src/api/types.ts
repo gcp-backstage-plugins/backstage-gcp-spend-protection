@@ -59,6 +59,16 @@ export interface ProjectSpend {
     keptRunning?: number;
   } | null;
   /** Why a hard cap saved now would never be applied. */
+  /** Google spend caps not wanted anymore and not proven disarmed, by service name. */
+  armedAtGoogle?: string[];
+  /** Spend caps changed by hand in Google; `googleAmount` null when removed. */
+  changedInGoogle?: Array<{
+    service: string;
+    amount: number;
+    googleAmount: number | null;
+  }>;
+  /** Month-to-date gross cost of the services a spend cap would cover. */
+  serviceGross?: Array<{ service: string; gross: number }>;
   hardCapBlocker?:
     | 'environment_unknown'
     | 'environment_changed'

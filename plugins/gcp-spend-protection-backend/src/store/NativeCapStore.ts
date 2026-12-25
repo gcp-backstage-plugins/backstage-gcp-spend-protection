@@ -4,14 +4,15 @@ import { Knex } from 'knex';
 /**
  * `creating`: the call was about to be made, or its answer was lost. `disarmed`: turned back into an alerts-only
  * budget. `by_hand`: somebody changed or removed it; left alone until the policy is saved again. `dry_run`: shadow mode
- * recorded that it would be created.
+ * recorded that it would be created. `refused`: Google refused to create it.
  */
 export type NativeCapState =
   | 'creating'
   | 'armed'
   | 'disarmed'
   | 'by_hand'
-  | 'dry_run';
+  | 'dry_run'
+  | 'refused';
 
 export interface NativeCap {
   projectId: string;
@@ -26,6 +27,11 @@ export interface NativeCap {
   checkedAt: Date | null;
   /** When the plugin last changed what it wants of the budget: a later policy save re-arms one changed by hand. */
   updatedAt: Date;
+  /** The amount read in Google, when the budget is a spend cap. */
+  googleAmount?: number | null;
+  liftAmount?: number | null;
+  liftPeriod?: string | null;
+  lostRuns?: number;
 }
 
 export interface NativeCapStore {
@@ -51,6 +57,11 @@ export function createNativeCapStore(knex: Knex): NativeCapStore {
         outputState: r.output_state,
         checkedAt: r.checked_at ? new Date(r.checked_at) : null,
         updatedAt: new Date(r.updated_at),
+        googleAmount:
+          r.google_amount === null ? null : Number(r.google_amount),
+        liftAmount: r.lift_amount === null ? null : Number(r.lift_amount),
+        liftPeriod: r.lift_period,
+        lostRuns: r.lost_runs,
       }));
     },
     async save(cap) {
@@ -66,6 +77,10 @@ export function createNativeCapStore(knex: Knex): NativeCapStore {
           output_state: cap.outputState,
           checked_at: cap.checkedAt,
           updated_at: cap.updatedAt,
+          google_amount: cap.googleAmount ?? null,
+          lift_amount: cap.liftAmount ?? null,
+          lift_period: cap.liftPeriod ?? null,
+          lost_runs: cap.lostRuns ?? 0,
         })
         .onConflict(['project_id', 'service_id'])
         .merge();
