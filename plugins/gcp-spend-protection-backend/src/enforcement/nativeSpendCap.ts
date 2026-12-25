@@ -792,7 +792,8 @@ export async function reconcileProject(
     await mail(
       deps,
       projectId,
-      `Google spend cap reached, ${paused
+      // Once each, whatever the number of its budgets.
+      `Google spend cap reached, ${[...new Set(paused)]
         .map(serviceName)
         .join(', ')} paused.`,
     );

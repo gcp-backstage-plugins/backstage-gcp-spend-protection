@@ -1307,6 +1307,8 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     await run();
     expect((await view()).policy.isCapped).toBe(true);
     expect(mails.some(m => /Gemini API.*paused/.test(m))).toBe(true);
+    // Two budgets of one service: the service is named once.
+    expect(mails.filter(m => /Gemini API, Gemini API/.test(m))).toEqual([]);
   });
 
   it('after one service is lifted, says the other is still armed', async () => {
