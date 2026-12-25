@@ -28,8 +28,10 @@ import { runSpendScan, SPEND_SCAN_JOB } from './billing/spendScan';
 import { createLockedTask } from './jobs/lockedTask';
 import {
   DEFAULT_ENFORCE_CRON,
+  capAmountOf,
   ENFORCE_JOB,
   liftProjectCap,
+  restoreSpendCaps,
   runEnforcement,
 } from './enforcement/enforceJob';
 import {
@@ -37,6 +39,16 @@ import {
   createProviderRegistry,
 } from './enforcement/providers';
 import { createEnforcementView } from './enforcement/view';
+import {
+  createNativeSpendCapProvider,
+  InventoryProject,
+  NativeDeps,
+  armedAmount,
+  nativeProblem,
+  reconcileProject,
+} from './enforcement/nativeSpendCap';
+import { createSimulatedSpendCapApi } from './enforcement/spendCapSimulator';
+import { createNativeCapStore } from './store/NativeCapStore';
 import { createWebhookProvider } from './enforcement/webhookProvider';
 import { createCapStore } from './store/CapStore';
 import { createOidcVerifier } from './pubsub/oidcVerifier';
@@ -176,6 +188,17 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             const who = await identity.resolve(credentials);
             return { email: who.email, groups: who.userGroups };
           },
+          async actor(req) {
+            const credentials = await httpAuth.credentials(req, {
+              allow: ['user'],
+            });
+            try {
+              return { email: (await identity.resolve(credentials)).email };
+            } catch (e) {
+              logger.warn(`identity not resolved: ${errorSummary(e)}`);
+              return { email: credentials.principal.userEntityRef };
+            }
+          },
           async isAllowed(req, permission) {
             const credentials = await httpAuth.credentials(req, {
               allow: ['user'],
@@ -289,9 +312,45 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
         const webhook = createWebhookProvider(
           config?.enforcement.webhook ?? {},
         );
+        // An empty inventory is one that could not be read: no project is "gone" for it.
+        const listInventory = async () => {
+          const found = await deps.gcpCore.inventory.listProjects();
+          if (!found.length) throw new Error('the inventory lists no project');
+          return found;
+        };
+        const installationLabel = async () =>
+          installationOf(
+            await createChannelStore(knex).installationSecret(),
+            deps.config.getOptionalString('backend.baseUrl') ?? '',
+          ).label;
+        // Spend cap budgets: a simulated API with simulated clients, never the threshold budgets' twin.
+        const spendCapBudgets = createGoogleBudgetsClient({
+          http:
+            deps.gcpCore.settings.clientsMode === 'google'
+              ? deps.gcpCore.http
+              : createSimulatedSpendCapApi().http,
+        });
+        const nativeRecords = createNativeCapStore(knex);
         const providers = createProviderRegistry([
           createDryRunProvider(logger),
           webhook,
+          createNativeSpendCapProvider({
+            budgets: spendCapBudgets,
+            records: nativeRecords,
+            capAmount: async projectId => {
+              const policy = await store.getPolicy(projectId);
+              const amount = policy ? capAmountOf(policy) : null;
+              return amount === null
+                ? null
+                : armedAmount(amount, policy!.currency);
+            },
+            installation: installationLabel,
+            account: async projectId =>
+              (await listInventory()).find(
+                p => p.projectId === projectId,
+              )?.billingAccountId ?? config?.billingAccountId,
+            now: () => new Date(),
+          }),
           ...added,
         ]);
         const chosen = config?.enforcement.defaultProvider;
@@ -321,21 +380,43 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
         const capShadowMode =
           config?.mode !== 'active' || deps.gcpCore.settings.shadowMode;
         const simulatedSpend = deps.gcpCore.settings.clientsMode !== 'google';
+        if (chosen === 'gcp-native-spend-cap' && nativeProblem(config)) {
+          logger.warn(
+            `The gcp-native-spend-cap enforcement provider is not available: ${nativeProblem(
+              config,
+            )}`,
+          );
+        }
+        const native: NativeDeps = {
+          budgets: spendCapBudgets,
+          records: nativeRecords,
+          caps,
+          store,
+          config,
+          shadowMode: capShadowMode,
+          lookup: async (projectId): Promise<InventoryProject | undefined> =>
+            (await listInventory()).find(p => p.projectId === projectId),
+          installation: installationLabel,
+          audit,
+          notifications: deps.gcpCore.notifications,
+          recipients: config?.notifications.finopsRecipients ?? [],
+          logger,
+          now: () => new Date(),
+        };
         // gcp-core copies its whole inventory at each read: one request, or one run of the job, reads it once.
-        const readEnvironments = () => {
-          let snapshot: Promise<Map<string, string | undefined>> | undefined;
+        const readProjects = () => {
+          let snapshot: Promise<Map<string, InventoryProject>> | undefined;
           return async (projectId: string) => {
-            snapshot ??= deps.gcpCore.inventory
-              .listProjects()
-              .then(
-                found => new Map(found.map(p => [p.projectId, p.environment])),
-              );
+            snapshot ??= listInventory().then(
+              found => new Map(found.map(p => [p.projectId, p])),
+            );
             return (await snapshot).get(projectId);
           };
         };
         const enforcement = {
           ...createEnforcementView({
-            readEnvironments,
+            readProjects,
+            nativeRecords,
             logger,
             store,
             caps,
@@ -345,6 +426,20 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             simulatedSpend,
             now: () => new Date(),
           }),
+          restoreAmount: async (projectId: string, actor: string) => {
+            await audit.append({
+              actor,
+              action: 'cap.native.restore',
+              target: projectId,
+              dryRun: capShadowMode,
+              details: {},
+            });
+            return restoreSpendCaps(
+              { knex, store, native },
+              projectId,
+              capAmountOf,
+            );
+          },
           lift: (options: {
             projectId: string;
             actor: string;
@@ -362,6 +457,13 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                 now: () => new Date(),
                 notifications: deps.gcpCore.notifications,
                 recipients: config?.notifications.finopsRecipients ?? [],
+                observe: async projectId =>
+                  (
+                    await reconcileProject(native, projectId, {
+                      capAmount: capAmountOf,
+                      observe: true,
+                    })
+                  ).reason !== 'read_failed',
               },
               options,
             ),
@@ -587,7 +689,15 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                   shadowMode: capShadowMode,
                   simulatedSpend,
                   audit,
-                  environmentOf: readEnvironments(),
+                  // One inventory read for the whole run, both kinds of caps.
+                  ...(() => {
+                    const readProject = readProjects();
+                    return {
+                      environmentOf: async (projectId: string) =>
+                        (await readProject(projectId))?.environment,
+                      native: { ...native, lookup: readProject },
+                    };
+                  })(),
                   notifications: deps.gcpCore.notifications,
                   recipients: config.notifications.finopsRecipients,
                   logger,

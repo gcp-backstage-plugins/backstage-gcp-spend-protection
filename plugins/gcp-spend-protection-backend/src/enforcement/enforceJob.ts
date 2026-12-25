@@ -21,8 +21,9 @@ import {
   environmentGate,
   GCP_SPEND_PROTECTION_PLUGIN_ID,
   hardCapAmount,
-  monthProgress,
+  billingMonth,
   planCap,
+  SPEND_CAP_SERVICES,
   SpendProtectionConfig,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import type {
@@ -32,12 +33,23 @@ import type {
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-node';
 import { randomUUID } from 'node:crypto';
 import { Knex } from 'knex';
-import { buildEnforcementQueries, MAX_RESULT_ROWS } from '../billing/queries';
+import {
+  buildEnforcementQueries,
+  buildGrossServiceQuery,
+  MAX_RESULT_ROWS,
+} from '../billing/queries';
 import type { Cap, CapStore } from '../store/CapStore';
 import { retryDelayMs } from '../store/OutboxStore';
 import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
 import { errorSummary } from '../util/errorSummary';
 import { shadowWriteKeepingWrites } from '../util/shadowWriteKeepingWrites';
+import {
+  NATIVE_CHECK_KEY,
+  NATIVE_PROVIDER,
+  NativeDeps,
+  NativeReason,
+  reconcileProject,
+} from './nativeSpendCap';
 import { availableProvider, ProviderRegistry } from './providers';
 import { MAX_PRE_STATE_BYTES } from './webhookProvider';
 
@@ -67,7 +79,12 @@ export interface EnforcementDeps {
   knex: Knex;
   store: Pick<
     SpendStore,
-    'listPolicies' | 'getPolicy' | 'setState' | 'startJobRun' | 'finishJobRun'
+    | 'listPolicies'
+    | 'getPolicy'
+    | 'getState'
+    | 'setState'
+    | 'startJobRun'
+    | 'finishJobRun'
   >;
   caps: CapStore;
   bigQuery: Pick<BigQueryReader, 'query'>;
@@ -85,6 +102,8 @@ export interface EnforcementDeps {
   now: () => Date;
   /** The environment of a project as gcp-core's inventory says now; undefined when it does not. */
   environmentOf: (projectId: string) => Promise<string | undefined>;
+  /** The Google spend caps (issue #25); absent in the unit tests of the other providers. */
+  native?: NativeDeps;
   /** Tests only. */
   providerTimeoutMs?: number;
   /** Tests only: the wait between two tries of a late answer. */
@@ -448,11 +467,14 @@ async function retryLifts(deps: EnforcementDeps): Promise<number> {
         );
         if (!cap || !due(cap)) return;
         retried.count++;
-        const policy = await deps.store.getPolicy(cap.projectId);
+        const amountNow = await deps.store.getPolicy(cap.projectId).then(
+          policy => (policy ? capAmountOf(policy) : null),
+          () => null,
+        );
         await liftOne(deps, cap, {
           actor: cap.liftRequestedBy ?? ACTOR,
           auditActor: ACTOR,
-          amountNow: policy ? capAmountOf(policy) : null,
+          amountNow,
         });
       });
     } catch (e) {
@@ -466,12 +488,248 @@ async function retryLifts(deps: EnforcementDeps): Promise<number> {
   return retried.count;
 }
 
+/** At most `max` projects armed or amended in one run; a write that fails counts for nothing. */
+function armingCeiling(max: number) {
+  let armed = 0;
+  return {
+    forOneProject() {
+      let counted = false;
+      return {
+        full: () => !counted && armed >= max,
+        used() {
+          if (!counted) armed++;
+          counted = true;
+        },
+      };
+    },
+  };
+}
+
+export interface StoredNativeCheck {
+  checkedAt: string;
+  projects: Record<string, NativeReason>;
+  /** Services of each project not wanted anymore and not proven disarmed. */
+  stillArmed?: Record<string, string[]>;
+  /** Month-to-date gross cost of the services a spend cap covers, from the billing export. */
+  gross?: Record<string, Record<string, number>>;
+}
+
+/**
+ * Arms, amends, disarms and reads the Google spend caps of every project with a hard cap or with a cap armed before.
+ * Needs no billing export: Google measures the spend itself. `maxCapsPerRun` bounds the projects armed or amended.
+ */
+async function runNativeCaps(deps: EnforcementDeps): Promise<void> {
+  const { native, config, logger } = deps;
+  if (!native) return;
+  const rows = await native.records.list();
+  const hard =
+    config.enforcement.defaultProvider === NATIVE_PROVIDER
+      ? (await deps.store.listPolicies()).filter(p => p.capMode === 'HARD')
+      : [];
+  const projects = new Set([
+    ...hard.map(p => p.projectId),
+    ...rows.map(r => r.projectId),
+  ]);
+  if (
+    !projects.size &&
+    config.enforcement.defaultProvider !== NATIVE_PROVIDER
+  ) {
+    return;
+  }
+  const max = config.enforcement.maxCapsPerRun ?? DEFAULT_MAX_CAPS_PER_RUN;
+  const deferred: string[] = [];
+  const reasons: StoredNativeCheck['projects'] = {};
+  const stillArmed: Record<string, string[]> = {};
+  const before = await deps.store.getState<StoredNativeCheck>(NATIVE_CHECK_KEY);
+  const ceiling = armingCeiling(max);
+  for (const projectId of projects) {
+    const arming = ceiling.forOneProject();
+    try {
+      await withAdvisoryLock(deps.knex, lockKey(projectId), async () => {
+        const result = await reconcileProject(native, projectId, {
+          capAmount: capAmountOf,
+          arming,
+        });
+        reasons[projectId] = result.reason;
+        if (result.stillArmed.length) {
+          stillArmed[projectId] = result.stillArmed;
+          // Said once, in the audit log and to FinOps, while it lasts.
+          if (!before?.stillArmed?.[projectId]) {
+            await reportStillArmed(deps, projectId, result.stillArmed);
+          }
+        }
+        return result.deferred;
+      }).then(outcome => {
+        if (outcome.acquired && outcome.result) deferred.push(projectId);
+      });
+    } catch (e) {
+      reasons[projectId] = 'read_failed';
+      if (before?.stillArmed?.[projectId]) {
+        stillArmed[projectId] = before.stillArmed[projectId];
+      }
+      logger.error(`${ENFORCE_JOB}: ${projectId}: ${errorSummary(e)}`);
+    }
+  }
+  if (deferred.length) {
+    logger.info(
+      `${ENFORCE_JOB}: ${deferred.length} project(s) left for the next run (maxCapsPerRun)`,
+    );
+  }
+  const now = deps.now();
+  await deps.store.setState(
+    NATIVE_CHECK_KEY,
+    {
+      checkedAt: now.toISOString(),
+      projects: reasons,
+      stillArmed,
+      gross: await grossByService(deps),
+    },
+    now,
+  );
+}
+
+async function reportStillArmed(
+  deps: EnforcementDeps,
+  projectId: string,
+  services: string[],
+): Promise<void> {
+  const names = services
+    .map(
+      s => SPEND_CAP_SERVICES[s as keyof typeof SPEND_CAP_SERVICES]?.name ?? s,
+    )
+    .join(', ');
+  deps.logger.error(
+    `${projectId}: a cap is still armed at Google for ${names}, which the plugin no longer wants`,
+  );
+  await deps.audit.append({
+    actor: ACTOR,
+    action: 'cap.native.still_armed',
+    target: projectId,
+    dryRun: false,
+    details: { services },
+  });
+  await tell(
+    deps,
+    projectId,
+    `a cap is still armed at Google for ${names}: Google can pause it. It could not be disarmed yet; the plugin tries again.`,
+  );
+}
+
+async function tell(
+  deps: Pick<EnforcementDeps, 'notifications' | 'recipients' | 'logger'>,
+  projectId: string,
+  text: string,
+) {
+  if (!deps.recipients.length) return;
+  try {
+    await deps.notifications.send({
+      to: deps.recipients,
+      subject: `Hard cap of ${projectId}`,
+      text: `${projectId}: ${text}`,
+      topic: 'spend.cap',
+      severity: 'normal',
+    });
+  } catch (e) {
+    deps.logger.warn(
+      `${projectId}: cap notification not sent: ${errorSummary(e)}`,
+    );
+  }
+}
+
+/**
+ * Month-to-date gross cost by project and eligible service, for the warning before a save that Google would pause a
+ * service at once. Undefined when it is not read: no warning.
+ */
+async function grossByService(
+  deps: EnforcementDeps,
+): Promise<StoredNativeCheck['gross']> {
+  const { config } = deps;
+  const table = config.billingExport.bigqueryTable;
+  const services = config.enforcement.nativeSpendCap?.services ?? [];
+  if (
+    config.enforcement.defaultProvider !== NATIVE_PROVIDER ||
+    !config.billingExport.enabled ||
+    !table ||
+    !services.length
+  ) {
+    return undefined;
+  }
+  try {
+    const rows = await deps.bigQuery.query<Record<string, unknown>>(
+      buildGrossServiceQuery({
+        table,
+        now: deps.now(),
+        services,
+        location: config.billingExport.location,
+        maxBytesBilled: config.billingExport.maxBytesBilled,
+      }),
+    );
+    const gross: NonNullable<StoredNativeCheck['gross']> = {};
+    for (const r of rows) {
+      (gross[String(r.project_id)] ??= {})[String(r.service_id)] = Number(
+        r.gross_cost,
+      );
+    }
+    return gross;
+  } catch (e) {
+    deps.logger.warn(
+      `${ENFORCE_JOB}: gross cost by service not read: ${errorSummary(e)}`,
+    );
+    return undefined;
+  }
+}
+
+/**
+ * The explicit action on spend caps changed by hand: Backstage's amounts are written back, under the project's lock.
+ * False when a cap could not be written, or the project is busy.
+ */
+export async function restoreSpendCaps(
+  deps: Pick<EnforcementDeps, 'knex'> & {
+    store: Pick<SpendStore, 'getState' | 'setState'>;
+    native: NativeDeps;
+  },
+  projectId: string,
+  capAmount: (policy: ProjectPolicy) => number | null,
+): Promise<boolean> {
+  const outcome = await withAdvisoryLock(
+    deps.knex,
+    lockKey(projectId),
+    async () => {
+      const result = await reconcileProject(deps.native, projectId, {
+        capAmount,
+        restore: true,
+      });
+      // The page says what holds now, without waiting for the job.
+      const check = await deps.store.getState<StoredNativeCheck>(
+        NATIVE_CHECK_KEY,
+      );
+      if (check) {
+        await deps.store.setState(
+          NATIVE_CHECK_KEY,
+          {
+            ...check,
+            projects: { ...check.projects, [projectId]: result.reason },
+          },
+          deps.native.now(),
+        );
+      }
+      return result.reason === 'armed' || result.reason === 'lifted';
+    },
+  );
+  return outcome.acquired && outcome.result;
+}
+
 export async function runEnforcement(
   deps: EnforcementDeps,
 ): Promise<EnforcementSummary> {
   const { config, store, logger } = deps;
   // First, and whatever else is wrong: a lift asked and not answered is asked again.
   const liftsRetried = await retryLifts(deps);
+  try {
+    await runNativeCaps(deps);
+  } catch (e) {
+    logger.error(`${ENFORCE_JOB}: spend caps not handled: ${errorSummary(e)}`);
+  }
   const table = config.billingExport.bigqueryTable;
   if (!config.billingExport.enabled || !table) {
     return { status: 'skipped', reason: 'billing export disabled' };
@@ -570,11 +828,16 @@ export async function runEnforcement(
       );
       return await finish({ status: 'skipped', reason: 'simulated spend' });
     }
-    const { periodKey } = monthProgress(now);
+    const periodKey = billingMonth(now);
     const max = config.enforcement.maxCapsPerRun ?? DEFAULT_MAX_CAPS_PER_RUN;
     const calls = { made: 0 };
     const errors: string[] = [];
-    for (const listed of policies.filter(p => p.capMode === 'HARD')) {
+    // Google enforces its spend caps itself (above): a crossing calls no provider.
+    const byProvider =
+      config.enforcement.defaultProvider === NATIVE_PROVIDER
+        ? []
+        : policies.filter(p => p.capMode === 'HARD');
+    for (const listed of byProvider) {
       const { projectId } = listed;
       try {
         await withAdvisoryLock(deps.knex, lockKey(projectId), async () => {
@@ -708,7 +971,10 @@ type LiftDeps = Pick<
   | 'providerTimeoutMs'
   | 'notifications'
   | 'recipients'
->;
+> & {
+  /** Reads what a provider did on its own before a lift; false when it could not be read. */
+  observe?: (projectId: string) => Promise<boolean>;
+};
 
 /**
  * Lifts the cap of a project, also a cap not confirmed. The provider is called even in shadow mode: it undoes a write
@@ -729,6 +995,15 @@ export async function liftProjectCap(
     deps.knex,
     lockKey(projectId),
     async (): Promise<LiftOutcome> => {
+      // Google may have paused a service since the last run of the job.
+      // Whatever fails in reading, the lift goes on with what is recorded.
+      const observed = await (async () =>
+        (await deps.observe?.(projectId)) ?? true)().catch(e => {
+        deps.logger.warn(
+          `${projectId}: not read before the lift: ${errorSummary(e)}`,
+        );
+        return false;
+      });
       const records = await deps.caps.list([projectId]);
       const held = capInForce(records);
       const asked = records.filter(c => !c.shadow);
@@ -738,9 +1013,16 @@ export async function liftProjectCap(
           ...asked.filter(c => c.unanswered),
         ]),
       ];
-      if (!targets.length) return { ok: false, reason: 'not_capped' };
-      const policy = await deps.store.getPolicy(projectId);
-      const amountNow = policy ? capAmountOf(policy) : null;
+      if (!targets.length) {
+        return {
+          ok: false,
+          reason: observed ? 'not_capped' : 'provider_failed',
+        };
+      }
+      const amountNow = await deps.store.getPolicy(projectId).then(
+        policy => (policy ? capAmountOf(policy) : null),
+        () => null,
+      );
       let first: Cap | undefined;
       let refused: Refusal | undefined;
       for (const cap of targets) {

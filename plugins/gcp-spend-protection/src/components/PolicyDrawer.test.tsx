@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TestApiProvider } from '@backstage/frontend-test-utils';
 import {
@@ -750,6 +750,66 @@ describe('PolicyDrawer before a hard cap that would not be applied', () => {
     renderDrawer(fakeApi(), project({ hardCapBlocker }));
     choose('Cap mode', /hard/i);
     expect(screen.getByText(text)).toBeInTheDocument();
+  });
+});
+
+describe('PolicyDrawer and the caps at Google (#25)', () => {
+  it('says a cap is still armed, whatever the cap mode shown', () => {
+    renderDrawer(fakeApi(), project({ armedAtGoogle: ['Gemini API'] }));
+    expect(
+      screen.getByText(/still armed at Google for Gemini API/),
+    ).toBeInTheDocument();
+  });
+
+  it('shows both amounts and puts them back on demand', async () => {
+    const api = fakeApi();
+    const onSaved = jest.fn();
+    renderDrawer(
+      api,
+      project({
+        changedInGoogle: [
+          { service: 'Gemini API', amount: 600, googleAmount: 50 },
+          { service: 'Cloud Run', amount: 600, googleAmount: null },
+        ],
+      }),
+      onSaved,
+    );
+    expect(
+      screen.getByText(/Gemini API: .*600.* here, .*50.* in Google/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Cloud Run: .* here, no cap/)).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('button', { name: /restore the google spend caps/i }),
+    );
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(api.restoreCapAmount).toHaveBeenCalledWith('demo-project-001');
+  });
+
+  it('says when an immediate pause cannot be checked', () => {
+    renderDrawer(
+      fakeApi(),
+      project({ grossUnchecked: true }),
+      jest.fn(),
+      { ...settings, enforcementProvider: 'gcp-native-spend-cap' },
+    );
+    choose('Cap mode', /hard/i);
+    expect(screen.getByText(/cannot be checked/)).toBeInTheDocument();
+  });
+
+  it('warns that Google would pause a service at once', () => {
+    renderDrawer(
+      fakeApi(),
+      project({
+        monthlySpend: 0,
+        serviceGross: [{ service: 'Gemini API', gross: 1e9 }],
+      } as Partial<ProjectSpend>),
+      jest.fn(),
+      { ...settings, enforcementProvider: 'gcp-native-spend-cap' },
+    );
+    choose('Cap mode', /hard/i);
+    expect(
+      screen.getByText(/Google will pause at once: Gemini API/),
+    ).toBeInTheDocument();
   });
 });
 

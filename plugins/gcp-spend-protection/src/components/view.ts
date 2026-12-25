@@ -63,10 +63,15 @@ export function capBadge(p: ProjectSpend, shadowMode: boolean): string {
 /** What the page says of a cap that holds the project, or may hold it; null for none. */
 export function capState(p: ProjectSpend): string | null {
   if (p.cap?.status === 'lift_unconfirmed') return 'lift not confirmed';
-  if (p.cap?.status === 'enforced') return 'capped';
+  if (p.cap?.status === 'enforced') {
+    const paused = p.cap.pausedServices;
+    return paused?.length ? `capped: ${paused.join(', ')} paused` : 'capped';
+  }
   if (p.cap?.status === 'unknown' || p.cap?.status === 'applying') {
     return 'cap not confirmed';
   }
+  if (p.armedAtGoogle?.length) return 'a cap is still armed at Google';
+  if (p.changedInGoogle?.length) return 'a cap was changed in Google';
   return null;
 }
 
@@ -90,6 +95,11 @@ const NOT_ENFORCED: Record<string, string> = {
   currency: 'the billing export is in another currency',
   not_checked: 'the billing export has not been read yet',
   stale_export: 'the billing export is out of date or could not be read',
+  not_allowed: 'the project is not in the list of projects that may be capped',
+  excluded: 'the project is excluded from caps by a label',
+  not_armed: 'the Google spend caps of this project are not set up yet',
+  by_hand:
+    'a Google spend cap was changed or removed outside this page; save again to set it up',
 };
 
 /** The warning that goes before the impact text while nothing enforces hard caps; null when something does. */
@@ -166,7 +176,7 @@ export function hardCapImpact(provider: string, amount: string): string {
   const never = ' Billing is never unlinked.';
   switch (provider) {
     case 'gcp-native-spend-cap':
-      return `Each eligible service of the project (Gemini API, Cloud Run, Cloud Run functions…) gets its own Google spend cap of ${amount}: the cap stops that service when its own gross cost reaches ${amount}. The project total is not capped: several services can each spend up to ${amount}.${never}`;
+      return `Each eligible service of the project that your organization selected (among Gemini API, Gemini Enterprise Agent Platform, Cloud Run, Cloud Run functions) gets its own Google spend cap of ${amount}: Google pauses that service when its own gross cost (before discounts and credits) reaches ${amount}, until the next month or a lift. The project total is not capped: several services can each spend up to ${amount}. Other services, such as virtual machines and storage, keep running and accruing charges.${never}`;
     case 'reversible-workload-stop':
       return `When the month-to-date spend reaches ${amount}, the project's Cloud Run services are scaled to zero instances (manual scaling) until the cap is lifted; requests fail meanwhile.${never}`;
     case 'webhook':
@@ -176,6 +186,13 @@ export function hardCapImpact(provider: string, amount: string): string {
     default:
       return `When the month-to-date spend reaches ${amount}, the enforcement provider ${provider} stops the project's workloads.${never}`;
   }
+}
+
+/** The services Google would pause at once with a spend cap of this amount (gross cost already there). */
+export function pausedAtOnce(p: ProjectSpend, amount: number): string[] {
+  return (p.serviceGross ?? [])
+    .filter(s => amount > 0 && s.gross >= amount)
+    .map(s => s.service);
 }
 
 /** The URL when it is http(s), else undefined: a link from another system never runs script (`javascript:`, `data:`). */

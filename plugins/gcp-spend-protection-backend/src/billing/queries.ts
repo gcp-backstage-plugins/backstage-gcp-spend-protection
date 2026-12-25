@@ -6,6 +6,7 @@
  * Net cost = cost + sum of credit amounts, as in the official example queries (credits are shown as negative
  * amounts there). The table name comes from configuration only and is validated: identifiers cannot be bound.
  */
+import { billingMonthStart } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import type { BigQueryQuery } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 
 const TABLE =
@@ -125,11 +126,33 @@ export function buildEnforcementQueries(options: {
 FROM ${quoteTable(options.table)}
 WHERE usage_start_time >= @from AND project.id IS NOT NULL
 GROUP BY project_id`,
-      params: {
-        from: new Date(
-          Date.UTC(options.now.getUTCFullYear(), options.now.getUTCMonth(), 1),
-        ),
-      },
+      // The billing month, as a cap counts it; the page and pacing still use the UTC month.
+      params: { from: billingMonthStart(options.now) },
     },
+  };
+}
+
+/** Month-to-date gross cost (credits not deducted) of the services a Google spend cap covers, per project. */
+export function buildGrossServiceQuery(options: {
+  table: string;
+  now: Date;
+  /** Cloud Billing service ids of `SPEND_CAP_SERVICES`, a fixed list. */
+  services: readonly string[];
+  location?: string;
+  maxBytesBilled?: number;
+}): BigQueryQuery {
+  const { freshness } = buildCostQueries({ ...options, baselineDays: 1 });
+  const { sql: _, params: __, ...common } = freshness;
+  const ids = options.services
+    .filter(s => /^[0-9A-F]{4}(-[0-9A-F]{4}){2}$/.test(s))
+    .map(s => `'${s}'`)
+    .join(', ');
+  return {
+    ...common,
+    sql: `SELECT project.id AS project_id, service.id AS service_id, SUM(cost) AS gross_cost
+FROM ${quoteTable(options.table)}
+WHERE usage_start_time >= @from AND project.id IS NOT NULL AND service.id IN (${ids})
+GROUP BY project_id, service_id`,
+    params: { from: billingMonthStart(options.now) },
   };
 }

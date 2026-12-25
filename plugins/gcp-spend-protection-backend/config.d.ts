@@ -120,7 +120,7 @@ export interface Config {
     enforcement?: {
       /**
        * gcp-native-spend-cap (default), reversible-workload-stop, webhook, dry-run, or custom-<name> added by a module.
-       * The first two are not built yet: nothing is stopped with them.
+       * reversible-workload-stop is not built yet: nothing is stopped with it.
        */
       defaultProvider?: string;
       /** Oldest billing export a hard cap may be decided on, in hours (default 24). */
@@ -129,6 +129,15 @@ export interface Config {
       maxCapsPerRun?: number;
       /** Cron of the enforce-caps job (default every 2 hours). */
       scheduleCron?: string;
+      /** gcp-native-spend-cap: not available without services and an allowed environment or project. */
+      nativeSpendCap?: {
+        /** AEFD-7695-64FA, C7E2-9256-1C43, 152E-C115-5142, 29E7-DA93-CA13. */
+        services?: string[];
+        environments?: string[];
+        projects?: string[];
+        /** Project label key that excludes; default spend-cap-exempt. */
+        excludeLabel?: string;
+      };
       webhook?: {
         /** https only. */
         url?: string;

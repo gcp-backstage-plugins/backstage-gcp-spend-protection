@@ -28,6 +28,7 @@ import {
   guardrailMessage,
   hardCapImpact,
   notEnforcedWarning,
+  pausedAtOnce,
 } from './view';
 
 /** What the number controls took: digits, with a decimal point for an amount. `Number()` alone takes `0x10`. */
@@ -262,6 +263,25 @@ export function PolicyDrawer(props: {
     }
   }
 
+  async function restore() {
+    setBusy(true);
+    try {
+      await api.restoreCapAmount(project.projectId);
+      setResult({ kind: 'ok', text: 'The spend caps were restored.' });
+      await props.onSaved();
+    } catch (e) {
+      setResult({
+        kind: 'error',
+        text:
+          e instanceof GcpSpendApiError
+            ? e.message
+            : 'The spend caps could not be restored.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <Dialog
       isOpen
@@ -300,6 +320,35 @@ export function PolicyDrawer(props: {
                 onPress={restoreAmount}
               >
                 Put Backstage&apos;s amount back
+              </Button>
+            </Flex>
+          )}
+          {/* Whatever the form says: what Google can still do to this project. */}
+          {!!project.armedAtGoogle?.length && (
+            <Alert
+              status="danger"
+              title={`A cap is still armed at Google for ${project.armedAtGoogle.join(
+                ', ',
+              )}: Google can pause it.`}
+            />
+          )}
+          {!!project.changedInGoogle?.length && (
+            <Flex direction="column" gap="1">
+              <Alert
+                status="warning"
+                title={`Changed in Google and kept: ${project.changedInGoogle
+                  .map(
+                    c =>
+                      `${c.service}: ${money(c.amount)} here, ${
+                        c.googleAmount === null
+                          ? 'no cap'
+                          : money(c.googleAmount)
+                      } in Google`,
+                  )
+                  .join('; ')}.`}
+              />
+              <Button variant="secondary" isDisabled={busy} onPress={restore}>
+                Restore the Google spend caps
               </Button>
             </Flex>
           )}
@@ -416,13 +465,43 @@ export function PolicyDrawer(props: {
                       .filter(Boolean)
                       .join(' ')}
                   />
+                  {settings.enforcementProvider === 'gcp-native-spend-cap' &&
+                    !marginError &&
+                    pausedAtOnce(
+                      project,
+                      hardCapAmount(amount || 0, marginPct || 0),
+                    ).length > 0 && (
+                      <Alert
+                        status="warning"
+                        title={`Google will pause at once: ${pausedAtOnce(
+                          project,
+                          hardCapAmount(amount || 0, marginPct || 0),
+                        ).join(
+                          ', ',
+                        )}. The gross cost of this month is already at or above this amount.`}
+                      />
+                    )}
+                  {settings.enforcementProvider === 'gcp-native-spend-cap' &&
+                    project.grossUnchecked && (
+                      <Alert
+                        status="info"
+                        title="Whether Google would pause a service at once cannot be checked: the billing export is not read."
+                      />
+                    )}
                   {project.hardCapBlocker && (
                     <Alert
                       status="warning"
                       title={
-                        project.hardCapBlocker === 'environment_unknown'
-                          ? "Saved now, this hard cap would not be applied: gcp-core's inventory gives the project no environment."
-                          : "Saved now, this hard cap would not be applied: gcp-core's inventory gives the project another environment."
+                        {
+                          environment_unknown:
+                            "Saved now, this hard cap would not be applied: gcp-core's inventory gives the project no environment.",
+                          environment_changed:
+                            "Saved now, this hard cap would not be applied: gcp-core's inventory gives the project another environment.",
+                          not_allowed:
+                            'Saved now, this hard cap would not be applied: the project is not in the list of projects that may be capped.',
+                          excluded:
+                            'Saved now, this hard cap would not be applied: the project is excluded from caps by a label.',
+                        }[project.hardCapBlocker]
                       }
                     />
                   )}

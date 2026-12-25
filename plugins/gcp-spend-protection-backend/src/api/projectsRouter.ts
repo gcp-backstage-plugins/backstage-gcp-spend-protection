@@ -55,6 +55,8 @@ import type {
 
 /** Who calls, and what they may do; built from `httpAuth`, `userInfo`, the catalog and `permissions` in plugin.ts. */
 export interface RequestAccess {
+  /** Who acts, for the audit log: the e-mail, or the user's entity reference while the catalog cannot say. */
+  actor?(req: express.Request): Promise<{ email: string }>;
   identify(req: express.Request): Promise<{ email: string; groups: string[] }>;
   isAllowed(
     req: express.Request,
@@ -113,6 +115,8 @@ export interface ProjectsRouterDeps {
   environments: Readonly<Record<string, EnvironmentPolicy>>;
   /** Hard caps: what is enforced, and the lift. Absent: nothing is said to be enforced and there is no lift. */
   enforcement?: EnforcementView & {
+    /** Writes Backstage's amounts over spend caps changed by hand; false when it could not. */
+    restoreAmount(projectId: string, actor: string): Promise<boolean>;
     lift(options: {
       projectId: string;
       actor: string;
@@ -203,7 +207,11 @@ export interface ProjectSummary {
     currency: string | null;
   };
   /** Why a hard cap saved now would never be applied. */
-  hardCapBlocker?: 'environment_unknown' | 'environment_changed';
+  hardCapBlocker?:
+    | 'environment_unknown'
+    | 'environment_changed'
+    | 'not_allowed'
+    | 'excluded';
 }
 
 const liftBodySchema = z
@@ -816,7 +824,8 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
     }),
   );
 
-  router.post('/v1/projects/:projectId/lift-cap', (req, res) =>
+  // The one explicit action that writes Backstage's amounts back over Google spend caps changed by hand.
+  router.post('/v1/projects/:projectId/restore-cap-amount', (req, res) =>
     guarded(req, res, async () => {
       const canManage = await deps.access.isAllowed(
         req,
@@ -841,13 +850,77 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         sendError(res, 404, 'NOT_FOUND', 'project not found');
         return;
       }
-      if (!isAdmin && project.accessLevel === 'read') {
+      if (
+        !isAdmin &&
+        (project.accessLevel === 'read' ||
+          !(await deps.enforcement.ownerMayLift(projectId)))
+      ) {
         sendError(
           res,
           403,
           'FORBIDDEN',
-          'configure access to this project is required',
+          'configure access to this project is required, or gcp.spend.admin.manage in this environment',
         );
+        return;
+      }
+      if (!(await deps.enforcement.restoreAmount(projectId, who.email))) {
+        sendError(
+          res,
+          409,
+          'CAP_NOT_RESTORED',
+          'the spend caps could not all be restored: see the project and try again',
+        );
+        return;
+      }
+      res.json({ projectId });
+    }),
+  );
+
+  router.post('/v1/projects/:projectId/lift-cap', (req, res) =>
+    guarded(req, res, async () => {
+      const canManage = await deps.access.isAllowed(
+        req,
+        gcpSpendAdminManagePermission,
+      );
+      if (
+        !canManage &&
+        !(await deps.access.isAllowed(req, gcpSpendProjectConfigurePermission))
+      ) {
+        sendError(
+          res,
+          403,
+          'FORBIDDEN',
+          'gcp.spend.project.configure is required',
+        );
+        return;
+      }
+      const projectId = req.params.projectId;
+      // FinOps lifts whatever else is down: no access resolver, inventory, directory or catalog is asked.
+      let isAdmin = canManage;
+      let who: { email: string };
+      if (canManage) {
+        who = await (deps.access.actor ?? deps.access.identify)(req);
+      } else {
+        const scoped = await scope(req);
+        who = scoped.who;
+        isAdmin = scoped.isAdmin;
+        const project = scoped.projects.find(p => p.projectId === projectId);
+        if (!project) {
+          sendError(res, 404, 'NOT_FOUND', 'project not found');
+          return;
+        }
+        if (!isAdmin && project.accessLevel === 'read') {
+          sendError(
+            res,
+            403,
+            'FORBIDDEN',
+            'configure access to this project is required',
+          );
+          return;
+        }
+      }
+      if (!deps.enforcement) {
+        sendError(res, 404, 'NOT_FOUND', 'project not found');
         return;
       }
       if (!isAdmin && !(await deps.enforcement.ownerMayLift(projectId))) {

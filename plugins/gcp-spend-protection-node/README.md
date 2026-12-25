@@ -3,6 +3,10 @@
 The enforcement provider contract (`GcpSpendEnforcementProvider`) and its extension point
 (`gcpSpendEnforcementExtensionPoint`). Adopters: `HOW_TO_INTEGRATE.md` > Hard caps.
 
+The built-in `gcp-native-spend-cap` is the exception to what follows: Google enforces its spend cap budgets by itself,
+so the plugin arms them ahead of the crossing and records a cap when Google says it paused a service
+(`enforceCap` is never called). Its lift follows the rules below.
+
 ## What a provider promises
 
 1. `capId` is the idempotency key: `enforceCap` acts once per `capId`, however often it is asked.
@@ -48,7 +52,7 @@ A record whose lift was requested is never sent an `enforce` again: a later cros
 
 A lift targets the record in force, or with none the latest one a provider was asked about, and every record left
 unanswered. `NOT_CAPPED` is answered only for a project no provider was ever asked to cap. A lift of a cap in force
-holds the month of the cap and the month it was made in, until the cap amount is raised above what it was at the lift.
+holds the billing month (from midnight US Pacific time) of the cap and the one it was made in, until the cap amount is raised above what it was at the lift.
 
 ## Events at once on one project
 

@@ -3,7 +3,7 @@
  * whether a hard cap can be shown as enforced.
  */
 
-import { monthProgress } from './pacing';
+import { billingMonth } from './billingMonth';
 
 /**
  * State of a cap record. `applying`: claimed, the provider's answer not recorded (lost, or the replica stopped).
@@ -22,7 +22,7 @@ export type CapRecordStatus =
 
 /** One cap of one project, as the decisions read it. @public */
 export interface CapRecord {
-  /** UTC month `YYYY-MM` of the crossing. */
+  /** Billing month `YYYY-MM` of the crossing. */
   periodKey: string;
   /** `threshold × (1 + marginPct / 100)` of the crossing. */
   capAmount: number;
@@ -68,7 +68,7 @@ function liftHolds(
     r =>
       r.status === 'lifted' &&
       (r.periodKey === periodKey ||
-        (!!r.liftedAt && monthProgress(r.liftedAt).periodKey === periodKey)) &&
+        (!!r.liftedAt && billingMonth(r.liftedAt) === periodKey)) &&
       Math.max(r.capAmount, r.heldUpTo ?? 0) >= capAmount,
   );
 }
@@ -200,7 +200,17 @@ export type HardCapGap =
   | 'cap_unconfirmed'
   | 'lift_unconfirmed'
   | 'cap_failed'
-  | 'lifted';
+  | 'lifted'
+  | NativeArmingGap;
+
+/** Why a Google spend cap is not armed (issue #25). @public */
+export type NativeArmingGap =
+  /** Neither the project nor its environment is allow-listed. */
+  | 'not_allowed'
+  | 'excluded'
+  | 'not_armed'
+  /** Somebody changed or removed it in Google: left as it is. */
+  | 'by_hand';
 
 /** @public */
 export type HardCapStatus =
@@ -236,6 +246,11 @@ export function hardCapStatus(args: {
   now: Date;
   /** A check older than this no longer says anything. */
   maxCheckAgeHours: number;
+  /**
+   * For a provider that arms a cap ahead of the crossing (Google spend caps): whether it is armed, or why not. The
+   * billing export is then not asked about: Google measures the spend.
+   */
+  standing?: 'armed' | HardCapGap;
   /** The project's records and current crossing; omitted for the status of the installation. */
   crossing?: {
     records: readonly CapRecord[];
@@ -252,6 +267,12 @@ export function hardCapStatus(args: {
   if (held) return gap('cap_unconfirmed');
   if (args.configurationProblem) return gap('configuration');
   if (args.shadowMode) return gap('shadow');
+  if (args.standing) {
+    if (args.simulatedSpend) return gap('simulated_spend');
+    if (!args.provider.ready) return gap('provider_unavailable');
+    if (args.environmentGap) return gap(args.environmentGap);
+    return args.standing === 'armed' ? { enforced: true } : gap(args.standing);
+  }
   if (!args.billingExport) return gap('no_billing_export');
   if (args.simulatedSpend) return gap('simulated_spend');
   if (!args.provider.ready) return gap('provider_unavailable');

@@ -172,14 +172,20 @@ plugin** for budget alerts, Hard caps do not read these messages. Keep that set 
 
 The `webhook` and `dry-run` providers need no Google Cloud permission beyond reading the billing export (the
 `enforce-caps` job runs the same kind of query as `spend-scan`). The webhook receiver acts with its own identity: keep
-its signing secret to the two ends. The other rows are for providers that are **not built yet**.
+its signing secret to the two ends. The `reversible-workload-stop` rows are for a provider that is **not built yet**.
 
 | Provider | Permission | Resource | Source |
 |---|---|---|---|
-| `gcp-native-spend-cap` | `billing.resourcebudgets.configureSpendCap` (+ `billing.resourcebudgets.read`, `billing.resourcebudgets.write`, `resourcemanager.projects.get`) | Each capped project | [Manage spend cap budgets](https://docs.cloud.google.com/billing/docs/how-to/budgets-spend-caps) |
+| `gcp-native-spend-cap` | `resourcemanager.projects.get`, `billing.resourcebudgets.read` (list and read), `billing.resourcebudgets.write` (create, change), `billing.resourcebudgets.configureSpendCap` (arm, lift, disarm). Template: custom role `gcpSpendNativeCap`, bound only in the projects of `native_spend_cap_project_ids` | Each project that may be capped | [Manage spend cap budgets](https://docs.cloud.google.com/billing/docs/how-to/budgets-spend-caps) ("Project-scoped billing permissions") |
 | `reversible-workload-stop` (Compute) | `compute.instances.list`, `compute.instances.stop`, `compute.instances.start` | Each capped project | [Compute IAM](https://docs.cloud.google.com/compute/docs/access/iam) |
 | `reversible-workload-stop` (Cloud Run) | `run.services.get`, `run.services.update` | Each capped project | [Cloud Run IAM](https://docs.cloud.google.com/run/docs/reference/iam/permissions) |
 | `reversible-workload-stop` (quotas) | `cloudquotas.quotas.update` | Each capped project | [QuotaPreference patch](https://docs.cloud.google.com/docs/quotas/reference/rest/v1/projects.locations.quotaPreferences/patch) |
+
+Grant the `gcp-native-spend-cap` row only if you use that provider. Not verified against a live organization: whether
+these permissions are accepted in a custom role and suffice for the API (the page describes them for single-project
+access). If a call is refused, the alternative the same page names is on the billing account:
+`billing.budgets.get`, `.list`, `.create`, `.update` and `billing.budgets.configureSpendCap`, which covers every
+project of the account.
 
 Never granted: `billing.resourceAssociations.delete` or any role that unlinks billing (spec §5.3).
 
