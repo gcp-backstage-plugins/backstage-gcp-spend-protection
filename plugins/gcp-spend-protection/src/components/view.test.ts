@@ -88,6 +88,9 @@ describe('view helpers', () => {
         cap: { status: 'enforced', pausedServices: ['Gemini API'] },
       }),
     ).toBe('capped: Gemini API paused');
+    expect(capState({ ...base, armedAtGoogle: ['Gemini API'] })).toBe(
+      'a cap is still armed at Google',
+    );
     expect(capState({ ...base, cap: { status: 'lift_unconfirmed' } })).toBe(
       'lift not confirmed',
     );

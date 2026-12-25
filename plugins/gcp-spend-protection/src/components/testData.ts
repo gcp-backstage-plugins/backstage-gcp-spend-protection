@@ -74,6 +74,7 @@ export function fakeApi(
       projects: [project()],
     })),
     getSettings: jest.fn(async () => settings),
+    restoreCapAmount: jest.fn(async () => ({})),
     listMyRequests: jest.fn(async () => []),
     updatePolicy: jest.fn(async () => ({
       outcome: 'applied' as const,

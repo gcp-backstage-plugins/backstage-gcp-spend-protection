@@ -23,6 +23,7 @@ import {
   hardCapAmount,
   monthProgress,
   planCap,
+  SPEND_CAP_SERVICES,
   SpendProtectionConfig,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import type {
@@ -32,7 +33,11 @@ import type {
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-node';
 import { randomUUID } from 'node:crypto';
 import { Knex } from 'knex';
-import { buildEnforcementQueries, MAX_RESULT_ROWS } from '../billing/queries';
+import {
+  buildEnforcementQueries,
+  buildGrossServiceQuery,
+  MAX_RESULT_ROWS,
+} from '../billing/queries';
 import type { Cap, CapStore } from '../store/CapStore';
 import { retryDelayMs } from '../store/OutboxStore';
 import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
@@ -74,7 +79,12 @@ export interface EnforcementDeps {
   knex: Knex;
   store: Pick<
     SpendStore,
-    'listPolicies' | 'getPolicy' | 'setState' | 'startJobRun' | 'finishJobRun'
+    | 'listPolicies'
+    | 'getPolicy'
+    | 'getState'
+    | 'setState'
+    | 'startJobRun'
+    | 'finishJobRun'
   >;
   caps: CapStore;
   bigQuery: Pick<BigQueryReader, 'query'>;
@@ -475,18 +485,17 @@ async function retryLifts(deps: EnforcementDeps): Promise<number> {
   return retried.count;
 }
 
-/** At most `max` projects armed or amended in one run. */
+/** At most `max` projects armed or amended in one run; a write that fails counts for nothing. */
 function armingCeiling(max: number) {
   let armed = 0;
   return {
     forOneProject() {
-      let taken = false;
+      let counted = false;
       return {
-        take() {
-          if (!taken && armed >= max) return false;
-          if (!taken) armed++;
-          taken = true;
-          return true;
+        full: () => !counted && armed >= max,
+        used() {
+          if (!counted) armed++;
+          counted = true;
         },
       };
     },
@@ -496,6 +505,10 @@ function armingCeiling(max: number) {
 export interface StoredNativeCheck {
   checkedAt: string;
   projects: Record<string, NativeReason>;
+  /** Services of each project not wanted anymore and not proven disarmed. */
+  stillArmed?: Record<string, string[]>;
+  /** Month-to-date gross cost of the services a spend cap covers, from the billing export. */
+  gross?: Record<string, Record<string, number>>;
 }
 
 /**
@@ -518,6 +531,8 @@ async function runNativeCaps(deps: EnforcementDeps): Promise<void> {
   const max = config.enforcement.maxCapsPerRun ?? DEFAULT_MAX_CAPS_PER_RUN;
   const deferred: string[] = [];
   const reasons: StoredNativeCheck['projects'] = {};
+  const stillArmed: Record<string, string[]> = {};
+  const before = await deps.store.getState<StoredNativeCheck>(NATIVE_CHECK_KEY);
   const ceiling = armingCeiling(max);
   for (const projectId of projects) {
     const arming = ceiling.forOneProject();
@@ -528,12 +543,22 @@ async function runNativeCaps(deps: EnforcementDeps): Promise<void> {
           arming,
         });
         reasons[projectId] = result.reason;
+        if (result.stillArmed.length) {
+          stillArmed[projectId] = result.stillArmed;
+          // Said once, in the audit log and to FinOps, while it lasts.
+          if (!before?.stillArmed?.[projectId]) {
+            await reportStillArmed(deps, projectId, result.stillArmed);
+          }
+        }
         return result.deferred;
       }).then(outcome => {
         if (outcome.acquired && outcome.result) deferred.push(projectId);
       });
     } catch (e) {
       reasons[projectId] = 'read_failed';
+      if (before?.stillArmed?.[projectId]) {
+        stillArmed[projectId] = before.stillArmed[projectId];
+      }
       logger.error(`${ENFORCE_JOB}: ${projectId}: ${errorSummary(e)}`);
     }
   }
@@ -545,9 +570,145 @@ async function runNativeCaps(deps: EnforcementDeps): Promise<void> {
   const now = deps.now();
   await deps.store.setState(
     NATIVE_CHECK_KEY,
-    { checkedAt: now.toISOString(), projects: reasons },
+    {
+      checkedAt: now.toISOString(),
+      projects: reasons,
+      stillArmed,
+      gross: await grossByService(deps),
+    },
     now,
   );
+}
+
+async function reportStillArmed(
+  deps: EnforcementDeps,
+  projectId: string,
+  services: string[],
+): Promise<void> {
+  const names = services
+    .map(
+      s => SPEND_CAP_SERVICES[s as keyof typeof SPEND_CAP_SERVICES]?.name ?? s,
+    )
+    .join(', ');
+  deps.logger.error(
+    `${projectId}: a cap is still armed at Google for ${names}, which the plugin no longer wants`,
+  );
+  await deps.audit.append({
+    actor: ACTOR,
+    action: 'cap.native.still_armed',
+    target: projectId,
+    dryRun: false,
+    details: { services },
+  });
+  await tell(
+    deps,
+    projectId,
+    `a cap is still armed at Google for ${names}: Google can pause it. It could not be disarmed yet; the plugin tries again.`,
+  );
+}
+
+async function tell(
+  deps: Pick<EnforcementDeps, 'notifications' | 'recipients' | 'logger'>,
+  projectId: string,
+  text: string,
+) {
+  if (!deps.recipients.length) return;
+  try {
+    await deps.notifications.send({
+      to: deps.recipients,
+      subject: `Hard cap of ${projectId}`,
+      text: `${projectId}: ${text}`,
+      topic: 'spend.cap',
+      severity: 'normal',
+    });
+  } catch (e) {
+    deps.logger.warn(
+      `${projectId}: cap notification not sent: ${errorSummary(e)}`,
+    );
+  }
+}
+
+/**
+ * Month-to-date gross cost by project and eligible service, for the warning before a save that Google would pause a
+ * service at once. Undefined when it is not read: no warning.
+ */
+async function grossByService(
+  deps: EnforcementDeps,
+): Promise<StoredNativeCheck['gross']> {
+  const { config } = deps;
+  const table = config.billingExport.bigqueryTable;
+  const services = config.enforcement.nativeSpendCap?.services ?? [];
+  if (
+    config.enforcement.defaultProvider !== NATIVE_PROVIDER ||
+    !config.billingExport.enabled ||
+    !table ||
+    !services.length
+  ) {
+    return undefined;
+  }
+  try {
+    const rows = await deps.bigQuery.query<Record<string, unknown>>(
+      buildGrossServiceQuery({
+        table,
+        now: deps.now(),
+        services,
+        location: config.billingExport.location,
+        maxBytesBilled: config.billingExport.maxBytesBilled,
+      }),
+    );
+    const gross: NonNullable<StoredNativeCheck['gross']> = {};
+    for (const r of rows) {
+      (gross[String(r.project_id)] ??= {})[String(r.service_id)] = Number(
+        r.gross_cost,
+      );
+    }
+    return gross;
+  } catch (e) {
+    deps.logger.warn(
+      `${ENFORCE_JOB}: gross cost by service not read: ${errorSummary(e)}`,
+    );
+    return undefined;
+  }
+}
+
+/**
+ * The explicit action on spend caps changed by hand: Backstage's amounts are written back, under the project's lock.
+ * False when a cap could not be written, or the project is busy.
+ */
+export async function restoreSpendCaps(
+  deps: Pick<EnforcementDeps, 'knex'> & {
+    store: Pick<SpendStore, 'getState' | 'setState'>;
+    native: NativeDeps;
+  },
+  projectId: string,
+  capAmount: (policy: ProjectPolicy) => number | null,
+): Promise<boolean> {
+  const outcome = await withAdvisoryLock(
+    deps.knex,
+    lockKey(projectId),
+    async () => {
+      const result = await reconcileProject(deps.native, projectId, {
+        capAmount,
+        restore: true,
+      });
+      // The page says what holds now, without waiting for the job.
+      const check = await deps.store.getState<StoredNativeCheck>(
+        NATIVE_CHECK_KEY,
+      );
+      if (check) {
+        await deps.store.setState(
+          NATIVE_CHECK_KEY,
+          {
+            ...check,
+            projects: { ...check.projects, [projectId]: result.reason },
+          },
+          deps.native.now(),
+        );
+      }
+      return result.reason === 'armed' || result.reason === 'lifted';
+    },
+  );
+  return outcome.acquired && outcome.result;
 }
 
 export async function runEnforcement(

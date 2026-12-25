@@ -589,18 +589,27 @@ plus everything else. Persistent resources (virtual machines, storage, minimum i
 alert e-mails (50, 80, 100 %) go to billing administrators and project owners and cannot be changed. First-party
 billing accounts only, no reseller account.
 
+An amount is rounded up to the cent, and is at least 1: a cap is never armed below what was asked. A creation whose
+answer was lost is looked for during two more runs before it is made again; a budget that shows up later is disarmed,
+so one stays armed per service. With the billing export on, the drawer warns before a save when a service's gross cost
+of the month is already at the amount: Google would pause it at once.
+
 It does not need the billing export. The page says the hard cap is enforced only while every listed service has its
 budget, read back within `maxExportAgeHours`; a paused service shows as `capped: <service> paused` after the next run
 (or at a lift). `maxCapsPerRun` bounds the projects armed or changed in one run.
 
 - **Lift** (`lift-cap`): each paused cap is set to `AWAITING_NEXT_PERIOD`; services can take up to one hour to resume.
   It is confirmed only once Google says so. Caps not reached **stay armed**. Google ends every pause at the next month.
-- **Raising the amount** re-arms a lifted cap. A lower amount does not touch a lifted one; a paused one cannot be edited.
-- **Changed by hand** (amount, scope, removed, converted): left as it is and said on the page, until the policy is saved
-  again.
+- **A lift holds** for the month it is made in, made on the page or in the Google console: the lifted service is not
+  armed again at or below that amount, whatever happens in between (soft cap, shadow mode, allow-list, label,
+  environment, other provider, restart). A higher amount arms it again; the next month too.
+- **Changed by hand** (amount, scope, removed, converted), while the policy asks for the cap: kept as it is, the page
+  shows both amounts, and `POST …/projects/<gcp-project-id>/restore-cap-amount` (the button in the drawer) writes the
+  plugin's back. A save that changes the amount writes the new one too. Who may restore is who may lift.
 - **No longer wanted** (soft cap, another provider, shadow mode, environment or allow-list that no longer permits it,
-  exclusion label): the budget is turned into an alerts-only budget, at the next run. Nothing is deleted; remove the
-  leftovers yourself. A paused service stays paused until it is lifted. When the inventory, the Budgets API or the
+  exclusion label), changed by hand or not: the budget is turned into an alerts-only budget, at the next run. Until
+  that is proven, the page says `a cap is still armed at Google`, and FinOps is mailed once (`cap.native.still_armed`).
+  Nothing is deleted; remove the leftovers yourself. A paused service stays paused until it is lifted. When the inventory, the Budgets API or the
   `enforcement` section cannot be read, nothing is armed, changed or disarmed.
 - **Shadow mode** creates nothing (it records `cap.native.arm` as skipped) and still turns existing caps into
   alerts-only budgets. **Before uninstalling the plugin or removing its configuration**, save the projects as soft caps

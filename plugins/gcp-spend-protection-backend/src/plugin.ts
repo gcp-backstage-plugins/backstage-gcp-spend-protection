@@ -31,6 +31,7 @@ import {
   capAmountOf,
   ENFORCE_JOB,
   liftProjectCap,
+  restoreSpendCaps,
   runEnforcement,
 } from './enforcement/enforceJob';
 import {
@@ -42,6 +43,7 @@ import {
   createNativeSpendCapProvider,
   InventoryProject,
   NativeDeps,
+  armedAmount,
   nativeProblem,
   reconcileProject,
 } from './enforcement/nativeSpendCap';
@@ -313,6 +315,12 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           createNativeSpendCapProvider({
             budgets: spendCapBudgets,
             records: nativeRecords,
+            capAmount: async projectId => {
+              const policy = await store.getPolicy(projectId);
+              const amount = policy ? capAmountOf(policy) : null;
+              return amount === null ? null : armedAmount(amount);
+            },
+            now: () => new Date(),
           }),
           ...added,
         ]);
@@ -382,11 +390,6 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             return (await snapshot).get(projectId);
           };
         };
-        const readEnvironments = () => {
-          const readProject = readProjects();
-          return async (projectId: string) =>
-            (await readProject(projectId))?.environment;
-        };
         const enforcement = {
           ...createEnforcementView({
             readProjects,
@@ -400,6 +403,20 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             simulatedSpend,
             now: () => new Date(),
           }),
+          restoreAmount: async (projectId: string, actor: string) => {
+            await audit.append({
+              actor,
+              action: 'cap.native.restore',
+              target: projectId,
+              dryRun: capShadowMode,
+              details: {},
+            });
+            return restoreSpendCaps(
+              { knex, store, native },
+              projectId,
+              capAmountOf,
+            );
+          },
           lift: (options: {
             projectId: string;
             actor: string;
@@ -648,8 +665,15 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                   shadowMode: capShadowMode,
                   simulatedSpend,
                   audit,
-                  environmentOf: readEnvironments(),
-                  native,
+                  // One inventory read for the whole run, both kinds of caps.
+                  ...(() => {
+                    const readProject = readProjects();
+                    return {
+                      environmentOf: async (projectId: string) =>
+                        (await readProject(projectId))?.environment,
+                      native: { ...native, lookup: readProject },
+                    };
+                  })(),
                   notifications: deps.gcpCore.notifications,
                   recipients: config.notifications.finopsRecipients,
                   logger,

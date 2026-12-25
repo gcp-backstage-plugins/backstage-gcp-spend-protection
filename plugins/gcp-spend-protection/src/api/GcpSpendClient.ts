@@ -17,6 +17,8 @@ export interface GcpSpendApi {
     projectId: string,
     change: PolicyChange,
   ): Promise<PolicyChangeResult>;
+  /** Writes the plugin's amounts over Google spend caps changed by hand. */
+  restoreCapAmount(projectId: string): Promise<unknown>;
 }
 
 /** @public */
@@ -82,6 +84,13 @@ export class GcpSpendClient implements GcpSpendApi {
 
   async listMyRequests() {
     return (await this.call<{ requests: MyRequest[] }>('/requests')).requests;
+  }
+
+  restoreCapAmount(projectId: string) {
+    return this.call<unknown>(
+      `/projects/${encodeURIComponent(projectId)}/restore-cap-amount`,
+      { method: 'POST' },
+    );
   }
 
   updatePolicy(projectId: string, change: PolicyChange) {

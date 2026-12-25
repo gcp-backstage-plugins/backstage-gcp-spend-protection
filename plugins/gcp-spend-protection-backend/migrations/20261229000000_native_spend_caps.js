@@ -12,6 +12,13 @@ exports.up = async function up(knex) {
     t.string('output_state');
     t.timestamp('checked_at', { useTz: true });
     t.timestamp('updated_at', { useTz: true }).notNullable();
+    // The budget's amount as last read in Google: differs from `amount` after a change by hand.
+    t.decimal('google_amount', 20, 4);
+    // A lift: not armed again at or below this amount during its UTC month (a cap is never lifted before its month).
+    t.decimal('lift_amount', 20, 4);
+    t.string('lift_period', 7);
+    // Runs that did not find a budget whose creation was not answered.
+    t.integer('lost_runs').notNullable().defaultTo(0);
     t.primary(['project_id', 'service_id']);
   });
 };

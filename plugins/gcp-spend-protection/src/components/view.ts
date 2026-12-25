@@ -70,6 +70,8 @@ export function capState(p: ProjectSpend): string | null {
   if (p.cap?.status === 'unknown' || p.cap?.status === 'applying') {
     return 'cap not confirmed';
   }
+  if (p.armedAtGoogle?.length) return 'a cap is still armed at Google';
+  if (p.changedInGoogle?.length) return 'a cap was changed in Google';
   return null;
 }
 
@@ -184,6 +186,13 @@ export function hardCapImpact(provider: string, amount: string): string {
     default:
       return `When the month-to-date spend reaches ${amount}, the enforcement provider ${provider} stops the project's workloads.${never}`;
   }
+}
+
+/** The services Google would pause at once with a spend cap of this amount (gross cost already there). */
+export function pausedAtOnce(p: ProjectSpend, amount: number): string[] {
+  return (p.serviceGross ?? [])
+    .filter(s => amount > 0 && s.gross >= amount)
+    .map(s => s.service);
 }
 
 /** The URL when it is http(s), else undefined: a link from another system never runs script (`javascript:`, `data:`). */

@@ -24,6 +24,12 @@ export function createSimulatedSpendCapApi() {
   /** Fails the next calls of an operation; `after`: the write is applied, its answer lost. */
   const failures = new Map<string, { after?: boolean; times: number }>();
   let seq = 0;
+  /** Budgets that exist and are not listed yet (a creation that shows up late). */
+  const unlisted = new Set<string>();
+  /** Creations of these projects are refused. */
+  const refused = new Set<string>();
+  /** Creations of these service ids are refused. */
+  const broken = new Set<string>();
   /** A lift accepted and not yet applied (`reconciling`). */
   const slow = { lifts: false };
   const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v));
@@ -51,8 +57,17 @@ export function createSimulatedSpendCapApi() {
   const invalid = (message: string) =>
     new GcpCoreError('INVALID_REQUEST', message);
 
+  /** Holds the next call of an operation until released. */
+  const gates = new Map<string, { reached: () => void; open: Promise<void> }>();
+
   const request: GcpHttpClient['request'] = async (req: any) => {
     const operation = req.operation as string;
+    const gate = gates.get(operation);
+    if (gate) {
+      gates.delete(operation);
+      gate.reached();
+      await gate.open;
+    }
     const path = req.url.split('/v1/')[1] as string;
     calls.push({
       operation,
@@ -74,6 +89,7 @@ export function createSimulatedSpendCapApi() {
         budgets: [...budgets.values()]
           .filter(
             b =>
+              !unlisted.has(b.name!) &&
               b.name!.startsWith(`${path.replace(/\/budgets$/, '')}/`) &&
               (!scope ||
                 b.budgetFilter.projects.some(
@@ -85,6 +101,13 @@ export function createSimulatedSpendCapApi() {
     } else if (operation === 'budgets.create') {
       const body = copy(req.body) as CloudBillingBudget;
       const filter = body.budgetFilter;
+      if (refused.has(projectOf(filter.projects[0]))) {
+        throw new GcpCoreError('FORBIDDEN', 'permission denied');
+      }
+      const [service] = (filter.services ?? []) as string[];
+      if (broken.has(String(service).slice('services/'.length))) {
+        throw new GcpCoreError('FORBIDDEN', 'permission denied');
+      }
       if (body.spendCap) {
         if (
           filter.projects.length !== 1 ||
@@ -158,6 +181,17 @@ export function createSimulatedSpendCapApi() {
     calls,
     numbers,
     slow,
+    unlisted,
+    refused,
+    broken,
+    hold(operation: string) {
+      let reached!: () => void;
+      let release!: () => void;
+      const atGate = new Promise<void>(r => (reached = r));
+      const open = new Promise<void>(r => (release = r));
+      gates.set(operation, { reached, open });
+      return { reached: atGate, release };
+    },
     /** The month's gross cost of a service: Google enforces on its own. */
     spend(projectId: string, serviceId: string, amount: number) {
       spend.set(`${projectId}/${serviceId}`, amount);

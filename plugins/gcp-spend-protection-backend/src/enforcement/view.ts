@@ -25,6 +25,8 @@ import {
 import {
   InventoryProject,
   NATIVE_CHECK_KEY,
+  armedAmount,
+  mayBeArmed,
   NATIVE_PROVIDER,
   nativeProblem,
 } from './nativeSpendCap';
@@ -52,6 +54,19 @@ export interface ProjectCapView {
    * Why a hard cap saved now would never be applied: the inventory, which the job asks, gives the project no
    * environment or another one than the save uses. Absent when it would.
    */
+  /**
+   * Google spend caps the plugin does not want anymore and has not proven disarmed, by service name: Google can still
+   * pause them.
+   */
+  armedAtGoogle?: string[];
+  /** Spend caps changed or removed by hand in Google, kept until restored; `googleAmount` null when removed. */
+  changedInGoogle?: Array<{
+    service: string;
+    amount: number;
+    googleAmount: number | null;
+  }>;
+  /** Month-to-date gross cost of the services a spend cap would cover: at or above an amount, Google pauses at once. */
+  serviceGross?: Array<{ service: string; gross: number }>;
   hardCapBlocker?:
     | 'environment_unknown'
     | 'environment_changed'
@@ -73,17 +88,28 @@ export interface EnforcementView {
   ownerMayLift(projectId: string): Promise<boolean>;
 }
 
+const spendCapName = (id: string) =>
+  SPEND_CAP_SERVICES[id as keyof typeof SPEND_CAP_SERVICES]?.name ?? id;
+
+/** Reasons for which the plugin no longer wants a cap that was armed. */
+const WITHDRAWN = new Set([
+  'shadow',
+  'not_allowed',
+  'excluded',
+  'environment',
+  'environment_changed',
+  'margin_above_maximum',
+  'below_minimum',
+  'hard_admin_only',
+]);
+
 const pausedServices = (cap: Cap) => {
   if (cap.provider !== NATIVE_PROVIDER || cap.status !== 'enforced') return {};
   const state = cap.preState as
     | { services?: Array<{ serviceId: string }> }
     | undefined;
   return {
-    pausedServices: (state?.services ?? []).map(
-      s =>
-        SPEND_CAP_SERVICES[s.serviceId as keyof typeof SPEND_CAP_SERVICES]
-          ?.name ?? s.serviceId,
-    ),
+    pausedServices: (state?.services ?? []).map(s => spendCapName(s.serviceId)),
   };
 };
 
@@ -115,10 +141,10 @@ export function createEnforcementView(deps: {
       (await readProject(projectId))?.environment;
   };
   const read = async () => {
-    const native =
-      defaultProvider === NATIVE_PROVIDER
-        ? await deps.store.getState<StoredNativeCheck>(NATIVE_CHECK_KEY)
-        : undefined;
+    // Read whatever the provider is now: caps armed before stay at Google until disarmed.
+    const native = await deps.store.getState<StoredNativeCheck>(
+      NATIVE_CHECK_KEY,
+    );
     const check = await deps.store.getState<StoredCheck>(ENFORCEMENT_CHECK_KEY);
     const now = deps.now();
     const of = (id: string) => ({
@@ -169,7 +195,56 @@ export function createEnforcementView(deps: {
         ? ('armed' as const)
         : ('not_armed' as const);
     };
-    return { check, now, of, standing };
+    /** What the page says of the caps at Google, wanted or not. */
+    const atGoogle = (
+      projectId: string,
+      rows: NativeCap[],
+      policy: ProjectPolicy | undefined,
+      hardCap: HardCapStatus | undefined,
+    ) => {
+      const configured: string[] =
+        config?.enforcement.nativeSpendCap?.services ?? [];
+      const wanted =
+        isNative &&
+        policy?.capMode === 'HARD' &&
+        !deps.shadowMode &&
+        !(
+          hardCap &&
+          !hardCap.enforced &&
+          WITHDRAWN.has(hardCap.reason as string)
+        );
+      const armed = new Set([
+        ...rows
+          .filter(r => mayBeArmed(r) && !(wanted && configured.includes(r.serviceId)))
+          .map(r => r.serviceId),
+        ...(native?.stillArmed?.[projectId] ?? []),
+      ]);
+      const changed = rows.filter(r => r.state === 'by_hand');
+      const gross = native?.gross?.[projectId];
+      return {
+        ...(armed.size
+          ? { armedAtGoogle: [...armed].sort().map(spendCapName) }
+          : {}),
+        ...(changed.length && wanted
+          ? {
+              changedInGoogle: changed.map(r => ({
+                service: spendCapName(r.serviceId),
+                amount: r.amount,
+                googleAmount: r.googleAmount ?? null,
+              })),
+            }
+          : {}),
+        ...(isNative && gross
+          ? {
+              serviceGross: Object.entries(gross).map(([id, amount]) => ({
+                service: spendCapName(id),
+                gross: amount,
+              })),
+            }
+          : {}),
+      };
+    };
+    return { check, now, of, standing, atGoogle };
   };
   return {
     problems: () => config?.enforcement.problems ?? [],
@@ -224,9 +299,10 @@ export function createEnforcementView(deps: {
           }),
         ),
       );
-      const { check, now, of, standing } = await read();
-      const nativeRows =
-        isNative && projectIds.length ? await deps.nativeRecords.list() : [];
+      const { check, now, of, standing, atGoogle } = await read();
+      const nativeRows = projectIds.length
+        ? await deps.nativeRecords.list()
+        : [];
       const { periodKey } = monthProgress(now);
       const all = projectIds.length ? await deps.caps.list(projectIds) : [];
       const byId = new Map(policies.map(p => [p.projectId, p]));
@@ -263,7 +339,7 @@ export function createEnforcementView(deps: {
                         standing: standing(
                           id,
                           nativeRows.filter(r => r.projectId === id),
-                          capAmount ?? 0,
+                          armedAmount(capAmount ?? 0),
                         ),
                       }
                     : {}),
@@ -277,6 +353,12 @@ export function createEnforcementView(deps: {
           return [
             id,
             {
+              ...atGoogle(
+                id,
+                nativeRows.filter(r => r.projectId === id),
+                policy,
+                hardCap,
+              ),
               ...(hardCap ? { hardCap } : {}),
               ...(blockers.get(id) ? { hardCapBlocker: blockers.get(id) } : {}),
               cap: shown
