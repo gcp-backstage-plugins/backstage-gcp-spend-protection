@@ -224,13 +224,19 @@ describe('budget file (gitops mode)', () => {
     );
   });
 
-  it('does not accept a cap mode or margin, which nothing writes yet (#96)', () => {
+  it('accepts the hard cap fields, optional, and nothing else of the cap (#96)', () => {
     const file = buildBudgetFile({
       projectId: 'demo-project-001',
       amount: 1,
       currency: 'EUR',
     });
-    for (const extra of [{ capMode: 'HARD' }, { hardCapMarginPct: 20 }]) {
+    const cap = {
+      capMode: 'HARD',
+      hardCapMarginPct: 20,
+      capEnforcement: { provider: 'none', note: 'n' },
+    };
+    expect(budgetFileSchema.safeParse({ ...file, ...cap }).success).toBe(true);
+    for (const extra of [{ capped: true }, { capMode: 'ENFORCED' }]) {
       expect(budgetFileSchema.safeParse({ ...file, ...extra }).success).toBe(
         false,
       );
@@ -441,5 +447,23 @@ describe('budgetOwnership: without the project number, a filter by number is unk
     const numbered = { ...owner, projectNumber: number };
     expect(budgetOwnership(of(`projects/${other}`), numbered)).toBe('no');
     expect(budgetOwnership(of(`projects/${number}`), numbered)).toBe('yes');
+  });
+});
+
+describe('the reference Terraform of the budget files (#96)', () => {
+  it('builds no cap from the file: the plugin alone enforces', () => {
+    const module = require('node:fs').readFileSync(
+      require('node:path').resolve(
+        __dirname,
+        '../../../../templates/terraform/budgets.tf',
+      ),
+      'utf8',
+    ) as string;
+    const code = module
+      .split('\n')
+      .filter(line => !line.trim().startsWith('#'))
+      .join('\n');
+    expect(code).not.toMatch(/capMode|hardCap|capEnforcement|spend_cap/);
+    expect(code.match(/resource "google_billing_budget"/g)).toHaveLength(1);
   });
 });

@@ -37,6 +37,7 @@ import {
   BudgetTarget,
   buildBudget,
   buildBudgetFile,
+  BudgetFileCap,
   checkAlertContacts,
   CloudBillingBudget,
   MAX_ALERT_CHANNELS,
@@ -53,6 +54,8 @@ import type {
 } from '../store/OutboxStore';
 import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
 import { errorSummary } from '../util/errorSummary';
+import { capWords } from './budgetFileCap';
+import type { InventoryProject } from '../enforcement/nativeSpendCap';
 import { shadowWriteKeepingWrites } from '../util/shadowWriteKeepingWrites';
 import {
   alsoAlerting,
@@ -133,6 +136,11 @@ export interface BudgetSyncDeps {
   channelRecords: ChannelStore;
   /** `backend.baseUrl`: with the database's secret, it identifies this installation. */
   installationUrl: string;
+  /** What the budget file of `mutationMode: gitops` says of a hard cap (#96). */
+  fileCap?: (
+    policy: ProjectPolicy,
+    project: InventoryProject | undefined,
+  ) => BudgetFileCap | undefined;
   gitops: GcpGitOpsProvider;
   audit: AuditLog;
   config: SpendProtectionConfig;
@@ -141,9 +149,13 @@ export interface BudgetSyncDeps {
   /** `gcpCore.clients.mode: simulated`: what is read comes from the simulator, and the shadow list says so. */
   simulatedClients: boolean;
   /** Project number and billing account from gcp-core, when it knows them; throws when it cannot be asked. */
-  lookupProject(
-    projectId: string,
-  ): Promise<{ projectNumber?: string; billingAccountId?: string } | undefined>;
+  lookupProject(projectId: string): Promise<
+    | (Partial<InventoryProject> & {
+        projectNumber?: string;
+        billingAccountId?: string;
+      })
+    | undefined
+  >;
   logger: LoggerService;
   now: () => Date;
   /** FinOps is mailed when an amount was changed outside Backstage. */
@@ -699,7 +711,20 @@ async function syncOne(
     topic: deps.config.pubsub.topic,
   };
   return deps.config.mutationMode === 'gitops'
-    ? syncGitOps(deps, row, policy, target, shadow, lookupFailed)
+    ? syncGitOps(
+        deps,
+        row,
+        policy,
+        {
+          ...target,
+          hardCap: deps.fileCap?.(
+            policy,
+            project as InventoryProject | undefined,
+          ),
+        },
+        shadow,
+        lookupFailed,
+      )
     : syncApi(deps, policy, target, project, shadow, lookupFailed);
 }
 
@@ -1530,6 +1555,7 @@ async function syncGitOps(
       details: {
         amount: target.amount,
         currency: target.currency,
+        ...(target.hardCap ? { hardCap: target.hardCap } : {}),
         path,
         ...(alertContacts.length
           ? { alertContacts: alertContacts.length }
@@ -1545,7 +1571,15 @@ async function syncGitOps(
               .now()
               .getTime()}`,
             title: `Budget of ${target.projectId}: ${target.amount} ${target.currency}`,
-            description: `Monthly budget of ${target.projectId} set to ${target.amount} ${target.currency} in Backstage (gcp-spend-protection).`,
+            description: `Monthly budget of ${target.projectId} set to ${
+              target.amount
+            } ${
+              target.currency
+            } in Backstage (gcp-spend-protection). ${capWords(
+              target.hardCap,
+              target.amount,
+              target.currency,
+            )}`,
             mutations: [replaceFileMutation(path, content)],
             actorEmail: policy.updatedBy,
             // Checked by gcp-core, then written byte for byte in the title, commit message and description

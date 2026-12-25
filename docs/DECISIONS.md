@@ -137,6 +137,12 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   margin above the maximum, or for a policy not saved by FinOps an amount below the minimum or an environment turned
   `hard_admin_only`, needs a new save; a lowered ceiling changes nothing. Source: Agent proposal from the second review
   of #122, 2026-12-25. Status: proposed.
+- 2026-12-25 · `budget-file.cap-enforcement` · Next to the stored mode and margin, the budget file of a hard cap says
+  who would act (`capEnforcement`: a provider or `none`), so that no reader takes the file for an enforcement; the
+  decision of 2026-12-23 named mode and margin only (#96). Source: Agent proposal, 2026-12-25. Status: proposed.
+- 2026-12-25 · `budget-file.writer` · The plugin alone writes the file and never reads it: a hand change is overwritten
+  at the next save, the file of a removed project is left to a person, no change request is opened by an upgrade or a
+  configuration change, and the cap applies when saved, not when merged (#96). Source: Agent proposal. Status: proposed.
 - 2026-12-25 · `budget-file.schema-version` · The budget file keeps `schemaVersion` 1 when an optional field is added
   (`alertContacts`): old files stay valid, and an adopter updates their copy of the schema before the field is used.
   Source: Agent proposal of #99, 2026-12-25. Status: proposed.

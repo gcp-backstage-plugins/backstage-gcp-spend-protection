@@ -72,6 +72,7 @@ import {
   createGoogleBudgetsClient,
   createSimulatedBudgetsClient,
 } from './budgets/budgetsClient';
+import { budgetFileCap } from './budgets/budgetFileCap';
 import {
   BUDGET_SYNC_JOB,
   contactsProject,
@@ -362,9 +363,8 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             },
             installation: installationLabel,
             account: async projectId =>
-              (await listInventory()).find(
-                p => p.projectId === projectId,
-              )?.billingAccountId ?? config?.billingAccountId,
+              (await listInventory()).find(p => p.projectId === projectId)
+                ?.billingAccountId ?? config?.billingAccountId,
             now: () => new Date(),
           }),
           // No `problem`: a configuration that stops nothing must still lift what was stopped.
@@ -688,6 +688,17 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                   coreShadowMode: gcpCore.settings.shadowMode,
                   simulatedClients: gcpCore.settings.clientsMode !== 'google',
                   lookupProject,
+                  fileCap: (policy, project) =>
+                    budgetFileCap(
+                      {
+                        config,
+                        providers,
+                        shadowMode: capShadowMode,
+                        simulated: simulatedSpend,
+                      },
+                      policy,
+                      project,
+                    ),
                   notifications: gcpCore.notifications,
                   logger,
                   now: () => new Date(),

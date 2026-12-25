@@ -801,6 +801,40 @@ export default createBackendModule({
 });
 ```
 
+### The hard cap in the budget file (gitops mode)
+
+The file of a project with a hard cap carries, next to the budget:
+
+```json
+"capMode": "HARD",
+"hardCapMarginPct": 20,
+"capEnforcement": { "provider": "webhook", "appliesTo": "project", "note": "Not enforced by this file: …" }
+```
+
+- **The file enforces nothing.** `budgets.tf` creates an alerts-only budget from it and ignores these fields; never
+  build a cap from them. The plugin alone enforces: through `webhook` for an external system, or a Google mode.
+- `capEnforcement.provider` is who would act **as configured when the file was written**: `none` in a simulation, with
+  `dry-run`, a provider not available or misconfigured, no billing export (except Google spend caps), a project the
+  allow-list, a label or its environment keeps out. `appliesTo: each-service` for Google spend caps: the project total
+  is not capped. Whether a cap is enforced now is on the plugin's page only.
+- The plugin opens a change request and never merges it. Do not auto-merge a change of these fields.
+- **The plugin is the only writer and never reads the file back.** A change made by hand in Git changes no cap and is
+  overwritten at the project's next save.
+- **The cap applies in the plugin when it is saved**, not when the change request is merged: refusing or closing the
+  request does not undo it (the budget then reads `REFUSED`). While a request is open, a newer setting waits and the
+  page says so.
+- A project turned back to a soft budget gets a change request that removes the three fields. A soft budget's file is
+  what it was before.
+- A project that no longer exists keeps its file until you delete it; the plugin's caps follow the policy and the
+  inventory, never the file.
+- A provider or mode change opens no change request by itself: files are updated at each project's next save.
+
+**Upgrade**: copy the new `schemas/budget-file.schema.json` into the budgets repository first (the old copy refuses a
+file with these fields), then upgrade the plugin. No change request is opened by the upgrade for files already written;
+a project with a hard cap gets the fields at its next save (or when a sync that had not succeeded runs again).
+`schemaVersion` stays 1, and your Terraform module of today keeps working. Changelog: "gitops budget files of hard-cap
+projects now carry `capMode`, `hardCapMarginPct` and `capEnforcement`".
+
 ## Phase 5. CI jobs (GitOps mode only)
 
 **Inputs**: the budgets repository (`gcpSpendProtection.gitops.repository`), its CI platform, the IaC pipeline that

@@ -1,0 +1,109 @@
+/**
+ * What a budget file says of a project's hard cap (#96): the stored mode and margin, and the provider that would act as
+ * configured now, or `none`. It never claims that the cap is enforced: the page does.
+ */
+import {
+  environmentGate,
+  providerScope,
+  SpendProtectionConfig,
+  BudgetFileCap,
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import { availableProvider, ProviderRegistry } from '../enforcement/providers';
+import {
+  InventoryProject,
+  NATIVE_PROVIDER,
+  nativeProblem,
+} from '../enforcement/nativeSpendCap';
+import {
+  WORKLOAD_STOP_PROVIDER,
+  workloadStopProblem,
+} from '../enforcement/workloadStop';
+import type { ProjectPolicy } from '../store/SpendStore';
+
+export interface BudgetFileCapDeps {
+  config: SpendProtectionConfig;
+  providers: ProviderRegistry;
+  /** The plugin's or gcp-core's shadow mode. */
+  shadowMode: boolean;
+  /** gcp-core's clients are simulated. */
+  simulated: boolean;
+}
+
+/** The provider that would act on a hard cap of this project; `none` when anything keeps it from being capped. */
+function actingProvider(
+  deps: BudgetFileCapDeps,
+  policy: ProjectPolicy,
+  project: InventoryProject | undefined,
+): string {
+  const { config } = deps;
+  const { enforcement } = config;
+  const id = enforcement.defaultProvider;
+  if (
+    enforcement.problems ||
+    deps.shadowMode ||
+    deps.simulated ||
+    id === 'dry-run' ||
+    !availableProvider(deps.providers, id)
+  ) {
+    return 'none';
+  }
+  let section;
+  if (id === NATIVE_PROVIDER) {
+    if (nativeProblem(config)) return 'none';
+    section = enforcement.nativeSpendCap;
+  } else {
+    // Google measures its own spend; every other provider is called on what the billing export says.
+    if (!config.billingExport.enabled) return 'none';
+    if (id === WORKLOAD_STOP_PROVIDER) {
+      if (workloadStopProblem(config)) return 'none';
+      section = enforcement.reversibleWorkloadStop;
+    }
+  }
+  if (section && providerScope(section, project).scope !== 'in') return 'none';
+  const gap = environmentGate({
+    saved: policy.environment,
+    current: project?.environment,
+    environments: config.environments,
+    policy: {
+      monthlyThreshold: policy.monthlyThreshold,
+      marginPct: policy.hardCapMarginPct,
+      savedByAdmin: policy.savedByAdmin ?? false,
+    },
+  });
+  return gap ? 'none' : id;
+}
+
+/** Undefined for a soft budget: its file is what it was before. */
+export const budgetFileCap = (
+  deps: BudgetFileCapDeps,
+  policy: ProjectPolicy,
+  project: InventoryProject | undefined,
+): BudgetFileCap | undefined =>
+  policy.capMode === 'HARD' && policy.hardCapMarginPct !== null
+    ? {
+        marginPct: policy.hardCapMarginPct,
+        provider: actingProvider(deps, policy, project),
+      }
+    : undefined;
+
+const whoActs = (provider: string): string => {
+  if (provider === 'none') return 'As configured now, nothing enforces it.';
+  if (provider === NATIVE_PROVIDER) {
+    return `The plugin's ${provider} acts on it, per service: each configured service is capped at that amount, the project total is not.`;
+  }
+  return `The plugin's ${provider} acts on it.`;
+};
+
+/** The sentence of the change request: the cap in words. */
+export function capWords(
+  cap: BudgetFileCap | undefined,
+  amount: number,
+  currency: string,
+): string {
+  if (!cap) return 'No hard cap: a soft budget.';
+  const at = Math.round(amount * (100 + cap.marginPct)) / 100;
+  const asked = `Hard cap asked: ${at} ${currency} (the budget + ${cap.marginPct} %).`;
+  return `${asked} ${whoActs(
+    cap.provider,
+  )} The cap is set in the plugin, not by this change: merging or refusing it does not change the cap.`;
+}
