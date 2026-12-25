@@ -76,4 +76,7 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 - 2026-12-25 · `alerts.contacts-gitops-typed-here` · Only an address typed while `mutationMode` is `gitops`, where the
   form says that it goes to Git, is written to a budget file; one typed in `api` mode is not. Source: Agent proposal of
   #99, 2026-12-25. Status: proposed.
+- 2026-12-25 · `alerts.contacts-gitops-switch` · Alert contacts in `gitops` mode need their own key,
+  `alerts.contacts.writeToGit`, off by default, because the effect is a permanent publication in Git and
+  `allowedDomains` may already be set. Source: Agent proposal from the review of #123, 2026-12-25. Status: proposed.
 

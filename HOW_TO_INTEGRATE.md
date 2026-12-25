@@ -356,12 +356,13 @@ Who may use them is the plugin's proposal, not yet an operator decision (`docs/D
 
 ### Alert contacts in gitops mode
 
-With `mutationMode: gitops` and a non-empty `alerts.contacts.allowedDomains`, project owners type e-mail addresses in
-the policy form (`channelProject` is not used). The plugin creates no channel and needs no new permission: it writes
+With `mutationMode: gitops`, `alerts.contacts.writeToGit: true` and a non-empty `alerts.contacts.allowedDomains`,
+project owners type e-mail addresses in the policy form (`channelProject` is not used). `writeToGit` is off by default:
+accepted domains alone publish nothing, and the backend says at start that the option exists. The plugin creates no channel and needs no new permission: it writes
 the addresses in the optional `alertContacts` field of the project's budget file (1 to 5, unique), and your Terraform
 creates the channels. Existing channels and the default recipients switch are not offered in this mode.
 
-**Stop and ask** the operator before you set the accepted domains:
+**Stop and ask** the operator before you set `writeToGit`:
 
 - **the addresses are written to the Git repository** of the budget files: everyone who can read it sees them, and its
   history keeps them after a removal. The form says so to whoever types them;
@@ -371,8 +372,8 @@ creates the channels. Existing channels and the default recipients switch are no
 **Upgrade before you set them**, in this order: (1) copy the new `schemas/budget-file.schema.json` into the budgets
 repository (the old copy refuses a file with `alertContacts`); (2) update `templates/terraform/budgets.tf` in your
 pipeline, set `budget_alert_channel_project_id` (Monitoring API enabled) and grant the pipeline the channel role there
-(`docs/iam-permissions.md`; `main.tf` does it with `alert_channel_project_id` and `pipeline_sa_email`); (3) set the
-domains. Files written before stay valid, and `schemaVersion` stays 1.
+(`docs/iam-permissions.md`; `main.tf` does it with `alert_channel_project_id` and `pipeline_sa_email`); (3) set
+`writeToGit: true` and the domains. Files written before stay valid, and `schemaVersion` stays 1.
 
 What to know:
 
@@ -382,8 +383,9 @@ What to know:
   The address is in the files and in the Terraform state.
 - A change of the contacts is a change request like a change of the amount: it applies once merged. While one is open,
   the next change waits.
-- A domain you remove, or emptying the list, takes its addresses out of the file at the project's next save: the
-  change request shows the removal.
+- A domain you remove, emptying the list, or `writeToGit: false`, takes the addresses out of the file at the project's
+  next save: the change request shows the removal.
+- Saving contacts here replaces the list kept from `api` mode, if any; the form says how many.
 
 ### Install from GitHub
 

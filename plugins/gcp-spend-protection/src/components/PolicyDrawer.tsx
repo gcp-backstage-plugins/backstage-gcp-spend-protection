@@ -385,6 +385,16 @@ export function PolicyDrawer(props: {
                     receives the budget's alert e-mails: add only people who
                     expect them.
                   </Text>
+                  {inGit && !!project.apiModeContacts && (
+                    <Alert
+                      status="info"
+                      title={`Saving contacts here replaces the ${
+                        project.apiModeContacts
+                      } ${
+                        project.apiModeContacts === 1 ? 'address' : 'addresses'
+                      } kept from api mode, which are not in the budget file.`}
+                    />
+                  )}
                   {inGit && (
                     <Alert
                       status="warning"

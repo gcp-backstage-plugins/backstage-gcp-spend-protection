@@ -166,6 +166,8 @@ export interface ProjectSummary {
    * that of the address' notification channel at the latest sync (null: not synced).
    */
   alertContacts?: Array<{ email: string; state: ContactState | null }>;
+  /** `gitops`: addresses kept from `api` mode, not written to Git, that a save of contacts would replace. */
+  apiModeContacts?: number;
   /** With `alertContacts`: the existing channels referred to, by name; never their address. */
   alertChannels?: Array<{ name: string; state: ContactState | null }>;
   /** With `alertContacts`: what FinOps asked, and whether the budget has its default recipients disabled now. */
@@ -200,6 +202,14 @@ const inThisMode = (
     defaultsOffChannels: null,
   };
 };
+
+const keptFromApi = (
+  c: AlertContacts | undefined,
+  gitops: boolean | undefined,
+) =>
+  gitops && c && !c.inGit && c.emails.length
+    ? { apiModeContacts: c.emails.length }
+    : {};
 
 const recipientsOf = (c: AlertContacts | undefined) => ({
   alertContacts: (c?.emails ?? []).map(email => ({
@@ -588,9 +598,12 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         dailySpend,
         topServices: top[p.projectId] ?? [],
         ...(deps.contacts && readsAddresses(p)
-          ? recipientsOf(
-              inThisMode(contacts.get(p.projectId), deps.contacts.gitops),
-            )
+          ? {
+              ...recipientsOf(
+                inThisMode(contacts.get(p.projectId), deps.contacts.gitops),
+              ),
+              ...keptFromApi(contacts.get(p.projectId), deps.contacts.gitops),
+            }
           : {}),
         budgetSync: sync
           ? {

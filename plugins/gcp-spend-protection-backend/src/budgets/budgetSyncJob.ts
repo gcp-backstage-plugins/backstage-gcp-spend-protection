@@ -1098,9 +1098,11 @@ async function contactsForGit(
   deps: RunDeps,
   projectId: string,
 ): Promise<string[]> {
+  const settings = deps.config.alerts.contacts;
+  if (!settings?.writeToGit) return [];
   const stored = await deps.contacts.get(projectId);
   if (!stored?.inGit) return [];
-  const domains = deps.config.alerts.contacts?.allowedDomains ?? [];
+  const domains = settings.allowedDomains;
   return stored.emails
     .filter(e => checkAlertContacts([e], domains).ok)
     .slice(0, MAX_ALERT_CHANNELS);

@@ -716,4 +716,16 @@ describe('PolicyDrawer in gitops mode (#99)', () => {
       screen.getByLabelText(/existing notification channel/i),
     ).toBeInTheDocument();
   });
+
+  it('says that saving here replaces the addresses kept from api mode', () => {
+    renderDrawer(
+      fakeApi(),
+      project({ alertContacts: [], apiModeContacts: 2 }),
+      jest.fn(),
+      gitops,
+    );
+    expect(
+      screen.getByText(/replaces the 2 addresses kept from api mode/i),
+    ).toBeVisible();
+  });
 });

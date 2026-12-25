@@ -48,14 +48,22 @@ describeWithPostgres('alert contacts in gitops mode', () => {
   });
 
   async function start(
-    opts: { domains?: string[]; refusal?: string; leftBranch?: boolean } = {},
+    opts: {
+      domains?: string[];
+      refusal?: string;
+      leftBranch?: boolean;
+      /** `alerts.contacts.writeToGit`; undefined: the key is absent. */
+      writeToGit?: boolean;
+      api?: boolean;
+      logger?: ReturnType<typeof mockServices.logger.mock>;
+    } = { writeToGit: true },
   ) {
     const tasks = new Map<string, () => Promise<void>>();
     const scheduler = mockServices.scheduler.mock();
     scheduler.scheduleTask.mockImplementation(async task => {
       tasks.set(task.id, task.fn as () => Promise<void>);
     });
-    const logger = mockServices.logger.mock();
+    const logger = opts.logger ?? mockServices.logger.mock();
     logger.child.mockReturnValue(logger);
     const writes: Array<{ path: string; body: any }> = [];
     const gitops = createGitlabGitOpsProvider({
@@ -134,11 +142,19 @@ describeWithPostgres('alert contacts in gitops mode', () => {
         mockServices.rootConfig.factory({
           data: {
             gcpSpendProtection: {
-              mode: 'active',
-              mutationMode: 'gitops',
+              mode: opts.api ? 'shadow' : 'active',
+              mutationMode: opts.api ? 'api' : 'gitops',
               currency: 'EUR',
               gitops: { repository: 'platform/budgets' },
-              alerts: { contacts: { allowedDomains: domains } },
+              alerts: {
+                contacts: {
+                  allowedDomains: domains,
+                  ...('writeToGit' in opts && opts.writeToGit === undefined
+                    ? {}
+                    : { writeToGit: opts.writeToGit ?? true }),
+                  ...(opts.api ? { channelProject: 'demo-project-006' } : {}),
+                },
+              },
               environments: { dev: { maxSelfServiceThreshold: 5000 } },
             },
           },
@@ -306,6 +322,95 @@ describeWithPostgres('alert contacts in gitops mode', () => {
     );
     expect(view.budgetSync.lastError).not.toContain(CONTACT);
     expect(t.logged()).not.toContain(CONTACT);
+    await t.backend.stop();
+  });
+
+  it.each([
+    ['absent', undefined],
+    ['false', false],
+  ])(
+    'offers and writes nothing while writeToGit is %s, and says at start that the option exists',
+    async (_n, writeToGit) => {
+      const t = await start({ writeToGit });
+      expect((await t.settings()).alertContacts).toEqual({
+        enabled: false,
+        allowedDomains: [],
+        max: 5,
+      });
+      expect((await t.save({ alertContacts: [CONTACT] })).status).toBe(400);
+      expect((await t.save({})).status).toBe(200);
+      await t.sync();
+      expect(t.file()).not.toHaveProperty('alertContacts');
+      expect(await t.view()).not.toHaveProperty('alertContacts');
+      expect(t.logged()).toContain('alerts.contacts.writeToGit');
+      await t.backend.stop();
+    },
+  );
+
+  it('writes nothing of the contacts kept for Git once writeToGit is off again', async () => {
+    const first = await start();
+    await first.save({ alertContacts: [CONTACT] });
+    await first.backend.stop();
+    const t = await start({ writeToGit: false });
+    await t.sync();
+    expect(t.file()).not.toHaveProperty('alertContacts');
+    await t.backend.stop();
+  });
+
+  it('a save in api mode takes back the leave to write to Git', async () => {
+    const first = await start();
+    await first.save({ alertContacts: [CONTACT] });
+    await first.backend.stop();
+    const api = await start({ api: true });
+    expect(
+      (await api.save({ alertContacts: ['other@example.com'] })).status,
+    ).toBe(200);
+    await api.backend.stop();
+    const t = await start();
+    await t.save({});
+    await t.sync();
+    expect(t.file()).not.toHaveProperty('alertContacts');
+    await t.backend.stop();
+  });
+
+  it('writes the contacts saved with a request above the ceiling', async () => {
+    const t = await start();
+    await t.save({});
+    const res = await t.save({
+      monthlyThreshold: 9000,
+      justification: 'launch',
+      alertContacts: [CONTACT],
+    });
+    expect(res.status).toBe(202);
+    await t.sync();
+    expect(t.file().alertContacts).toEqual([CONTACT]);
+    await t.backend.stop();
+  });
+
+  it('leaves an address out of an error that quotes it in another case', async () => {
+    const t = await start({
+      refusal: `rejected: ${CONTACT.toUpperCase()}`,
+      writeToGit: true,
+    });
+    await t.save({ alertContacts: [CONTACT] });
+    await t.sync();
+    const { lastError } = (await t.view()).budgetSync;
+    expect(lastError.toLowerCase()).not.toContain(CONTACT);
+    expect(t.logged().toLowerCase()).not.toContain(CONTACT);
+    await t.backend.stop();
+  });
+
+  it('says how many addresses kept from api mode a save here would replace', async () => {
+    const t = await start();
+    await createContactsStore(knex).setEmails(
+      PROJECT,
+      [CONTACT, 'b@example.com'],
+      ACTOR,
+      new Date(),
+    );
+    expect((await t.view()).apiModeContacts).toBe(2);
+    await t.save({ alertContacts: ['c@example.com'] });
+    expect(await t.view()).not.toHaveProperty('apiModeContacts');
     await t.backend.stop();
   });
 });

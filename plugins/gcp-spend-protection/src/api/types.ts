@@ -61,6 +61,8 @@ export interface ProjectSpend {
   alertChannels?: Array<{ name: string; state: ChannelState | null }>;
   /** With `alertContacts`: what FinOps asked, and whether the budget has its default recipients disabled now. */
   disableDefaultRecipients?: boolean;
+  /** `gitops`: addresses kept from `api` mode that saving contacts would replace. */
+  apiModeContacts?: number;
   defaultRecipientsDisabled?: boolean;
   pendingRequest: {
     id: number;

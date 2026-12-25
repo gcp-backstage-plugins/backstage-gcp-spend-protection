@@ -101,14 +101,19 @@ export interface Config {
       /** Hours without a new signal after which an alert is resolved (default 48). */
       quietHoursToResolve?: number;
       /**
-       * E-mail contacts typed per project. api: off without a project and an accepted domain. gitops: off without an
-       * accepted domain; the addresses are written in the budget files, so in Git.
+       * E-mail contacts typed per project. api: off without a project and an accepted domain. gitops: off unless
+       * writeToGit is true and a domain is accepted.
        */
       contacts?: {
         /** api: project the Cloud Monitoring notification channels are created in. */
         channelProject?: string;
         /** Domains an address may belong to (exact match). Empty (default): nothing is accepted. */
         allowedDomains?: string[];
+        /**
+         * gitops: offer the contacts. THE ADDRESSES ARE PUBLISHED in the Git repository of the budget files and stay
+         * in its history. Update the schema copy and Terraform there first. Default false.
+         */
+        writeToGit?: boolean;
       };
     };
     enforcement?: {
