@@ -21,7 +21,7 @@ export interface SpendCapContext {
    */
   capId: string;
   projectId: string;
-  /** UTC month `YYYY-MM` of the crossing. */
+  /** Billing month `YYYY-MM` of the crossing: from midnight US Pacific time. */
   periodKey: string;
   monthlyThreshold: number;
   hardCapMarginPct: number;

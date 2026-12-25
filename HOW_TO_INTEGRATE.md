@@ -495,7 +495,10 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 ### Hard caps
 
 A project saved with a **hard** cap asks the plugin to stop its spend once the month-to-date net cost reaches
-`threshold × (1 + margin)`. What "stop" means is an **enforcement provider**:
+`threshold × (1 + margin)`. **A month, for a cap, its cost and a lift, is the Cloud Billing month: it starts at
+midnight US Pacific time** ([budgets](https://docs.cloud.google.com/billing/docs/how-to/budgets)), 07:00 or 08:00 UTC.
+The page's month-to-date figure and the pacing alerts still use the UTC month, so they differ from the cap's for those
+hours. What "stop" means is an **enforcement provider**:
 
 | `enforcement.defaultProvider` | What it does |
 |---|---|
@@ -589,7 +592,9 @@ plus everything else. Persistent resources (virtual machines, storage, minimum i
 alert e-mails (50, 80, 100 %) go to billing administrators and project owners and cannot be changed. First-party
 billing accounts only, no reseller account.
 
-An amount is rounded up to the cent, and is at least 1: a cap is never armed below what was asked. A creation whose
+An amount is rounded up to the smallest unit of the currency (whole yen), and is at least 1: a cap is never armed
+below what was asked. A refused creation is asked again once a day, or when the policy is saved, with one audit row for
+the episode. A creation whose
 answer was lost is looked for during two more runs before it is made again; a budget that shows up later is disarmed,
 so one stays armed per service. With the billing export on, the drawer warns before a save when a service's gross cost
 of the month is already at the amount: Google would pause it at once.
@@ -600,15 +605,19 @@ budget, read back within `maxExportAgeHours`; a paused service shows as `capped:
 
 - **Lift** (`lift-cap`): each paused cap is set to `AWAITING_NEXT_PERIOD`; services can take up to one hour to resume.
   It is confirmed only once Google says so. Caps not reached **stay armed**. Google ends every pause at the next month.
-- **A lift holds** for the month it is made in, made on the page or in the Google console: the lifted service is not
-  armed again at or below that amount, whatever happens in between (soft cap, shadow mode, allow-list, label,
-  environment, other provider, restart). A higher amount arms it again; the next month too.
+- A lift frees every budget of the plugin that pauses a service, and says `lifted` only when none does.
+- **A lift holds** for the billing month it is made in, made on the page or in the Google console, for a service that was
+  paused: it is not armed again at or below the amount that was in force at Google (raised by hand included), or the
+  policy's if higher, whatever happens in between (soft cap, shadow mode, allow-list, label, environment, other
+  provider, restart). A higher amount arms it again; the next month too. A lift with nothing paused switches nothing off.
+- After a lift, the page names the caps still armed (services not reached).
 - **Changed by hand** (amount, scope, removed, converted), while the policy asks for the cap: kept as it is, the page
   shows both amounts, and `POST …/projects/<gcp-project-id>/restore-cap-amount` (the button in the drawer) writes the
   plugin's back. A save that changes the amount writes the new one too. Who may restore is who may lift.
 - **No longer wanted** (soft cap, another provider, shadow mode, environment or allow-list that no longer permits it,
   exclusion label), changed by hand or not: the budget is turned into an alerts-only budget, at the next run. Until
   that is proven, the page says `a cap is still armed at Google`, and FinOps is mailed once (`cap.native.still_armed`).
+  A project that left the inventory is disarmed too (an inventory that lists nothing counts as not read).
   Nothing is deleted; remove the leftovers yourself. A paused service stays paused until it is lifted. When the inventory, the Budgets API or the
   `enforcement` section cannot be read, nothing is armed, changed or disarmed.
 - **Shadow mode** creates nothing (it records `cap.native.arm` as skipped) and still turns existing caps into

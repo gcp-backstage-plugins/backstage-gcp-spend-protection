@@ -21,7 +21,7 @@ import {
   environmentGate,
   GCP_SPEND_PROTECTION_PLUGIN_ID,
   hardCapAmount,
-  monthProgress,
+  billingMonth,
   planCap,
   SPEND_CAP_SERVICES,
   SpendProtectionConfig,
@@ -527,7 +527,12 @@ async function runNativeCaps(deps: EnforcementDeps): Promise<void> {
     ...hard.map(p => p.projectId),
     ...rows.map(r => r.projectId),
   ]);
-  if (!projects.size) return;
+  if (
+    !projects.size &&
+    config.enforcement.defaultProvider !== NATIVE_PROVIDER
+  ) {
+    return;
+  }
   const max = config.enforcement.maxCapsPerRun ?? DEFAULT_MAX_CAPS_PER_RUN;
   const deferred: string[] = [];
   const reasons: StoredNativeCheck['projects'] = {};
@@ -820,7 +825,7 @@ export async function runEnforcement(
       );
       return await finish({ status: 'skipped', reason: 'simulated spend' });
     }
-    const { periodKey } = monthProgress(now);
+    const periodKey = billingMonth(now);
     const max = config.enforcement.maxCapsPerRun ?? DEFAULT_MAX_CAPS_PER_RUN;
     const calls = { made: 0 };
     const errors: string[] = [];

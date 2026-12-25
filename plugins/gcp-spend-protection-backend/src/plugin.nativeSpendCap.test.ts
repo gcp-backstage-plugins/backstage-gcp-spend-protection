@@ -17,6 +17,7 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
 import request from 'supertest';
+import { createNativeSpendCapProvider } from './enforcement/nativeSpendCap';
 import { createSimulatedSpendCapApi } from './enforcement/spendCapSimulator';
 import { gcpSpendProtectionPlugin } from './plugin';
 import { createTestDatabase, describeWithPostgres } from './store/testDatabase';
@@ -41,7 +42,7 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
       'spend_native_caps',
       'spend_caps',
       'spend_project_policies',
-      'spend_plugin_state',
+      'spend_state',
       'spend_audit_log',
     ]) {
       if (await knex.schema.hasTable(table)) await knex(table).del();
@@ -60,6 +61,11 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     account?: string;
     /** Month-to-date gross cost of Gemini in the billing export; switches the export on. */
     gross?: number;
+    /** The project is no longer in the inventory (which still lists others). */
+    gone?: boolean;
+    /** Month-to-date net cost of the project in the billing export. */
+    net?: number;
+    currency?: string;
   }
 
   async function start(
@@ -85,7 +91,19 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
           { project_id: PROJECT, service_id: GEMINI, gross_cost: now.gross },
         ],
       },
-      { match: /month_to_date_net_cost/, rows: () => [] },
+      {
+        match: /month_to_date_net_cost/,
+        rows: () =>
+          now.net === undefined
+            ? []
+            : [
+                {
+                  project_id: PROJECT,
+                  month_to_date_net_cost: now.net,
+                  currency: 'EUR',
+                },
+              ],
+      },
       {
         match: /MAX\(export_time\)/,
         rows: () => [{ export_time: new Date().toISOString() }],
@@ -130,7 +148,7 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
                   listProjects: async () => {
                     inventory.reads++;
                     if (now.inventoryFails) throw new Error('down');
-                    return [
+                    const all = [
                       {
                         projectId: PROJECT,
                         displayName: 'Project',
@@ -149,6 +167,7 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
                         billingAccountId: ACCOUNT,
                       },
                     ];
+                    return now.gone ? all.slice(1) : all;
                   },
                 },
               },
@@ -180,7 +199,7 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
             gcpSpendProtection: {
               mode: options.mode ?? 'active',
               mutationMode: 'gitops',
-              currency: 'EUR',
+              currency: options.currency ?? 'EUR',
               notifications: { finopsRecipients: ['finops@example.com'] },
               ...(options.gross === undefined
                 ? {}
@@ -971,19 +990,6 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     },
   );
 
-  it('a lift after Google ended the month also disarms what would pause again', async () => {
-    const { run, save, lift, google } = await start();
-    await save();
-    await run();
-    google.spend(PROJECT, GEMINI, 700);
-    await run();
-    google.nextMonth();
-    expect((await lift()).status).toBe(200);
-    await run();
-    google.spend(PROJECT, GEMINI, 700);
-    expect(budgetsOf(google).filter(b => b.state === 'ENFORCED')).toEqual([]);
-  });
-
   it('a month Google ended by itself is no lift', async () => {
     const { run, save, google } = await start();
     await save();
@@ -1028,13 +1034,396 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     expect((await view()).changedInGoogle).toBeUndefined();
   });
 
-  it('asks a refused creation again at the next run', async () => {
+  it('asks a project always refused once a day, with one audit row', async () => {
     const { run, save, google } = await start();
     google.refused.add(PROJECT);
     await save();
+    for (let i = 0; i < 5; i++) await run();
+    const creates = () =>
+      google.calls.filter(c => c.operation === 'budgets.create').length;
+    expect(creates()).toBe(2);
+    expect(
+      await knex('spend_audit_log').where('action', 'cap.native.arm'),
+    ).toHaveLength(1);
+    // A day later, and once the right is granted.
+    await knex('spend_native_caps').update({
+      updated_at: new Date(Date.now() - 25 * 3_600_000),
+    });
+    await knex('spend_project_policies').update({
+      updated_at: new Date(Date.now() - 26 * 3_600_000),
+    });
     await run();
+    expect(creates()).toBe(4);
     google.refused.clear();
+    await save();
     await run();
     expect(budgetsOf(google)).toHaveLength(2);
+  });
+
+  describe('months are billing months: midnight US Pacific time', () => {
+    const at = (instant: string) => jest.setSystemTime(new Date(instant));
+    beforeEach(() => {
+      jest.useFakeTimers({
+        doNotFake: [
+          'hrtime',
+          'nextTick',
+          'performance',
+          'queueMicrotask',
+          'setImmediate',
+          'clearImmediate',
+          'setInterval',
+          'clearInterval',
+          'setTimeout',
+          'clearTimeout',
+        ],
+      });
+    });
+    afterEach(() => jest.useRealTimers());
+
+    it.each([
+      // Lifted during the month, evening of the last day, next month: UTC instants.
+      [
+        'summer',
+        '2026-06-20T12:00:00Z',
+        '2026-07-01T03:00:00Z',
+        '2026-07-01T09:00:00Z',
+      ],
+      [
+        'winter',
+        '2026-11-20T12:00:00Z',
+        '2026-12-01T03:00:00Z',
+        '2026-12-01T09:00:00Z',
+      ],
+    ])(
+      'in %s, a lift neither ends early nor holds the next month',
+      async (_n, during, lastEvening, nextMonth) => {
+        for (const liftedAt of [during, lastEvening]) {
+          await knex('spend_native_caps').del();
+          await knex('spend_caps').del();
+          await knex('spend_project_policies').del();
+          at(during);
+          const { run, save, lift, google } = await start();
+          await save();
+          await run();
+          google.spend(PROJECT, GEMINI, 700);
+          await run();
+          at(liftedAt);
+          expect((await lift()).status).toBe(200);
+          // Still the month of the lift, past midnight UTC: nothing pauses it again.
+          at(lastEvening);
+          await run();
+          await save(500, 'SOFT');
+          await run();
+          await save();
+          await run();
+          const gemini = () =>
+            [...google.budgets.values()]
+              .filter(
+                (b: any) =>
+                  b.spendCap && b.budgetFilter.services[0].endsWith(GEMINI),
+              )
+              .map((b: any) => b.spendCap.outputState);
+          expect(gemini()).not.toContain('ENFORCED');
+          expect(gemini()).not.toContain('CONFIGURED');
+          // The next month has its cap.
+          at(nextMonth);
+          google.nextMonth();
+          await run();
+          expect(gemini()).toEqual(['CONFIGURED']);
+        }
+      },
+    );
+  });
+
+  const raisedByHand = async () => {
+    const app = await start();
+    await app.save();
+    await app.run();
+    const budget: any = [...app.google.budgets.values()][0];
+    budget.amount.specifiedAmount.units = '2000';
+    await app.run();
+    app.google.spend(PROJECT, GEMINI, 2100);
+    await app.run();
+    return app;
+  };
+
+  it.each(['the page', 'the Google console'])(
+    'holds up to the amount in force at Google, raised by hand (lifted on %s)',
+    async where => {
+      const { run, save, lift, google } = await raisedByHand();
+      if (where === 'the page') await lift();
+      else {
+        const budget: any = [...google.budgets.values()][0];
+        budget.spendCap.outputState = 'AWAITING_NEXT_PERIOD';
+      }
+      await run();
+      const gemini = () =>
+        [...google.budgets.values()]
+          .filter((b: any) => b.budgetFilter.services[0].endsWith(GEMINI))
+          .map((b: any) => [
+            b.amount.specifiedAmount.units,
+            b.spendCap?.outputState ?? 'alerts-only',
+          ]);
+      await save(600);
+      await run();
+      await save(600, 'SOFT');
+      await run();
+      await save(600);
+      await run();
+      expect(gemini().map(([, state]) => state)).toEqual(['alerts-only']);
+      // Above what was in force: a cap again.
+      await save(2000);
+      await run();
+      expect(gemini()).toContainEqual(['2400', 'CONFIGURED']);
+    },
+  );
+
+  /** Two armed budgets of one service: a creation listed late, both paused before any run saw them. */
+  const twoPaused = async () => {
+    const app = await start(createSimulatedSpendCapApi(), {
+      native: { services: [GEMINI], environments: ['dev'] },
+    });
+    await app.save();
+    app.google.fail('budgets.create', { after: true });
+    await app.run();
+    const [late] = app.google.budgets.keys();
+    app.google.unlisted.add(late);
+    for (let i = 0; i < 3; i++) await app.run();
+    app.google.unlisted.clear();
+    app.google.spend(PROJECT, GEMINI, 700);
+    return app;
+  };
+
+  it('a lift frees every budget of the plugin that pauses the service', async () => {
+    const { lift, run, view, google } = await twoPaused();
+    expect((await lift()).status).toBe(200);
+    expect(budgetsOf(google).map(b => b.state)).toEqual([
+      'AWAITING_NEXT_PERIOD',
+      'AWAITING_NEXT_PERIOD',
+    ]);
+    await run();
+    expect((await view()).policy.isCapped).toBe(false);
+  });
+
+  it('does not say lifted while one of its budgets still pauses', async () => {
+    const { lift, view, google } = await twoPaused();
+    google.fail('budgets.patch');
+    const answer = await lift();
+    expect(answer.status).toBeGreaterThanOrEqual(400);
+    expect((await view()).cap.status).toBe('lift_unconfirmed');
+  });
+
+  it('says a second budget that pauses, and records the cap', async () => {
+    const { run, view, mails } = await twoPaused();
+    await run();
+    expect((await view()).policy.isCapped).toBe(true);
+    expect(mails.some(m => /Gemini API.*paused/.test(m))).toBe(true);
+  });
+
+  it('after one service is lifted, says the other is still armed', async () => {
+    const { run, save, view, lift, google } = await start();
+    await save();
+    await run();
+    google.spend(PROJECT, GEMINI, 700);
+    await run();
+    await lift();
+    expect((await view()).armedAtGoogle).toEqual(['Cloud Run']);
+    expect((await view()).hardCap).toMatchObject({ enforced: false });
+    await run();
+    expect((await view()).armedAtGoogle).toEqual(['Cloud Run']);
+  });
+
+  it('disarms a project gone from the inventory, and tells until it is', async () => {
+    const { run, save, google, now, mails } = await start();
+    await save();
+    await run();
+    now.gone = true;
+    google.fail('budgets.patch', { times: 2 });
+    await run();
+    expect(mails.filter(m => /still armed at Google/.test(m))).toHaveLength(1);
+    await run();
+    expect(budgetsOf(google).map(b => b.state)).toEqual([
+      'alerts-only',
+      'alerts-only',
+    ]);
+  });
+
+  it('switches nothing off with a lift when nothing is paused', async () => {
+    const { run, save, lift, google } = await start();
+    await save();
+    await run();
+    google.spend(PROJECT, GEMINI, 700);
+    await run();
+    expect((await lift()).status).toBe(200);
+    // A new month, and the lift asked again.
+    google.nextMonth();
+    await knex('spend_native_caps').update({ lift_period: '2000-01' });
+    await run();
+    expect((await lift()).status).toBe(200);
+    await run();
+    expect(budgetsOf(google).map(b => b.state)).toEqual([
+      'CONFIGURED',
+      'CONFIGURED',
+    ]);
+  });
+
+  it('switches nothing off with a lift after Google ended the month by itself', async () => {
+    const { run, save, lift, google } = await start();
+    await save();
+    await run();
+    google.spend(PROJECT, GEMINI, 700);
+    await run();
+    google.nextMonth();
+    expect((await lift()).status).toBe(200);
+    await run();
+    expect(budgetsOf(google).map(b => b.state)).toEqual([
+      'CONFIGURED',
+      'CONFIGURED',
+    ]);
+  });
+
+  it('never patches a paused budget to disarm it', async () => {
+    const { run, save, google } = await start();
+    await save();
+    await run();
+    google.spend(PROJECT, GEMINI, 700);
+    await run();
+    const [paused] = google.budgets.keys();
+    await save(500, 'SOFT');
+    await run();
+    expect(
+      google.calls.filter(
+        c => c.operation === 'budgets.patch' && c.name === paused,
+      ),
+    ).toEqual([]);
+    expect(budgetsOf(google).map(b => b.state)).toEqual([
+      'ENFORCED',
+      'alerts-only',
+    ]);
+  });
+
+  it('a lost answer to an amend is not read as a change by hand', async () => {
+    const { run, save, view, google } = await start();
+    await save();
+    await run();
+    await save(600);
+    google.fail('budgets.patch', { after: true });
+    await run();
+    await run();
+    expect((await view()).changedInGoogle).toBeUndefined();
+    expect((await view()).hardCap).toEqual({ enforced: true });
+  });
+
+  it('leaves the cap of another provider as it is', async () => {
+    const { run, save } = await start();
+    await save();
+    const now = new Date();
+    await knex('spend_caps').insert({
+      id: 'other',
+      project_id: PROJECT,
+      period_key: now.toISOString().slice(0, 7),
+      cap_amount: 600,
+      monthly_threshold: 500,
+      margin_pct: 20,
+      current_spend: 700,
+      currency: 'EUR',
+      provider: 'webhook',
+      status: 'enforced',
+      shadow: false,
+      attempts: 1,
+      created_at: now,
+      updated_at: now,
+    });
+    await run();
+    await run();
+    expect(await knex('spend_caps').select('provider', 'status')).toEqual([
+      { provider: 'webhook', status: 'enforced' },
+    ]);
+  });
+
+  it('a reading too old says nothing', async () => {
+    const { run, save, view } = await start();
+    await save();
+    await run();
+    const row = await knex('spend_state')
+      .where('key', 'enforcement.native')
+      .first();
+    await knex('spend_state')
+      .where('key', 'enforcement.native')
+      .update({
+        value_json: JSON.stringify({
+          ...row.value_json,
+          checkedAt: new Date(Date.now() - 48 * 3_600_000).toISOString(),
+        }),
+      });
+    expect((await view()).hardCap).toEqual({
+      enforced: false,
+      reason: 'not_checked',
+    });
+  });
+
+  it('calls no provider at a crossing of the project total', async () => {
+    const { run, save } = await start(createSimulatedSpendCapApi(), {
+      gross: 0,
+      net: 900,
+    });
+    await save();
+    await run();
+    expect(await knex('spend_caps')).toEqual([]);
+  });
+
+  it('arms whole units for a currency without decimals', async () => {
+    const { run, save, google } = await start(createSimulatedSpendCapApi(), {
+      currency: 'JPY',
+    });
+    await save(500.4);
+    await run();
+    expect(
+      [...google.budgets.values()].map(
+        (b: any) => b.amount.specifiedAmount,
+      )[0],
+    ).toEqual({ currencyCode: 'JPY', units: '601', nanos: 0 });
+  });
+
+  it('says when an immediate pause cannot be told', async () => {
+    const without = await start();
+    await without.save();
+    await without.run();
+    expect((await without.view()).grossUnchecked).toBe(true);
+    const withExport = await start(createSimulatedSpendCapApi(), { gross: 1 });
+    await withExport.run();
+    expect((await withExport.view()).grossUnchecked).toBeUndefined();
+  });
+});
+
+describe('the lift of the provider out of time', () => {
+  it('asks nothing of Google once its deadline passed', async () => {
+    const patch = jest.fn();
+    const provider = createNativeSpendCapProvider({
+      budgets: { patch, get: jest.fn(), listForScope: async () => [] } as any,
+      records: {
+        list: async () => [
+          {
+            projectId: PROJECT,
+            serviceId: GEMINI,
+            billingAccountId: ACCOUNT,
+            budgetName: 'billingAccounts/a/budgets/b',
+          } as any,
+        ],
+        save: jest.fn(),
+      },
+      capAmount: async () => 600,
+      installation: async () => 'install',
+      account: async () => ACCOUNT,
+      now: () => new Date(),
+    });
+    const abort = new AbortController();
+    abort.abort();
+    const result = await provider.liftCap(PROJECT, OWNER, {
+      capId: 'c',
+      signal: abort.signal,
+    });
+    expect(result.status).toBe('failed');
+    expect(patch).not.toHaveBeenCalled();
   });
 });

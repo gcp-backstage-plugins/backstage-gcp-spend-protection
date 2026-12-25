@@ -754,10 +754,21 @@ describe('PolicyDrawer and the caps at Google (#25)', () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/Cloud Run: .* here, no cap/)).toBeInTheDocument();
     fireEvent.click(
-      screen.getByRole('button', { name: /put these amounts back/i }),
+      screen.getByRole('button', { name: /restore the google spend caps/i }),
     );
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(api.restoreCapAmount).toHaveBeenCalledWith('demo-project-001');
+  });
+
+  it('says when an immediate pause cannot be checked', () => {
+    renderDrawer(
+      fakeApi(),
+      project({ grossUnchecked: true }),
+      jest.fn(),
+      { ...settings, enforcementProvider: 'gcp-native-spend-cap' },
+    );
+    choose('Cap mode', /hard/i);
+    expect(screen.getByText(/cannot be checked/)).toBeInTheDocument();
   });
 
   it('warns that Google would pause a service at once', () => {

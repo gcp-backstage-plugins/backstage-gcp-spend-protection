@@ -65,6 +65,8 @@ export interface ProjectSpend {
     amount: number;
     googleAmount: number | null;
   }>;
+  /** The billing export is not read: an immediate pause cannot be told. */
+  grossUnchecked?: boolean;
   /** Month-to-date gross cost of the services a spend cap would cover. */
   serviceGross?: Array<{ service: string; gross: number }>;
   hardCapBlocker?:
