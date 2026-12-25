@@ -321,6 +321,16 @@ describe('what the reviewers found untested', () => {
     expect([...rows.values()][0].state).toBe('restored');
   });
 
+  it('waits for a VM still starting at the lift, without saying it stays off', async () => {
+    const { google, enforce, lift } = setup();
+    google.addVm(PROJECT, 'web');
+    await enforce();
+    [...google.vms.values()][0].status = 'STAGING';
+    const result = await lift();
+    expect(result).toMatchObject({ retryAfterSeconds: 60 });
+    expect(result.report).toBeUndefined();
+  });
+
   it('leaves to a person what a newer version saved', async () => {
     const { google, rows, enforce, lift } = setup();
     google.addVm(PROJECT, 'web');

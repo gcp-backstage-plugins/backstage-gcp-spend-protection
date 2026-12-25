@@ -41,6 +41,8 @@ export function createSimulatedWorkloadApi(now: () => Date = () => new Date()) {
   const operations: Array<
     ZoneOperation & { resource: string; done: () => void }
   > = [];
+  /** Every `requestId` seen: Google may ignore one again, its operation forgotten or not. */
+  const seen = new Set<string>();
   /** Instance operations stay pending until `finish()`; `fail`: how they end. */
   const slow = { stop: false, start: false, startError: '', stopError: '' };
   let seq = 0;
@@ -57,6 +59,10 @@ export function createSimulatedWorkloadApi(now: () => Date = () => new Date()) {
       o => requestId && o.clientOperationId === requestId,
     );
     if (again) return copy({ ...again, done: undefined }) as ZoneOperation;
+    if (requestId && seen.has(requestId)) {
+      return { name: 'ignored', status: 'DONE' };
+    }
+    if (requestId && effect) seen.add(requestId);
     const op = {
       name: `operation-${++seq}`,
       status: 'RUNNING',

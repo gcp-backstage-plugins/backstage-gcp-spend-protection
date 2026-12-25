@@ -1017,15 +1017,26 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
     });
 
     it('does not send again a request Google may have forgotten', async () => {
-      const { runAgain, google } = await one();
-      google.fail('instances.stop', { noEffect: true });
-      await runAgain();
+      const { run, runAgain, google } = await one();
+      // The operation fails and the answer is lost.
+      google.slow.stopError = 'INTERNAL_ERROR';
+      google.fail('instances.stop', { after: true });
+      await run();
+      expect(vm(google).status).toBe('RUNNING');
+      google.slow.stopError = '';
       later(3 * HOUR);
       google.forget();
       await runAgain();
-      const ids = (await knex('spend_workload_stops')).map(r => r.request_id);
       expect(vm(google).status).toBe('TERMINATED');
-      expect(ids).toHaveLength(1);
+    });
+
+    it('starts the VM when the backend stops right after the cap', async () => {
+      const { run, lift, google } = await one();
+      await run();
+      later(3 * HOUR);
+      google.forget();
+      expect((await lift()).status).toBe(200);
+      expect(vm(google).status).toBe('RUNNING');
     });
   });
 
@@ -1059,6 +1070,14 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
     google.finish();
     await runAgain();
     expect((await view()).cap.status).toBe('enforced');
+  });
+
+  it('records as stopped a lost stop read back while it shuts down', async () => {
+    const { run, google } = await one();
+    google.slow.stop = true;
+    google.fail('instances.stop', { after: true });
+    await run();
+    expect(await rowState()).toBe('stopped');
   });
 
   it('a VM still starting is not counted as stopped', async () => {

@@ -861,12 +861,6 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
   // What a workload stop would do to this project now: read only, asked by the drawer before a hard cap is saved.
   router.get('/v1/projects/:projectId/cap-preview', (req, res) =>
     guarded(req, res, async () => {
-      if (
-        !(await deps.access.isAllowed(req, gcpSpendProjectReadPermission))
-      ) {
-        sendError(res, 403, 'FORBIDDEN', 'gcp.spend.project.read is required');
-        return;
-      }
       const { projects } = await scope(req);
       const projectId = req.params.projectId;
       if (
