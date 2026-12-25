@@ -8,7 +8,13 @@
  * - the state before is saved before each call;
  * - whose stop it is, is proven: the operation of a VM carries the `requestId` of the call
  *   (`Operation.clientOperationId`), a Cloud Run service carries the cap id in an annotation. No delay says it;
- * - `lifted` is said only when each resource is read back running, or is left as it is and named with the reason;
+ * - what proves a stop is saved within minutes (`followCap`): Compute Engine "retains completed operations for at least
+ *   the minimum retention period of 1 hour, and up to the maximum retention period of 14 days"
+ *   (https://docs.cloud.google.com/compute/docs/instances/viewing-compute-operations, read 2026-12-25). What a lift
+ *   reads otherwise (the VM's id, status and last start; the service's uid, scaling and annotations) is part of the
+ *   resource and lasts with it;
+ * - `lifted` is said only when each resource is read back running, or is left as it is and named with the reason. A VM
+ *   the cap may have stopped that stays off is never `lifted` (proposed `enforcement.workload-stop-stays-off`);
  * - a stop is `enforced` only when everything it planned reads back as stopped and every list was complete;
  * - no quota is overridden: `quotaPreferences` has no delete (Cloud Quotas v1 discovery document), so a preference a
  *   cap created could not be removed.
@@ -148,8 +154,17 @@ const atZero = (scaling: Record<string, unknown> | undefined) =>
   scaling?.scalingMode === 'MANUAL' &&
   Number(scaling.manualInstanceCount ?? 0) === 0;
 
-const RUNNING = ['RUNNING', 'STAGING', 'PROVISIONING'];
+const STARTING = ['PROVISIONING', 'STAGING'];
 const STOPPING = ['STOPPING', 'PENDING_STOP'];
+/** An operation not listed this long after its call is not looked for anymore. */
+const NEVER_LISTED_MS = 10 * 60_000;
+/** A `requestId` is not sent again once Google may have forgotten its operation. */
+const REQUEST_REUSE_MS = 30 * 60_000;
+/** A VM that stays off is looked at again this often. */
+const STAYS_OFF_RETRY_S = 3600;
+/** The waits after failed starts: 5 minutes, doubled, at most 6 hours. */
+const startWaitMs = (failures: number) =>
+  Math.min(5 * 2 ** Math.max(0, failures - 1), 360) * 60_000;
 
 /** `projects/<p>/zones/<z>/instances/<i>` from the instance's `zone` URL. */
 const vmName = (project: string, vm: Instance) =>
@@ -242,7 +257,12 @@ export async function surveyWorkloads(
           survey.kept.push({ name: vm.name, reason: 'being repaired' });
           continue;
         }
-        if (!RUNNING.includes(vm.status)) continue;
+        if (STARTING.includes(vm.status)) {
+          // Not running yet, and about to be: the stop is not complete without it.
+          survey.missing.push(`${vm.name} is still starting`);
+          continue;
+        }
+        if (vm.status !== 'RUNNING') continue;
         const reason = excluded(vm.labels)
           ? 'excluded by label'
           : notRestorable(vm, reserved);
@@ -341,9 +361,48 @@ export function createWorkloadStopProvider(
         )
       : Promise.resolve(undefined);
 
+  /**
+   * Looks for the operation of a VM's stop and keeps what it proves. True once it can never be proven, or is.
+   */
+  const prove = async (row: WorkloadStop): Promise<WorkloadStop> => {
+    if (row.kind !== 'vm' || row.proven || row.unprovable) return row;
+    const op = await stopOperation(row);
+    let change: Partial<WorkloadStop> | undefined;
+    if (op?.status === 'DONE') {
+      change = failedWith(op)
+        ? { unprovable: true }
+        : { proven: true, state: 'stopped' };
+    } else if (
+      !op &&
+      !!row.askedAt &&
+      deps.now().getTime() - row.askedAt.getTime() > NEVER_LISTED_MS
+    ) {
+      change = { unprovable: true };
+    }
+    if (!change) return row;
+    await save(row, change);
+    return { ...row, ...change };
+  };
+
   return {
     id: WORKLOAD_STOP_PROVIDER,
     reversible: true,
+
+    async followCap(_projectId, { capId, signal }) {
+      for (const row of await records.list(capId)) {
+        if (signal.aborted) return;
+        if (row.state !== 'stopped' && row.state !== 'planned') continue;
+        try {
+          await prove(row);
+        } catch (e) {
+          logger.warn(
+            `${WORKLOAD_STOP_PROVIDER}: stop of ${short(
+              row.resource,
+            )} not followed: ${errorSummary(e)}`,
+          );
+        }
+      }
+    },
 
     async enforceCap({ capId, projectId, signal }) {
       const nothing = (error: string) => ({
@@ -402,7 +461,10 @@ export function createWorkloadStopProvider(
           before: found.before,
           // The same request again is ignored by Google once done; after a refusal, a new one.
           requestId:
-            row?.state === 'planned' && row.requestId
+            row?.state === 'planned' &&
+            row.requestId &&
+            deps.now().getTime() - (row.askedAt?.getTime() ?? 0) <
+              REQUEST_REUSE_MS
               ? row.requestId
               : randomUUID(),
           askedAt: row?.askedAt ?? null,
@@ -448,6 +510,8 @@ export function createWorkloadStopProvider(
 
       // Accepted is not done: read back. A lost answer is settled here too.
       const stopped: string[] = [];
+      /** Errors that are only a shutdown still going on. */
+      let shuttingDown = 0;
       for (const row of await records.list(capId)) {
         if (row.state !== 'stopped' && row.state !== 'planned') continue;
         const name = short(row.resource);
@@ -456,8 +520,13 @@ export function createWorkloadStopProvider(
             const vm = await clients.getInstance(row.resource);
             if (vm.status === 'TERMINATED' || STOPPING.includes(vm.status)) {
               await save(row, { state: 'stopped' });
+              // Kept now: Google may forget the operation within the hour.
+              await prove({ ...row, state: 'stopped' });
               if (vm.status === 'TERMINATED') stopped.push(name);
-              else errors.push(`${name}: still shutting down`);
+              else {
+                shuttingDown++;
+                errors.push(`${name}: still shutting down`);
+              }
             } else errors.push(`${name}: still running`);
           } else if (
             atZero((await clients.getService(row.resource)).scaling)
@@ -488,6 +557,7 @@ export function createWorkloadStopProvider(
           nothingApplied: !applied,
           actions,
           error: errors.join('; ').slice(0, 500),
+          ...(shuttingDown === errors.length ? { pending: true } : {}),
           preState,
         };
       }
@@ -513,10 +583,15 @@ export function createWorkloadStopProvider(
       await records.askLift(capId, projectId, deps.now());
       const began = deps.now().getTime();
       const errors: string[] = [];
-      /** Still under way at Google: asked again soon, and no attempt is spent on it. */
+      /** Still under way at Google. */
       const waiting: string[] = [];
       const restored: string[] = [];
       const left: string[] = [];
+      /** Off, and nothing proves that this cap stopped them. */
+      const staysOff: string[] = [];
+      /** Could not be started: asked again later. */
+      const noStart: string[] = [];
+      let nextStart: number | undefined;
       let remaining = 0;
       const leave = async (row: WorkloadStop, why: string) => {
         await save(row, { state: 'left' });
@@ -526,51 +601,44 @@ export function createWorkloadStopProvider(
         await save(row, { state: 'restored' });
         restored.push(short(row.resource));
       };
+      const notBefore = (at: Date) => {
+        nextStart = Math.min(nextStart ?? at.getTime(), at.getTime());
+      };
 
-      const liftVm = async (row: WorkloadStop) => {
-        const name = short(row.resource);
-        const before = row.before as VmBefore;
-        let vm = await clients.getInstance(row.resource);
+      const liftVm = async (stored: WorkloadStop) => {
+        const name = short(stored.resource);
+        const before = stored.before as VmBefore;
+        const row = await prove(stored);
+        const vm = await clients.getInstance(row.resource);
         if (vm.id !== before.id) return leave(row, 'it was recreated');
-        let proven = !!row.proven;
-        if (!proven) {
-          const op = await stopOperation(row);
-          if (op && op.status !== 'DONE') {
-            waiting.push(`${name}: its stop is still under way`);
-            return undefined;
-          }
-          if (op && !failedWith(op)) {
-            proven = true;
-            await save(row, { proven: true });
-            // Read after the operation: what it did is now visible.
-            vm = await clients.getInstance(row.resource);
-          } else if (RUNNING.includes(vm.status)) {
-            if (!op && recent(row.askedAt)) {
-              waiting.push(`${name}: its stop may still be on its way`);
-              return undefined;
-            }
-            return back(row);
-          } else {
-            return leave(
-              row,
-              `it is ${vm.status} and nothing proves that this cap stopped it: start it yourself if needed`,
-            );
-          }
-        }
-        const current = { ...row, proven };
         const sameStart =
           (vm.lastStartTimestamp ?? null) === before.lastStartTimestamp;
-        if (RUNNING.includes(vm.status)) return back(current);
+        if (!row.proven && !row.unprovable) {
+          waiting.push(
+            vm.status === 'RUNNING'
+              ? `${name}: its stop may still be on its way`
+              : `${name}: its stop is still under way`,
+          );
+          return undefined;
+        }
+        if (vm.status === 'RUNNING') return back(row);
+        if (STARTING.includes(vm.status)) {
+          waiting.push(`${name}: still starting`);
+          return undefined;
+        }
         if (STOPPING.includes(vm.status)) {
           waiting.push(`${name}: still shutting down`);
           return undefined;
         }
-        if (vm.status !== 'TERMINATED') {
-          return leave(current, `it is ${vm.status}`);
-        }
+        // Somebody started it since: what it is now is theirs.
         if (!sameStart) {
-          return leave(current, 'it was started and stopped again since');
+          return leave(row, 'it was started and stopped again since');
         }
+        if (!row.proven || vm.status !== 'TERMINATED') {
+          staysOff.push(name);
+          return undefined;
+        }
+        let current = row;
         if (current.startRequestId) {
           const start = await clients.findOperation(
             row.resource,
@@ -583,20 +651,48 @@ export function createWorkloadStopProvider(
           }
           const why = start && failedWith(start);
           if (why) {
-            // Capacity or quota, for instance: asked again with a new request.
-            await save(current, { startRequestId: null });
-            errors.push(`${name}: could not be started: ${why}`);
+            // Capacity or quota, for instance: asked again with a new request, later each time.
+            const failures = (current.startFailures ?? 0) + 1;
+            const startAfter = new Date(
+              deps.now().getTime() + startWaitMs(failures),
+            );
+            await save(current, {
+              startRequestId: null,
+              startFailures: failures,
+              startAfter,
+            });
+            noStart.push(`${name} (${why})`);
+            notBefore(startAfter);
             return undefined;
           }
+          // Long asked and nothing came of it, the operation forgotten: a new request.
+          if (
+            !start &&
+            deps.now().getTime() - (current.startAskedAt?.getTime() ?? 0) >
+              REQUEST_REUSE_MS
+          ) {
+            current = { ...current, startRequestId: null };
+          }
+        }
+        if (
+          current.startAfter &&
+          current.startAfter.getTime() > deps.now().getTime()
+        ) {
+          noStart.push(name);
+          notBefore(current.startAfter);
+          return undefined;
         }
         const asked = {
           ...current,
           startRequestId: current.startRequestId ?? randomUUID(),
+          startAskedAt: current.startRequestId
+            ? current.startAskedAt
+            : deps.now(),
         };
         await save(asked, {});
         await clients.startInstance(row.resource, asked.startRequestId);
         const after = await clients.getInstance(row.resource);
-        if (RUNNING.includes(after.status)) return back(asked);
+        if (after.status === 'RUNNING') return back(asked);
         waiting.push(`${name}: its start is not visible yet`);
         return undefined;
       };
@@ -665,20 +761,50 @@ export function createWorkloadStopProvider(
       if (remaining) {
         waiting.push(`${remaining} more resource(s) to restore at the next try`);
       }
+      const needs = [
+        ...(staysOff.length
+          ? [
+              `${named(staysOff)} stay off: nothing proves that this cap stopped them, so the plugin does not start them. Start them in Compute Engine if they should run, or have FinOps release the cap.`,
+            ]
+          : []),
+        ...(noStart.length
+          ? [
+              `${named(noStart)} could not be started: the plugin tries again, at most every 6 hours. Free capacity or quota and start them in Compute Engine, or have FinOps release the cap.`,
+            ]
+          : []),
+      ];
       const actions = [
         ...(restored.length ? [`running again: ${named(restored)}`] : []),
         ...left,
         ...waiting,
+        ...needs,
       ];
-      if (!errors.length && !waiting.length) {
-        return { status: 'lifted', actions };
+      if (!errors.length && !waiting.length && !needs.length) {
+        return {
+          status: 'lifted',
+          actions,
+          ...(restored.length || left.length
+            ? { report: actions.join('\n') }
+            : {}),
+        };
       }
+      const wait = () => {
+        if (waiting.length) return 60;
+        if (nextStart !== undefined) {
+          return Math.max(
+            60,
+            Math.ceil((nextStart - deps.now().getTime()) / 1000),
+          );
+        }
+        return STAYS_OFF_RETRY_S;
+      };
       return {
         status: 'failed',
         actions,
-        error: [...errors, ...waiting].join('; ').slice(0, 500),
-        // Only waiting: followed soon.
-        ...(errors.length ? {} : { pending: true }),
+        error: [...errors, ...needs, ...waiting].join('; ').slice(0, 500),
+        // Nothing went wrong that a count of attempts should end: asked again after a while.
+        ...(errors.length ? {} : { retryAfterSeconds: wait() }),
+        ...(needs.length ? { report: needs.join('\n') } : {}),
       };
     },
   };

@@ -210,6 +210,14 @@ export function createSimulatedWorkloadApi(now: () => Date = () => new Date()) {
     fail(operation: string, failure: SimulatedFailure = {}) {
       failures.set(operation, { ...failure });
     },
+    /**
+     * Forgets every completed operation, as Compute Engine may an hour after its end.
+     */
+    forget() {
+      for (let i = operations.length - 1; i >= 0; i--) {
+        if (operations[i].status === 'DONE') operations.splice(i, 1);
+      }
+    },
     /** Ends the pending operations. */
     finish() {
       for (const op of operations) op.done();

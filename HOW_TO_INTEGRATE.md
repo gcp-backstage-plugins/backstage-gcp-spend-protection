@@ -675,13 +675,31 @@ At the crossing (billing export, as for `webhook`), for a project listed now:
   retried, and liftable. **A cap that stopped nothing is not a cap** (proposed): the page says not enforced, with why.
 - A cap stops what runs at that moment. What is created or started afterwards keeps running, a deployment pipeline
   included.
-- **Lift**: starts the VMs and restores the scaling of what this cap stopped, and nothing else. Whose stop it was is read
-  from the operation (`clientOperationId`), never guessed from a delay. `lifted` is said once each resource is read back
-  running, or is left as it is and named with the reason (mail, audit and `spend_enforcement_log`): started or stopped by
-  somebody since, rescaled, recreated, deleted, or a stop nothing proves. While something is still under way (a shutdown,
-  a start not yet visible, many VMs), the lift answers `202`, the page says `lift not confirmed`, and the `follow-lifts`
-  job goes on every minute. A VM that cannot start for lack of capacity or quota is told and asked again.
+- **Proof within minutes.** Whose stop it was is read from the stop's operation (`clientOperationId`), and Compute Engine
+  [keeps a completed operation for as little as 1 hour](https://docs.cloud.google.com/compute/docs/instances/viewing-compute-operations)
+  (at most 14 days). The `follow-lifts` job, every minute, saves the proof while the operation is there. A backend that
+  was down for more than an hour after a stop may have missed it.
+- **Lift**: starts the VMs and restores the scaling of what this cap stopped, and nothing else. `lifted` is said once
+  each resource is read back running, or is left as it is and named with the reason: started by somebody since (and
+  perhaps stopped again), rescaled, recreated or deleted. While something is under way (a shutdown, a start not yet
+  visible, many VMs), the lift answers `202`, the page says `lift not confirmed`, and the job goes on every minute.
+- **A VM that stays off is never `lifted`** (proposed): when nothing proves that the cap stopped it (proof missed, stop
+  refused or failed and the VM off all the same), it is not started. The page and a mail to FinOps name it and say what
+  to do: start it in Compute Engine if it should run (the plugin sees it within the hour and ends the lift), or FinOps
+  releases the cap (`{"release": true}`).
+- **No capacity or quota** to start a VM: tried again after 5 minutes, then twice as long each time, at most every
+  6 hours, without end; the mail names the VMs. Free capacity and start them, or release.
+- **Mails**: the end of a lift (what runs again, what was left and why), and what a person has to do, once each time it
+  changes. A call that Google refuses (permissions) is tried five times, then FinOps is mailed with the names.
+- While a lift is not confirmed, no new cap is applied to the project.
 - The state before is in `spend_workload_stops`: keep it in the database backups.
+
+#### Going back to an earlier version
+
+**Lift every cap first** and wait until no project says `lift not confirmed`: the earlier version does not know these
+caps. The `down` migration of this version drops `spend_workload_stops`, that is the saved state of what was stopped:
+after it, what was not restored has to be restored by hand. Google spend caps stay armed at Google whatever version runs:
+save the projects as soft caps and let a run pass first.
 
 **Stop and ask** before listing a project or an environment, and never list production by default. No call of this
 provider was made against a real project when it was written: try it on a sandbox first.

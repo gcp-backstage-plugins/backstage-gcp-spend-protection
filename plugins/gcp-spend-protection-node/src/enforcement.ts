@@ -48,6 +48,11 @@ export interface EnforceCapResult {
    * shown as not confirmed, and liftable.
    */
   nothingApplied?: boolean;
+  /**
+   * With `failed`: nothing went wrong, the stop is under way. FinOps is not told to check the project, and no attempt
+   * is counted.
+   */
+  pending?: boolean;
   /** Kept by the plugin and given back to `liftCap`; at most 16 KiB of JSON. */
   preState?: PreCapState;
 }
@@ -67,10 +72,15 @@ export interface LiftCapResult {
   actions: string[];
   error?: string;
   /**
-   * With `failed`: nothing went wrong, the lift is under way. The plugin asks again within minutes, without counting
-   * an attempt.
+   * With `failed`: the lift is not finished and will be asked again after this long, as many times as it takes, without
+   * counting an attempt: something is under way, or waits for capacity or for a person.
    */
-  pending?: boolean;
+  retryAfterSeconds?: number;
+  /**
+   * For FinOps: what the lift did, or what a person has to do, naming the resources. Mailed when it changes, and shown
+   * on the page while the lift is not confirmed.
+   */
+  report?: string;
 }
 
 /**
@@ -93,6 +103,14 @@ export interface GcpSpendEnforcementProvider {
   /** Only reversible providers are accepted: a cap can always be lifted. */
   readonly reversible: boolean;
   enforceCap(ctx: SpendCapContext): Promise<EnforceCapResult>;
+  /**
+   * Called within minutes, and every minute, for a cap in force: keep now what the provider can only learn for a short
+   * while after its calls. Writes nothing outside the plugin.
+   */
+  followCap?(
+    projectId: string,
+    context: { capId: string; signal: AbortSignal },
+  ): Promise<void>;
   /** Also called for a cap whose outcome is not known, and possibly again: it has to be safe to repeat. */
   liftCap(
     projectId: string,

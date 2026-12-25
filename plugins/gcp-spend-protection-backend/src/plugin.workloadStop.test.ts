@@ -54,6 +54,7 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
     labels?: Record<string, string>;
     inventoryFails?: boolean;
     finops?: boolean;
+    noRead?: boolean;
   }
   const mails: string[] = [];
 
@@ -197,7 +198,7 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
           authorize: async requests =>
             requests.map(r => ({
               result: [
-                'gcp.spend.project.read',
+                ...(options.noRead ? [] : ['gcp.spend.project.read']),
                 'gcp.spend.project.configure',
                 ...(options.finops ? ['gcp.spend.admin.manage'] : []),
               ].includes(r.permission.name)
@@ -245,7 +246,7 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
           .get(`${BASE}/projects/${PROJECT}/cap-preview`)
           .set(AUTH)
       ).body.preview;
-    return { run, runAgain, follow, preview, save, view, lift, google };
+    return { server, run, runAgain, follow, preview, save, view, lift, google };
   }
 
   const vmStates = (google: ReturnType<typeof createSimulatedWorkloadApi>) =>
@@ -550,9 +551,9 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
     const [vm] = google.vms.values();
     vm.status = 'SUSPENDED';
     google.calls.length = 0;
-    expect((await lift()).status).toBe(200);
+    // Off, and not by the cap alone: never said lifted.
+    expect((await lift()).status).toBe(202);
     expect(google.calls).toEqual([]);
-    expect((await knex('spend_workload_stops').first()).state).toBe('left');
   });
 
   it('does not confirm a lift while an unanswered stop may still land', async () => {
@@ -723,19 +724,28 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
   });
 
   it('does not take a stop made by somebody else for its own', async () => {
-    const { run, lift, google } = await one();
+    mails.length = 0;
+    const { run, lift, follow, view, google } = await one();
     // The call never arrives, and somebody stops the VM.
     google.fail('instances.stop');
     await run();
     vm(google).status = 'TERMINATED';
     google.calls.length = 0;
-    expect((await lift()).status).toBe(200);
+    await knex('spend_workload_stops').update({
+      asked_at: new Date(Date.now() - 3_600_000),
+    });
+    expect((await lift()).status).toBe(202);
+    for (let i = 0; i < 3; i++) await follow();
     expect(google.calls).toEqual([]);
-    expect(await rowState()).toBe('left');
-    const log = await knex('spend_enforcement_log')
-      .where('action', 'lift')
-      .first();
-    expect(JSON.stringify(log.actions_json)).toContain('web: left as it is');
+    // Never lifted: said on the page and mailed once, with what to do.
+    expect((await view()).cap).toMatchObject({ status: 'lift_unconfirmed' });
+    expect((await view()).cap.note).toMatch(/web stay off.*Start them/);
+    expect(mails.filter(m => /web stay off/.test(m))).toHaveLength(1);
+    // Somebody starts it: the lift ends, and that is mailed too.
+    vm(google).status = 'RUNNING';
+    await follow();
+    expect((await view()).cap.status).toBe('lifted');
+    expect(mails.filter(m => /running again: web/.test(m))).toHaveLength(1);
   });
 
   it('is not fooled by another operation on the VM', async () => {
@@ -777,6 +787,10 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
     );
     google.slow.startError = '';
     google.slow.start = false;
+    await follow();
+    // Not asked again before its wait.
+    expect(vm(google).status).toBe('TERMINATED');
+    await knex('spend_workload_stops').update({ start_after: null });
     await follow();
     expect(vm(google).status).toBe('RUNNING');
     expect((await view()).cap.status).toBe('lifted');
@@ -923,6 +937,210 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
       .orderBy('id', 'desc')
       .first();
     expect(JSON.stringify(audit)).toContain('stopped: web');
+  });
+
+  describe('Google forgets completed operations from an hour after their end', () => {
+    const HOUR = 3_600_000;
+    beforeEach(() => {
+      jest.useFakeTimers({
+        doNotFake: [
+          'hrtime',
+          'nextTick',
+          'performance',
+          'queueMicrotask',
+          'setImmediate',
+          'clearImmediate',
+          'setInterval',
+          'clearInterval',
+          'setTimeout',
+          'clearTimeout',
+        ],
+      });
+      jest.setSystemTime(new Date('2026-06-02T00:00:00Z'));
+    });
+    afterEach(() => jest.useRealTimers());
+    const later = (ms: number) => jest.setSystemTime(new Date(Date.now() + ms));
+
+    /** A stop whose operation ends after the run that asked it. */
+    const slowStop = async () => {
+      const app = await one();
+      app.google.slow.stop = true;
+      await app.run();
+      return app;
+    };
+
+    it.each([
+      ['an hour', HOUR],
+      ['a day', 24 * HOUR],
+      ['three weeks', 21 * 24 * HOUR],
+    ])('starts the VM after a cap of %s', async (_n, duration) => {
+      const { follow, lift, view, google } = await slowStop();
+      later(20 * 60_000);
+      google.finish();
+      // The job, within minutes: what proves the stop is kept.
+      await follow();
+      later(duration);
+      google.forget();
+      expect((await lift()).status).toBe(200);
+      expect(vm(google).status).toBe('RUNNING');
+      expect((await view()).cap.status).toBe('lifted');
+    });
+
+    it('keeps the proof across a restart', async () => {
+      const first = await slowStop();
+      later(20 * 60_000);
+      first.google.finish();
+      const second = await start(first.google);
+      await second.follow();
+      later(21 * 24 * HOUR);
+      first.google.forget();
+      const third = await start(first.google);
+      expect((await third.lift()).status).toBe(200);
+      expect(vm(first.google).status).toBe('RUNNING');
+    });
+
+    it('leaves the VM off, and says so, after a backend down for the first hours', async () => {
+      mails.length = 0;
+      const { follow, lift, view, google } = await slowStop();
+      google.finish();
+      later(3 * HOUR);
+      google.forget();
+      await follow();
+      google.calls.length = 0;
+      expect((await lift()).status).toBe(202);
+      later(21 * 24 * HOUR);
+      await follow();
+      expect(google.calls).toEqual([]);
+      expect((await view()).cap.status).toBe('lift_unconfirmed');
+      expect((await view()).cap.note).toContain('web stay off');
+      expect(mails.filter(m => /web stay off/.test(m))).toHaveLength(1);
+    });
+
+    it('does not send again a request Google may have forgotten', async () => {
+      const { runAgain, google } = await one();
+      google.fail('instances.stop', { noEffect: true });
+      await runAgain();
+      later(3 * HOUR);
+      google.forget();
+      await runAgain();
+      const ids = (await knex('spend_workload_stops')).map(r => r.request_id);
+      expect(vm(google).status).toBe('TERMINATED');
+      expect(ids).toHaveLength(1);
+    });
+  });
+
+  it('writes a log and an audit row only when something changes', async () => {
+    const { run, lift, follow, google } = await one();
+    google.slow.stop = true;
+    await run();
+    expect((await lift()).status).toBe(202);
+    const rows = async () => [
+      (await knex('spend_enforcement_log')).length,
+      (await knex('spend_audit_log').where('action', 'cap.lift')).length,
+    ];
+    await follow();
+    const before = await rows();
+    for (let i = 0; i < 4; i++) await follow();
+    expect(await rows()).toEqual(before);
+    google.finish();
+    await follow();
+    const after = await rows();
+    expect(after[0]).toBeGreaterThan(before[0]);
+    expect(after[1]).toBeGreaterThan(before[1]);
+  });
+
+  it('does not ask FinOps to check the project while a shutdown runs', async () => {
+    mails.length = 0;
+    const { run, runAgain, view, google } = await one();
+    google.slow.stop = true;
+    await run();
+    for (let i = 0; i < 7; i++) await runAgain();
+    expect(mails.filter(m => /check the project/.test(m))).toEqual([]);
+    google.finish();
+    await runAgain();
+    expect((await view()).cap.status).toBe('enforced');
+  });
+
+  it('a VM still starting is not counted as stopped', async () => {
+    const { run, view, google } = await one({ status: 'STAGING' });
+    google.addService(PROJECT, 'api');
+    await run();
+    expect((await view()).cap.status).toBe('unknown');
+    expect(google.calls.filter(c => c.startsWith('instances'))).toEqual([]);
+  });
+
+  it('without capacity, tries on at a slower pace and names the VMs once', async () => {
+    mails.length = 0;
+    const { run, lift, follow, view, google } = await one();
+    await run();
+    google.slow.startError = 'ZONE_RESOURCE_POOL_EXHAUSTED';
+    await lift();
+    const waits: number[] = [];
+    for (let i = 0; i < 18; i++) {
+      await follow();
+      const row = await knex('spend_workload_stops').first();
+      if (row.start_after) {
+        waits.push(
+          Math.round((row.start_after.getTime() - Date.now()) / 300_000),
+        );
+      }
+      await knex('spend_workload_stops').update({ start_after: null });
+    }
+    // More tries than the five a failed lift gets, further apart each time, at most 6 hours.
+    expect(starts(google).length).toBeGreaterThan(5);
+    expect(Math.max(...waits)).toBeLessThanOrEqual(72);
+    expect(waits[1]).toBeGreaterThan(waits[0]);
+    expect((await view()).cap.note).toMatch(/web.*could not be started/);
+    expect(mails.filter(m => /could not be started/.test(m))).toHaveLength(1);
+    google.slow.startError = '';
+    for (let i = 0; i < 3; i++) {
+      await knex('spend_workload_stops').update({ start_after: null });
+      await follow();
+    }
+    expect((await view()).cap.status).toBe('lifted');
+    expect(mails.filter(m => /running again: web/.test(m))).toHaveLength(1);
+  });
+
+  it('a start refused five times is told with the names', async () => {
+    mails.length = 0;
+    const { run, lift, follow, google } = await one();
+    await run();
+    for (let i = 0; i < 6; i++) {
+      google.fail('instances.start', { code: 'FORBIDDEN' });
+      if (i === 0) await lift();
+      else await follow();
+    }
+    expect(mails.some(m => m.includes('web'))).toBe(true);
+    expect(mails.some(m => /lift is not confirmed/.test(m))).toBe(true);
+  });
+
+  it.each([
+    ['of a project the user does not see', 'demo-project-002', 404],
+  ])('refuses the preview %s', async (_n, id, status) => {
+    const google = workloads();
+    google.addVm(id, 'theirs');
+    const { server } = await start(google);
+    const res = await request(server)
+      .get(`${BASE}/projects/${id}/cap-preview`)
+      .set(AUTH);
+    expect(res.status).toBe(status);
+  });
+
+  it('refuses the preview without the read permission', async () => {
+    const { server } = await start(workloads(), { noRead: true });
+    const res = await request(server)
+      .get(`${BASE}/projects/${PROJECT}/cap-preview`)
+      .set(AUTH);
+    expect(res.status).toBe(403);
+  });
+
+  it.each([
+    ['not allow-listed', { section: { environments: ['other'], computeEngine: true } }],
+    ['excluded by label', { labels: { 'spend-cap-exempt': '' } }],
+  ])('previews nothing of a project %s', async (_n, options) => {
+    const google = workloads();
+    const { preview } = await start(google, options);
+    expect(await preview()).toBeNull();
   });
 });
 

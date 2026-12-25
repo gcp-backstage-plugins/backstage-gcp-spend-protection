@@ -40,6 +40,11 @@ export interface WorkloadStop {
   proven?: boolean;
   /** `requestId` of the start call. */
   startRequestId?: string | null;
+  startAskedAt?: Date | null;
+  startFailures?: number;
+  startAfter?: Date | null;
+  /** No operation will ever prove this stop. */
+  unprovable?: boolean;
   /** When the last stop was asked. */
   askedAt: Date | null;
   updatedAt: Date;
@@ -92,6 +97,10 @@ export function createWorkloadStopStore(knex: Knex): WorkloadStopStore {
         requestId: r.request_id,
         proven: r.proven,
         startRequestId: r.start_request_id,
+        startAskedAt: r.start_asked_at ? new Date(r.start_asked_at) : null,
+        startFailures: r.start_failures,
+        startAfter: r.start_after ? new Date(r.start_after) : null,
+        unprovable: r.unprovable,
         askedAt: r.asked_at ? new Date(r.asked_at) : null,
         updatedAt: new Date(r.updated_at),
       }));
@@ -108,6 +117,10 @@ export function createWorkloadStopStore(knex: Knex): WorkloadStopStore {
           request_id: stop.requestId ?? null,
           proven: stop.proven ?? false,
           start_request_id: stop.startRequestId ?? null,
+          start_asked_at: stop.startAskedAt ?? null,
+          start_failures: stop.startFailures ?? 0,
+          start_after: stop.startAfter ?? null,
+          unprovable: stop.unprovable ?? false,
           asked_at: stop.askedAt,
           updated_at: stop.updatedAt,
         })

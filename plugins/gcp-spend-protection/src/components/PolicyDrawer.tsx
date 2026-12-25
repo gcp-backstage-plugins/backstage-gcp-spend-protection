@@ -327,6 +327,9 @@ export function PolicyDrawer(props: {
       <DialogHeader>Spend policy of {project.displayName}</DialogHeader>
       <DialogBody style={{ overflowWrap: 'anywhere' }}>
         <Flex direction="column" gap="3">
+          {project.cap?.note && (
+            <Alert status="warning" title={project.cap.note} />
+          )}
           {/* Whatever the form says: what Google can still do to this project. */}
           {!!project.armedAtGoogle?.length && (
             <Alert

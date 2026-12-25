@@ -292,6 +292,7 @@ async function tellFinOps(
 ) {
   if (!deps.recipients.length) return;
   const state = cap.liftRequestedAt && cap.status !== 'lifted';
+  // A lift that says what a person has to do speaks for itself.
   const what = {
     enforced: 'the hard cap was applied',
     unknown: 'the hard cap is not confirmed: check the project, lift if needed',
@@ -431,6 +432,9 @@ async function applyCap(
   else if (result?.status === 'failed' && result.nothingApplied && !inDoubt) {
     status = 'failed';
   } else status = 'unknown';
+  // Under way, nothing wrong: no attempt is counted and nobody is told to look.
+  const underWay = status === 'unknown' && !!result?.pending;
+  if (underWay) claimed.attempts -= 1;
   const retried = status === 'failed' || status === 'unknown';
   const done: Cap = {
     ...claimed,
@@ -456,7 +460,7 @@ async function applyCap(
       `${ENFORCE_JOB}: ${done.projectId}: ${status}: ${done.error ?? ''}`,
     );
   }
-  if (previous?.status !== status) {
+  if (previous?.status !== status && !underWay) {
     await tellFinOps(deps, done, result?.actions);
   }
   return done;
@@ -730,8 +734,40 @@ export async function restoreSpendCaps(
   return outcome.acquired && outcome.result;
 }
 
-/** The lifts under way, asked again between two runs of the enforcement job. */
+/**
+ * Lets the provider of each cap in force keep what it can only learn shortly after its calls (`followCap`), under the
+ * project's lock.
+ */
+async function followStops(deps: EnforcementDeps): Promise<void> {
+  for (const listed of await deps.caps.list()) {
+    const provider = capInForce([listed])
+      ? availableProvider(deps.providers, listed.provider)
+      : undefined;
+    if (!provider?.followCap) continue;
+    try {
+      await withAdvisoryLock(deps.knex, lockKey(listed.projectId), () =>
+        answered(
+          signal =>
+            provider.followCap!(listed.projectId, {
+              capId: listed.id,
+              signal,
+            }),
+          deps.providerTimeoutMs ?? PROVIDER_TIMEOUT_MS,
+        ),
+      );
+    } catch (e) {
+      deps.logger.warn(
+        `${FOLLOW_LIFTS_JOB}: ${listed.projectId} not followed: ${errorSummary(
+          e,
+        )}`,
+      );
+    }
+  }
+}
+
+/** Between two runs of the enforcement job: the stops and the lifts under way. */
 export async function followLifts(deps: EnforcementDeps): Promise<number> {
+  await followStops(deps);
   return retryLifts(deps);
 }
 
@@ -1066,8 +1102,7 @@ export async function liftProjectCap(
 
 type Refusal = 'provider_unavailable' | 'provider_failed' | 'pending';
 
-/** A lift that is under way is asked again after this long. */
-const PENDING_RETRY_MS = 60_000;
+
 
 async function liftOne(
   deps: LiftDeps,
@@ -1084,6 +1119,8 @@ async function liftOne(
   const { actor, auditActor, release, amountNow } = options;
   const { projectId } = cap;
   const inForce = !!capInForce([cap]);
+  // The job asking again what did not end: written only when something changed.
+  const repeat = auditActor === ACTOR && !!cap.error && !!cap.liftRequestedAt;
   const asked: Cap = {
     ...cap,
     liftRequestedAt: cap.liftRequestedAt ?? deps.now(),
@@ -1092,12 +1129,19 @@ async function liftOne(
     nextAttemptAt: null,
     updatedAt: deps.now(),
   };
-  await deps.caps.save(asked, {
-    action: 'lift_requested',
-    status: asked.status,
-    actor: auditActor,
-    actions: [],
-  });
+  await deps.caps.save(
+    asked,
+    repeat
+      ? undefined
+      : {
+          action: 'lift_requested',
+          status: asked.status,
+          actor: auditActor,
+          actions: [],
+        },
+  );
+  let retryAfter: number | undefined;
+  let report: string | undefined;
   let actions: string[] = [];
   let refusal: { reason: Refusal; error: string } | undefined;
   if (release) {
@@ -1123,7 +1167,7 @@ async function liftOne(
           action: 'cap.lift',
           target: projectId,
           actor: auditActor,
-          audit: deps.audit,
+          audit: repeat ? undefined : deps.audit,
           details: {
             capId: cap.id,
             provider: cap.provider,
@@ -1146,9 +1190,11 @@ async function liftOne(
         });
         const result = written.executed ? written.result : undefined;
         actions = (result?.actions ?? []).slice(0, 20).map(redactText);
+        retryAfter = result?.retryAfterSeconds;
+        report = result?.report && redactText(result.report);
         if (result?.status !== 'lifted') {
           refusal = {
-            reason: result?.pending ? 'pending' : 'provider_failed',
+            reason: retryAfter === undefined ? 'provider_failed' : 'pending',
             error: redactText(result?.error ?? 'not lifted'),
           };
         }
@@ -1164,27 +1210,54 @@ async function liftOne(
     }
   }
   const now = deps.now();
+  /** Audit and log of a repeat, when what it says changed. */
+  const changed = !repeat || (refusal?.error ?? null) !== cap.error;
+  if (repeat && changed && !release) {
+    await deps.audit.append({
+      actor: auditActor,
+      action: 'cap.lift',
+      target: projectId,
+      dryRun: false,
+      details: { capId: cap.id, outcome: refusal?.error ?? 'lifted', actions },
+    });
+  }
+  const news = !!report && report !== cap.liftNote;
   if (refusal) {
     const { error } = refusal;
-    deps.logger.warn(`cap of ${projectId} not lifted: ${error}`);
+    if (changed) {
+      deps.logger.warn(`cap of ${projectId} not lifted: ${error}`);
+    }
     const pending = refusal.reason === 'pending';
-    // Under way: no attempt is spent, so it is followed until it ends.
+    // Under way or waiting: no attempt is spent, so it is followed until it ends.
     if (pending) asked.liftAttempts = asked.liftAttempts! - 1;
+    const failed: Cap = {
+      ...asked,
+      error,
+      liftNote: report ?? asked.liftNote,
+      nextAttemptAt: new Date(
+        now.getTime() +
+          (pending
+            ? retryAfter! * 1000
+            : retryDelayMs(asked.liftAttempts!)),
+      ),
+      updatedAt: now,
+    };
     await deps.caps.save(
-      {
-        ...asked,
-        error,
-        nextAttemptAt: new Date(
-          now.getTime() +
-            (pending ? PENDING_RETRY_MS : retryDelayMs(asked.liftAttempts!)),
-        ),
-        updatedAt: now,
-      },
-      { action: 'lift', status: 'failed', actor: auditActor, actions, error },
+      failed,
+      changed
+        ? {
+            action: 'lift',
+            status: 'failed',
+            actor: auditActor,
+            actions,
+            error,
+          }
+        : undefined,
     );
+    if (news) await tellFinOps(deps, failed, [report!]);
     // The job asks no more: said once, whether or not the project is near its next cap.
-    if (inForce && asked.liftAttempts === MAX_ATTEMPTS) {
-      await tellFinOps(deps, { ...asked, error });
+    else if (inForce && !pending && asked.liftAttempts === MAX_ATTEMPTS) {
+      await tellFinOps(deps, failed, actions);
     }
     return { reason: refusal.reason };
   }
@@ -1200,11 +1273,14 @@ async function liftOne(
         heldUpTo: Math.max(cap.heldUpTo ?? 0, cap.capAmount, amountNow ?? 0),
       }
     : { ...asked, error: null, updatedAt: now };
+  if (report) lifted.liftNote = report;
   await deps.caps.save(lifted, {
     action: release ? 'release' : 'lift',
     status: 'lifted',
     actor: auditActor,
     actions,
   });
+  // The end of a lift, told when the provider has something to say of it.
+  if (news && inForce) await tellFinOps(deps, lifted, [report!]);
   return lifted;
 }

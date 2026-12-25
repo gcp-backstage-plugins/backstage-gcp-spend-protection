@@ -19,13 +19,26 @@ exports.up = async function up(knex) {
     t.string('request_id');
     t.boolean('proven').notNullable().defaultTo(false);
     t.string('start_request_id');
+    t.timestamp('start_asked_at', { useTz: true });
+    // Failed starts, and when the next one may be asked.
+    t.integer('start_failures').notNullable().defaultTo(0);
+    t.timestamp('start_after', { useTz: true });
+    // No operation will ever prove this stop: it is not looked for anymore.
+    t.boolean('unprovable').notNullable().defaultTo(false);
     t.timestamp('asked_at', { useTz: true });
     t.timestamp('updated_at', { useTz: true }).notNullable();
     t.primary(['cap_id', 'resource']);
   });
+  // What the last lift said to a person: shown while it is not confirmed, and not mailed twice.
+  await knex.schema.alterTable('spend_caps', t => {
+    t.text('lift_note');
+  });
 };
 
 exports.down = async function down(knex) {
+  await knex.schema.alterTable('spend_caps', t => {
+    t.dropColumn('lift_note');
+  });
   await knex.schema.dropTable('spend_workload_stops');
   await knex.schema.dropTable('spend_workload_caps');
 };

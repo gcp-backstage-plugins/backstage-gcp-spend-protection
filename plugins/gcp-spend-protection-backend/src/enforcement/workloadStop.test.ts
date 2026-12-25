@@ -7,7 +7,12 @@ import { createWorkloadStopProvider, notRestorable } from './workloadStop';
 const PROJECT = 'demo-project-001';
 
 function setup(
-  options: { maxResources?: number; step?: number; regions?: boolean } = {},
+  options: {
+    maxResources?: number;
+    step?: number;
+    regions?: boolean;
+    liftAsked?: () => boolean;
+  } = {},
 ) {
   let clock = Date.parse('2026-06-01T00:00:00Z');
   const google = createSimulatedWorkloadApi(() => new Date(clock));
@@ -17,7 +22,7 @@ function setup(
     clients: createWorkloadClients(google.http),
     records: {
       open: async () => asked,
-      liftAsked: async () => asked,
+      liftAsked: async () => options.liftAsked?.() ?? asked,
       askLift: async () => {
         asked = true;
       },
@@ -76,7 +81,7 @@ describe('the deadline of a call', () => {
     for (let i = 0; i < 30; i++) app.google.addVm(PROJECT, `vm-${i}`);
     await app.enforce();
     const first = await app.lift();
-    expect(first).toMatchObject({ status: 'failed', pending: true });
+    expect(first).toMatchObject({ status: 'failed', retryAfterSeconds: 60 });
     expect(first.actions.join(' ')).toMatch(/more resource\(s\) to restore/);
     let tries = 1;
     for (; tries < 20 && (await app.lift()).status !== 'lifted'; tries++);
@@ -90,7 +95,9 @@ describe('the deadline of a call', () => {
     app.google.calls.length = 0;
     const abort = new AbortController();
     abort.abort();
-    expect(await app.lift(abort.signal)).toMatchObject({ pending: true });
+    expect(await app.lift(abort.signal)).toMatchObject({
+      retryAfterSeconds: 60,
+    });
     expect(app.google.calls).toEqual([]);
   });
 });
@@ -114,7 +121,7 @@ describe('a lift and the operations', () => {
     google.slow.stop = true;
     await enforce();
     [...google.vms.values()][0].status = 'RUNNING';
-    expect(await lift()).toMatchObject({ pending: true });
+    expect(await lift()).toMatchObject({ retryAfterSeconds: 60 });
   });
 
   it('does not start a VM whose stop operation failed', async () => {
@@ -128,8 +135,11 @@ describe('a lift and the operations', () => {
     [...google.vms.values()][0].status = 'TERMINATED';
     google.calls.length = 0;
     const result = await lift();
-    expect(result.status).toBe('lifted');
-    expect(result.actions.join(' ')).toContain('web: left as it is');
+    expect(result).toMatchObject({
+      status: 'failed',
+      retryAfterSeconds: 3600,
+    });
+    expect(result.report).toContain('web stay off');
     expect(google.calls).toEqual([]);
   });
 
@@ -164,7 +174,10 @@ describe('a lift and the operations', () => {
     google.addService(PROJECT, 'api');
     await enforce();
     google.fail('services.patch', { noEffect: true });
-    expect(await lift()).toMatchObject({ status: 'failed', pending: true });
+    expect(await lift()).toMatchObject({
+      status: 'failed',
+      retryAfterSeconds: 60,
+    });
   });
 
   it('does not stop again a VM started by hand before the retry', async () => {
@@ -238,3 +251,98 @@ describe('notRestorable', () => {
     ).toBe('temporary public address');
   });
 });
+
+describe('what the reviewers found untested', () => {
+  const vm = (scheduling: object) => ({
+    id: '1',
+    name: 'v',
+    zone: 'z',
+    status: 'RUNNING',
+    machineType: 'zones/z/machineTypes/e2-small',
+    disks: [{ type: 'PERSISTENT' }],
+    scheduling,
+  });
+  it.each([
+    [{ terminationTime: '2027-01-01T00:00:00Z' }],
+    [{ maxRunDuration: { seconds: '1' } }],
+    [{ instanceTerminationAction: 'DELETE' }],
+  ])('reads each run time limit: %j', scheduling => {
+    expect(notRestorable(vm(scheduling), new Set())).toBe('run time limit');
+  });
+
+  it('does not stop again what it left to somebody', async () => {
+    const { google, rows, enforce } = setup();
+    google.addVm(PROJECT, 'web');
+    await enforce();
+    const [row] = rows.values();
+    rows.set(row.resource, { ...row, state: 'left' });
+    [...google.vms.values()][0].status = 'RUNNING';
+    google.calls.length = 0;
+    await enforce();
+    expect(google.calls).toEqual([]);
+  });
+
+  it('does not scale down again a service scaled up by hand', async () => {
+    const { google, rows, enforce } = setup({ regions: true });
+    google.addService(PROJECT, 'api');
+    await enforce();
+    [...google.services.values()][0].scaling = { scalingMode: 'AUTOMATIC' };
+    google.calls.length = 0;
+    await enforce();
+    expect(google.calls).toEqual([]);
+    expect([...rows.values()][0].state).toBe('left');
+  });
+
+  it('stops nothing more once a lift is asked between two stops', async () => {
+    let asked = false;
+    const { google, enforce } = setup({ liftAsked: () => asked });
+    google.addVm(PROJECT, 'a');
+    google.addVm(PROJECT, 'b');
+    const stop = google.http.request.bind(google.http);
+    google.http.request = async (req: any) => {
+      const answer = await stop(req);
+      if (req.operation === 'instances.stop') asked = true;
+      return answer as never;
+    };
+    const result = await enforce();
+    expect(result.error).toContain('lift of this cap was asked');
+    expect(google.calls).toHaveLength(1);
+  });
+
+  it('says a VM running again after a proven stop is restored', async () => {
+    const { google, rows, enforce, lift } = setup();
+    google.addVm(PROJECT, 'web');
+    await enforce();
+    [...google.vms.values()][0].status = 'RUNNING';
+    google.calls.length = 0;
+    const result = await lift();
+    expect(result.status).toBe('lifted');
+    expect(google.calls).toEqual([]);
+    expect([...rows.values()][0].state).toBe('restored');
+  });
+
+  it('leaves to a person what a newer version saved', async () => {
+    const { google, rows, enforce, lift } = setup();
+    google.addVm(PROJECT, 'web');
+    await enforce();
+    const [row] = rows.values();
+    rows.set(row.resource, { ...row, before: { v: 2 } as never });
+    google.calls.length = 0;
+    const result = await lift();
+    expect(result.error).toContain('saved by a newer version');
+    expect(result.retryAfterSeconds).toBeUndefined();
+    expect(google.calls).toEqual([]);
+  });
+
+  it('says a deleted VM no longer exists', async () => {
+    const { google, rows, enforce, lift } = setup();
+    google.addVm(PROJECT, 'web');
+    await enforce();
+    google.vms.clear();
+    const result = await lift();
+    expect(result.status).toBe('lifted');
+    expect(result.actions.join(' ')).toContain('it no longer exists');
+    expect([...rows.values()][0].state).toBe('left');
+  });
+});
+

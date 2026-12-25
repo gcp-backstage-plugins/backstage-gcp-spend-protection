@@ -48,6 +48,8 @@ export interface CapView {
   updatedAt: string;
   /** Google spend caps: the services Google paused; the others keep running. */
   pausedServices?: string[];
+  /** While a lift is not confirmed: what it asks of a person. */
+  note?: string;
   /** Workload stop: resources the cap could not stop and left running. */
   keptRunning?: number;
 }
@@ -429,6 +431,11 @@ export function createEnforcementView(deps: {
                     provider: shown.provider,
                     updatedAt: shown.updatedAt.toISOString(),
                     ...pausedServices(shown),
+                    ...(shown.liftNote &&
+                    shown.liftRequestedAt &&
+                    capInForce([shown])
+                      ? { note: shown.liftNote }
+                      : {}),
                     ...keptRunning(shown),
                   }
                 : null,

@@ -794,6 +794,16 @@ describe('PolicyDrawer and a workload stop (#24)', () => {
     enforcementProvider: 'reversible-workload-stop',
   };
 
+  it('shows what a lift asks of a person', () => {
+    renderDrawer(
+      fakeApi(),
+      project({
+        cap: { status: 'lift_unconfirmed', note: 'web stay off: start them.' },
+      }),
+    );
+    expect(screen.getByText('web stay off: start them.')).toBeInTheDocument();
+  });
+
   it('says before the cap what would stay up, by reason', async () => {
     const api = fakeApi();
     jest.mocked(api.capPreview).mockResolvedValue({
