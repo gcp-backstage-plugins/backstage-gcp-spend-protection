@@ -1,0 +1,308 @@
+/**
+ * The GitOps shadow run (#126) through the started backend: gcp-core's own GitLab provider on a forge faked at the HTTP
+ * level, its `openChangeRequest` replaced by one that fails on any call.
+ */
+import {
+  coreServices,
+  createServiceFactory,
+} from '@backstage/backend-plugin-api';
+import { mockServices, startTestBackend } from '@backstage/backend-test-utils';
+import { AuthorizeResult } from '@backstage/plugin-permission-common';
+import { catalogServiceMock } from '@backstage/plugin-catalog-node/testUtils';
+import {
+  createGcpCoreService,
+  createGitlabGitOpsProvider,
+  createSimulatedProjectAccessResolver,
+  gcpCoreServiceRef,
+} from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import { Knex } from 'knex';
+import request from 'supertest';
+import { gcpSpendProtectionPlugin } from './plugin';
+import { createTestDatabase, describeWithPostgres } from './store/testDatabase';
+
+const BASE = '/api/gcp-spend-protection/v1';
+const AUTH = { authorization: 'Bearer mock-user-token' };
+const ACTOR = 'owner@example.com';
+const CONTACT = 'typed.person@example.com';
+const PROJECT = 'demo-project-001';
+const FORGE = '/api/v4/projects/platform%2Fbudgets';
+
+describeWithPostgres('the GitOps shadow run', () => {
+  let knex: Knex;
+  let drop: () => Promise<void>;
+  beforeAll(async () => {
+    ({ knex, drop } = await createTestDatabase());
+  });
+  afterAll(async () => drop?.());
+  beforeEach(async () => {
+    if (await knex.schema.hasTable('spend_budget_sync')) {
+      await knex('spend_budget_sync').del();
+      await knex('spend_alert_contacts').del();
+      await knex('spend_project_policies').del();
+      await knex('spend_audit_log').del();
+    }
+  });
+
+  interface Options {
+    /** `gcpCore.shadowMode`; the plugin's own mode is `shadow` unless given. */
+    coreShadow?: boolean;
+    mode?: 'shadow' | 'active';
+    /** Status the forge answers to every read. */
+    forge?: number;
+    /** What stands for the preview: the built-in one, none, or an adopter's that throws. */
+    preview?: 'none' | 'throws' | 'quotes';
+  }
+
+  async function start(opts: Options = {}) {
+    const coreShadow = opts.coreShadow ?? true;
+    const tasks = new Map<string, () => Promise<void>>();
+    const scheduler = mockServices.scheduler.mock();
+    scheduler.scheduleTask.mockImplementation(async task => {
+      tasks.set(task.id, task.fn as () => Promise<void>);
+    });
+    const logger = mockServices.logger.mock();
+    logger.child.mockReturnValue(logger);
+    const calls: Array<{ method: string; path: string }> = [];
+    const gitops = createGitlabGitOpsProvider({
+      baseUrl: 'https://gitlab.example.com',
+      token: 'test-token',
+      shadowMode: coreShadow,
+      sleep: async () => {},
+      fetch: async (u, init) => {
+        const { pathname } = new URL(u);
+        calls.push({ method: init.method, path: pathname });
+        let status = 404;
+        let json: unknown;
+        if (opts.forge) status = opts.forge;
+        else if (pathname === FORGE) {
+          [status, json] = [200, { default_branch: 'main' }];
+        } else if (pathname === `${FORGE}/repository/branches/main`) {
+          [status, json] = [200, { commit: { id: 'base' } }];
+        } else if (pathname === `${FORGE}/repository/tree`) {
+          [status, json] = [200, []];
+        }
+        const text = json === undefined ? '' : JSON.stringify(json);
+        return {
+          status,
+          ok: status < 300,
+          headers: { get: () => null },
+          text: async () => text,
+        };
+      },
+    });
+    const opened = jest.fn(async () => {
+      throw new Error('openChangeRequest was called in shadow mode');
+    });
+    gitops.openChangeRequest = opened;
+    // A provider of the adopter: a copy of a built-in one carries no preview (gcp-core).
+    const provider =
+      opts.preview === undefined
+        ? gitops
+        : {
+            ...gitops,
+            ...(opts.preview === 'throws'
+              ? {
+                  previewChangeRequest: async () => {
+                    throw new Error('boom at db.example.com');
+                  },
+                }
+              : {}),
+            ...(opts.preview === 'quotes'
+              ? {
+                  previewChangeRequest: async () => ({
+                    status: 'refused' as const,
+                    files: [],
+                    notChecked: [],
+                    refusal: {
+                      reason: 'invalid_request' as const,
+                      code: 'INVALID_REQUEST' as const,
+                      message: `rejected: "alertContacts": ["${CONTACT}"]`,
+                    },
+                  }),
+                }
+              : {}),
+          };
+    const backend = await startTestBackend({
+      features: [
+        gcpSpendProtectionPlugin,
+        logger.factory,
+        scheduler.factory,
+        createServiceFactory({
+          service: gcpCoreServiceRef,
+          deps: { config: coreServices.rootConfig },
+          factory({ config }) {
+            const core = createGcpCoreService({ config, logger });
+            return Object.create(core, {
+              gitops: { value: provider },
+              projects: {
+                value: createSimulatedProjectAccessResolver({
+                  everyoneReads: false,
+                  projects: [
+                    {
+                      projectId: PROJECT,
+                      displayName: 'Project',
+                      environment: 'dev',
+                      labels: {},
+                      grants: [{ principal: ACTOR, level: 'configure' }],
+                    },
+                  ],
+                }),
+              },
+              settings: {
+                value: {
+                  ...core.settings,
+                  shadowMode: coreShadow,
+                  gitopsProvider: 'gitlab',
+                },
+              },
+            });
+          },
+        }),
+        mockServices.database.factory({ knex }),
+        mockServices.rootConfig.factory({
+          data: {
+            gcpSpendProtection: {
+              mode: opts.mode ?? 'shadow',
+              mutationMode: 'gitops',
+              currency: 'EUR',
+              gitops: { repository: 'platform/budgets' },
+              alerts: {
+                contacts: {
+                  allowedDomains: ['example.com'],
+                  writeToGit: true,
+                },
+              },
+              environments: { dev: { maxSelfServiceThreshold: 5000 } },
+            },
+          },
+        }),
+        catalogServiceMock.factory({
+          entities: [
+            {
+              apiVersion: 'backstage.io/v1alpha1',
+              kind: 'User',
+              metadata: { name: 'mock', namespace: 'default' },
+              spec: { profile: { email: ACTOR }, memberOf: [] },
+            },
+          ],
+        }),
+        mockServices.permissions.mock({
+          authorize: async requests =>
+            requests.map(() => ({ result: AuthorizeResult.ALLOW })),
+        }).factory,
+      ],
+    });
+    const { server } = backend;
+    const saveAndSync = async (alertContacts?: string[]) => {
+      const res = await request(server)
+        .put(`${BASE}/projects/${PROJECT}/policy`)
+        .set(AUTH)
+        .send({
+          monthlyThreshold: 100,
+          capMode: 'SOFT',
+          ...(alertContacts ? { alertContacts } : {}),
+        });
+      expect(res.status).toBe(200);
+      await tasks.get('budget-sync')!();
+      const [row] = await knex('spend_budget_sync').select('*');
+      return { status: row.status, error: row.last_error as string };
+    };
+    const audited = async () =>
+      (await knex('spend_audit_log').where({ action: 'budget.sync' })).map(
+        r => r.details_json,
+      );
+    const logged = () =>
+      JSON.stringify([logger.info.mock.calls, logger.warn.mock.calls]);
+    return { backend, calls, opened, saveAndSync, audited, logged };
+  }
+
+  it('reads the repository and writes nothing, and says what no read tests', async () => {
+    const t = await start();
+    const { status, error } = await t.saveAndSync();
+    expect(status).toBe('SHADOW');
+    for (const part of [
+      'the change request would be opened',
+      'write_access',
+      'repository_rules',
+    ]) {
+      expect(error).toContain(part);
+    }
+    expect(t.calls.length).toBeGreaterThan(0);
+    expect(t.calls.filter(c => c.method !== 'GET')).toEqual([]);
+    expect(t.opened).not.toHaveBeenCalled();
+    expect(await t.audited()).toMatchObject([{ preview: 'ready' }]);
+    await t.backend.stop();
+  });
+
+  it.each([
+    [401, 'unauthorised'],
+    [403, 'forbidden'],
+    [404, 'not_found'],
+    [500, 'unavailable'],
+  ])(
+    'tells a forge answering %i with its reason, in the state and the audit',
+    async (forge, reason) => {
+      const t = await start({ forge });
+      const { status, error } = await t.saveAndSync();
+      expect(status).toBe('FAILED');
+      expect(error).toContain(`refused (${reason})`);
+      expect(await t.audited()).toMatchObject([{ preview: 'refused', reason }]);
+      expect(t.logged()).toContain(reason);
+      expect(t.opened).not.toHaveBeenCalled();
+      await t.backend.stop();
+    },
+  );
+
+  it('says the repository was not checked with a provider that has no preview', async () => {
+    const t = await start({ preview: 'none' });
+    const { status, error } = await t.saveAndSync();
+    expect(status).toBe('SHADOW');
+    expect(error).toContain('not checked');
+    expect(t.calls).toEqual([]);
+    expect(t.opened).not.toHaveBeenCalled();
+    await t.backend.stop();
+  });
+
+  it('fails the sync when a preview of an adopter throws, without its text', async () => {
+    const t = await start({ preview: 'throws' });
+    const { status, error } = await t.saveAndSync();
+    expect(status).toBe('FAILED');
+    expect(error).not.toContain('example.com');
+    expect(t.opened).not.toHaveBeenCalled();
+    await t.backend.stop();
+  });
+
+  it('keeps an alert contact out of the state, the log and the audit when a refusal quotes it', async () => {
+    const t = await start({ preview: 'quotes' });
+    const { status, error } = await t.saveAndSync([CONTACT]);
+    expect(status).toBe('FAILED');
+    expect(error).toContain('quotes an alert contact');
+    expect(
+      error + t.logged() + JSON.stringify(await t.audited()),
+    ).not.toContain(CONTACT);
+    await t.backend.stop();
+  });
+
+  it('with gcp-core shadow mode off, calls nothing, and says so at start', async () => {
+    const t = await start({ coreShadow: false });
+    const { status } = await t.saveAndSync();
+    expect(status).toBe('SHADOW');
+    expect(t.calls).toEqual([]);
+    expect(t.opened).not.toHaveBeenCalled();
+    expect(t.logged()).toContain(
+      'neither the token nor the budget file is tested',
+    );
+    await t.backend.stop();
+  });
+
+  it.each([
+    ['gcp-core shadow mode on', {}],
+    ['live', { coreShadow: false, mode: 'active' as const }],
+  ])('says nothing of the kind at start with %s', async (_n, opts) => {
+    const t = await start(opts);
+    expect(t.logged()).not.toContain(
+      'neither the token nor the budget file is tested',
+    );
+    await t.backend.stop();
+  });
+});
