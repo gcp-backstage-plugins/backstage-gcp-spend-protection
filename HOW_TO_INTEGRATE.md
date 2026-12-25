@@ -581,9 +581,10 @@ writes), opens a new one.
 made by hand in it. They show as reverted in the diff of the change request: read it before you merge, and keep your own
 settings in your IaC, not in the file.
 
-**A branch left behind**: when a write fails and gcp-core cannot delete the branch it created, the project's state
-(`FAILED`), the backend log and the audit row say to look under the prefix `gcp-spend/` for that project. Look at the
-branches `gcp-spend/<project-id>-…` and at their change requests, if any, and delete what is left. The write is retried
+**A branch left behind**: when a write fails and gcp-core cannot tell that no branch it created remains, the project's
+state (`FAILED`), the backend log and the audit row say that one may have been left, in which repository, under the
+prefix `gcp-spend/` for that project, and why the write failed. Look at the branches `gcp-spend/<project-id>-…` and at
+their change requests, if any, and delete what is left. The write is retried
 on a new branch in the meantime.
 
 ## Phase 6. Verify, in shadow mode

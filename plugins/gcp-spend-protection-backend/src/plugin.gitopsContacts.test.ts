@@ -47,7 +47,9 @@ describeWithPostgres('alert contacts in gitops mode', () => {
     }
   });
 
-  async function start(opts: { domains?: string[]; refusal?: string } = {}) {
+  async function start(
+    opts: { domains?: string[]; refusal?: string; leftBranch?: boolean } = {},
+  ) {
     const tasks = new Map<string, () => Promise<void>>();
     const scheduler = mockServices.scheduler.mock();
     scheduler.scheduleTask.mockImplementation(async task => {
@@ -82,9 +84,13 @@ describeWithPostgres('alert contacts in gitops mode', () => {
       },
     });
     if (opts.refusal) {
-      const { refusal } = opts;
+      const { refusal, leftBranch } = opts;
       gitops.openChangeRequest = async () => {
-        throw new GcpCoreError('UPSTREAM_ERROR', refusal);
+        throw new GcpCoreError(
+          'UPSTREAM_ERROR',
+          refusal,
+          leftBranch ? { branchLeft: 'gcp-spend/x' } : undefined,
+        );
       };
     }
     const domains = opts.domains ?? ['example.com'];
@@ -284,6 +290,22 @@ describeWithPostgres('alert contacts in gitops mode', () => {
     expect(
       JSON.stringify(await knex('spend_audit_log').select('*')),
     ).not.toContain(CONTACT);
+    await t.backend.stop();
+  });
+
+  it('still says where to look when the cause of a left branch quotes an address', async () => {
+    const t = await start({
+      refusal: `rejected ${CONTACT}; branch gcp-spend/x was left in platform/budgets`,
+      leftBranch: true,
+    });
+    await t.save({ alertContacts: [CONTACT] });
+    await t.sync();
+    const view = await t.view();
+    expect(view.budgetSync.lastError).toContain(
+      `under the prefix gcp-spend/ for project ${PROJECT}`,
+    );
+    expect(view.budgetSync.lastError).not.toContain(CONTACT);
+    expect(t.logged()).not.toContain(CONTACT);
     await t.backend.stop();
   });
 });

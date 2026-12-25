@@ -17,6 +17,7 @@ import {
   GcpCoreError,
   GitOpsChangeResult,
   isGcpCoreError,
+  redactText,
 } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import {
   AuditLog,
@@ -1050,19 +1051,41 @@ async function previewWrite(
   }; kept: ${kept.join(', ')}${beside}`;
 }
 
+const quotes = (text: string, addresses: readonly string[]) => {
+  const lower = text.toLowerCase();
+  return addresses.some(a => lower.includes(a.toLowerCase()));
+};
+
 /**
- * gcp-core could not delete the branch it created, and its message names it. An error filter replaces a run of 32
- * characters or more, which `gcp-spend/<project id>-<epoch ms>` is, with `<redacted>` (#119): the prefix and the
- * project are told apart instead, so that the audit row, the log and the page all say where to look. Any other error is
- * returned as it is.
+ * gcp-core could not delete the branch it may have created, and its message names it. An error filter replaces a run of
+ * 32 characters or more, which `gcp-spend/<project id>-<epoch ms>` is, with `<redacted>` (#119): the repository, the
+ * prefix and the project are told apart instead, then the cause, so that the audit row, the log and the page all say
+ * what happened and where to look. The cause comes last: the filter also cuts a long message. A cause that quotes an
+ * alert contact is left out. Any other error is returned as it is.
  */
-function branchLeft(error: unknown, projectId: string): unknown {
+function branchLeft(
+  error: unknown,
+  repository: string,
+  projectId: string,
+  addresses: readonly string[],
+): unknown {
   if (!isGcpCoreError(error) || error.details?.branchLeft === undefined) {
     return error;
   }
+  // What gcp-core adds after the provider's own message.
+  const added = error.message.lastIndexOf('; branch ');
+  let cause = added < 0 ? '' : error.message.slice(0, added);
+  if (quotes(cause, addresses)) cause = 'left out (it quotes an alert contact)';
+  // A long repository path is such a run too: its segments are then told apart.
+  const shown =
+    redactText(repository) === repository
+      ? repository
+      : repository.split('/').join(' / ');
   return new GcpCoreError(
     error.code,
-    `the GitOps provider failed and left a branch: look for it, and maybe its change request, under the prefix ${BRANCH_PREFIX} for project ${projectId}`,
+    `the GitOps provider may have left a branch in ${shown}: look for it, and maybe its change request, under the prefix ${BRANCH_PREFIX} for project ${projectId}${
+      cause ? `. Cause: ${cause}` : ''
+    }`,
     { reason: 'branch-left', projectId },
   );
 }
@@ -1089,8 +1112,7 @@ function withoutContacts(
   addresses: readonly string[],
 ): unknown {
   if (!isGcpCoreError(error)) return error;
-  const message = error.message.toLowerCase();
-  if (!addresses.some(a => message.includes(a.toLowerCase()))) return error;
+  if (!quotes(error.message, addresses)) return error;
   return new GcpCoreError(
     error.code,
     'the GitOps provider refused the change; its message quotes an alert contact and is left out',
@@ -1196,7 +1218,7 @@ async function syncGitOps(
           // so it is kept (never opened twice) and the missing row is counted like this plugin's own.
           if (!isAuditAfterWriteError(e)) {
             throw withoutContacts(
-              branchLeft(e, target.projectId),
+              branchLeft(e, repository, target.projectId, alertContacts),
               alertContacts,
             );
           }

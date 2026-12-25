@@ -32,12 +32,12 @@ import { runBudgetSync } from './budgetSyncJob';
 import { createSimulatedNotificationChannelsClient } from './notificationChannelsClient';
 
 const NOW = new Date('2026-11-10T10:00:00Z');
-const FORGE = '/api/v4/projects/platform%2Fbudgets';
 // The longest project id Google accepts (30 characters).
 const LONG = 'a-very-long-project-id-1234567';
 
 /** The commit creates the branch, the merge request fails, and the branch can no longer be read: it is left. */
-const failingForge = () => {
+const failingForge = (repository: string) => {
+  const FORGE = `/api/v4/projects/${encodeURIComponent(repository)}`;
   let committed = false;
   return createGitlabGitOpsProvider({
     baseUrl: 'https://gitlab.example.com',
@@ -75,9 +75,15 @@ describeWithPostgres('a GitOps branch left behind (#119)', () => {
   });
   afterAll(async () => drop?.());
 
-  it.each(['project-123456', LONG])(
-    'says under which prefix to look for %s: on the page, in the log and in the audit row',
-    async projectId => {
+  // A run of 32 characters or more without a space or a dot is replaced by the error filter.
+  const DEEP = 'platform-engineering/finops/budgets';
+
+  it.each([
+    ['project-123456', 'platform/budgets', 'platform/budgets'],
+    [LONG, DEEP, 'platform-engineering / finops / budgets'],
+  ])(
+    'says why, and where to look for %s: on the page, in the log and in the audit row',
+    async (projectId, repository, shownRepository) => {
       const store = createSpendStore(knex);
       const outbox = createOutboxStore(knex);
       const contacts = createContactsStore(knex);
@@ -87,7 +93,7 @@ describeWithPostgres('a GitOps branch left behind (#119)', () => {
         mode: 'active',
         mutationMode: 'gitops',
         currency: 'EUR',
-        gitops: { repository: 'platform/budgets' },
+        gitops: { repository },
       });
       if (!config.configured) throw new Error('not configured');
       await store.upsertPolicy({
@@ -114,7 +120,7 @@ describeWithPostgres('a GitOps branch left behind (#119)', () => {
         channels: createSimulatedNotificationChannelsClient(),
         channelRecords: createChannelStore(knex),
         installationUrl: 'https://portal.example.com',
-        gitops: failingForge(),
+        gitops: failingForge(repository),
         audit,
         config: config.config,
         coreShadowMode: false,
@@ -164,13 +170,19 @@ describeWithPostgres('a GitOps branch left behind (#119)', () => {
       expect(res.status).toBe(200);
 
       const where = `under the prefix gcp-spend/ for project ${projectId}`;
+      const whereAll = `may have left a branch in ${shownRepository}: look for it, and maybe its change request, ${where}`;
+      const why = 'Cause: gitlab merge_requests.create: unavailable';
       const shown = JSON.stringify(res.body);
-      expect(shown).toContain(where);
+      expect(shown).toContain(whereAll);
+      expect(shown).toContain(why);
       expect(shown).toContain('UPSTREAM_UNAVAILABLE');
       expect(shown).not.toContain('<redacted>');
-      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining(where));
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining(whereAll),
+      );
       const [row] = audit.entries.filter(e => e.action === 'budget.sync');
-      expect(JSON.stringify(row)).toContain(where);
+      expect(JSON.stringify(row)).toContain(whereAll);
+      expect(JSON.stringify(row)).toContain(why);
       expect(JSON.stringify(row)).not.toContain('<redacted>');
     },
   );
