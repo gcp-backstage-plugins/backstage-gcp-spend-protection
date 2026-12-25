@@ -17,6 +17,7 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
 import request from 'supertest';
+import { spendCapDisplayName } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import { createNativeSpendCapProvider } from './enforcement/nativeSpendCap';
 import { createSimulatedSpendCapApi } from './enforcement/spendCapSimulator';
 import { gcpSpendProtectionPlugin } from './plugin';
@@ -63,6 +64,8 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     gross?: number;
     /** The project is no longer in the inventory (which still lists others). */
     gone?: boolean;
+    /** The inventory answers with no project at all. */
+    emptyInventory?: boolean;
     /** Month-to-date net cost of the project in the billing export. */
     net?: number;
     currency?: string;
@@ -167,6 +170,7 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
                         billingAccountId: ACCOUNT,
                       },
                     ];
+                    if (now.emptyInventory) return [];
                     return now.gone ? all.slice(1) : all;
                   },
                 },
@@ -827,7 +831,7 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     const { run, save, view, google, mails } = await start();
     google.broken.add(RUN);
     await save();
-    await run();
+    // Paused at creation, in the very run where the other service fails.
     google.spend(PROJECT, GEMINI, 700);
     await run();
     await run();
@@ -1314,6 +1318,85 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     expect((await view()).hardCap).toEqual({ enforced: true });
   });
 
+  it('a lost amend followed by a save back is no change by hand', async () => {
+    const { run, save, view, google } = await start();
+    await save();
+    await run();
+    await save(600);
+    google.fail('budgets.patch', { after: true });
+    await run();
+    await save(500);
+    await run();
+    await run();
+    expect((await view()).changedInGoogle).toBeUndefined();
+    expect(budgetsOf(google).map(b => b.amount)).toEqual(['600', '600']);
+  });
+
+  it('disarms a raised cap when the amount goes back to the lifted one', async () => {
+    const { run, save, lift, google } = await start();
+    await save();
+    await run();
+    google.spend(PROJECT, GEMINI, 700);
+    await run();
+    await lift();
+    await save(600);
+    await run();
+    expect(budgetsOf(google)[0]).toMatchObject({
+      amount: '720',
+      state: 'CONFIGURED',
+    });
+    await save(500);
+    await run();
+    expect(budgetsOf(google)[0].state).toBe('alerts-only');
+  });
+
+  it('a lower save right after a console lift arms nothing again', async () => {
+    const { run, save, google } = await start();
+    await save();
+    await run();
+    google.spend(PROJECT, GEMINI, 700);
+    await run();
+    const budget: any = [...google.budgets.values()][0];
+    budget.spendCap.outputState = 'AWAITING_NEXT_PERIOD';
+    await save(400);
+    await run();
+    expect(budgetsOf(google)[0].state).toBe('AWAITING_NEXT_PERIOD');
+  });
+
+  it('records and mails a pause of a second budget alone', async () => {
+    const app = await start(createSimulatedSpendCapApi(), {
+      native: { services: [GEMINI], environments: ['dev'] },
+    });
+    await app.save();
+    app.google.fail('budgets.create', { after: true });
+    await app.run();
+    const [late] = app.google.budgets.keys();
+    app.google.unlisted.add(late);
+    for (let i = 0; i < 3; i++) await app.run();
+    app.google.unlisted.clear();
+    // The one the plugin holds is raised by hand: only the late one pauses.
+    const held: any = [...app.google.budgets.values()][1];
+    held.amount.specifiedAmount.units = '2000';
+    app.google.spend(PROJECT, GEMINI, 700);
+    await app.run();
+    expect((await app.view()).policy.isCapped).toBe(true);
+    expect(app.mails.filter(m => /Gemini API paused/.test(m))).toHaveLength(1);
+    await app.run();
+    expect(app.mails.filter(m => /Gemini API paused/.test(m))).toHaveLength(1);
+  });
+
+  it('reads an inventory that lists nothing as not read', async () => {
+    const { run, save, google, now } = await start();
+    await save();
+    await run();
+    now.emptyInventory = true;
+    await run();
+    expect(budgetsOf(google).map(b => b.state)).toEqual([
+      'CONFIGURED',
+      'CONFIGURED',
+    ]);
+  });
+
   it('leaves the cap of another provider as it is', async () => {
     const { run, save } = await start();
     await save();
@@ -1396,7 +1479,37 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
   });
 });
 
-describe('the lift of the provider out of time', () => {
+describe('the lift of the provider', () => {
+  it('frees a budget of the marker that no record names', async () => {
+    const paused = (name: string) => ({
+      name,
+      displayName: spendCapDisplayName('install', GEMINI, PROJECT),
+      spendCap: { outputState: 'ENFORCED' } as { outputState: string },
+      amount: { specifiedAmount: { currencyCode: 'EUR', units: '600' } },
+    });
+    const budgets = [paused('billingAccounts/a/budgets/late')];
+    const provider = createNativeSpendCapProvider({
+      budgets: {
+        listForScope: async () => budgets,
+        get: async (name: string) => budgets.find(b => b.name === name),
+        patch: async () => {
+          budgets[0].spendCap = { outputState: 'AWAITING_NEXT_PERIOD' };
+        },
+      } as any,
+      records: { list: async () => [], save: jest.fn() },
+      capAmount: async () => 600,
+      installation: async () => 'install',
+      account: async () => ACCOUNT,
+      now: () => new Date(),
+    });
+    const result = await provider.liftCap(PROJECT, OWNER, {
+      capId: 'c',
+      signal: new AbortController().signal,
+    });
+    expect(result.status).toBe('lifted');
+    expect(budgets[0].spendCap.outputState).toBe('AWAITING_NEXT_PERIOD');
+  });
+
   it('asks nothing of Google once its deadline passed', async () => {
     const patch = jest.fn();
     const provider = createNativeSpendCapProvider({
