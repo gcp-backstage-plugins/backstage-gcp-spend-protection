@@ -307,7 +307,7 @@ export function PolicyDrawer(props: {
                   .join('; ')}.`}
               />
               <Button variant="secondary" isDisabled={busy} onPress={restore}>
-                Put these amounts back in Google
+                Restore the Google spend caps
               </Button>
             </Flex>
           )}
@@ -438,6 +438,13 @@ export function PolicyDrawer(props: {
                         ).join(
                           ', ',
                         )}. The gross cost of this month is already at or above this amount.`}
+                      />
+                    )}
+                  {settings.enforcementProvider === 'gcp-native-spend-cap' &&
+                    project.grossUnchecked && (
+                      <Alert
+                        status="info"
+                        title="Whether Google would pause a service at once cannot be checked: the billing export is not read."
                       />
                     )}
                   {project.hardCapBlocker && (

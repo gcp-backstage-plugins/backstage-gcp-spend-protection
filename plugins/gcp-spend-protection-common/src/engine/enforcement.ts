@@ -3,7 +3,7 @@
  * whether a hard cap can be shown as enforced.
  */
 
-import { monthProgress } from './pacing';
+import { billingMonth } from './billingMonth';
 
 /**
  * State of a cap record. `applying`: claimed, the provider's answer not recorded (lost, or the replica stopped).
@@ -22,7 +22,7 @@ export type CapRecordStatus =
 
 /** One cap of one project, as the decisions read it. @public */
 export interface CapRecord {
-  /** UTC month `YYYY-MM` of the crossing. */
+  /** Billing month `YYYY-MM` of the crossing. */
   periodKey: string;
   /** `threshold × (1 + marginPct / 100)` of the crossing. */
   capAmount: number;
@@ -68,7 +68,7 @@ function liftHolds(
     r =>
       r.status === 'lifted' &&
       (r.periodKey === periodKey ||
-        (!!r.liftedAt && monthProgress(r.liftedAt).periodKey === periodKey)) &&
+        (!!r.liftedAt && billingMonth(r.liftedAt) === periodKey)) &&
       Math.max(r.capAmount, r.heldUpTo ?? 0) >= capAmount,
   );
 }

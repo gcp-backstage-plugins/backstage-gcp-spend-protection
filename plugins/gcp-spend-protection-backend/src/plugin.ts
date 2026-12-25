@@ -308,6 +308,17 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
         const webhook = createWebhookProvider(
           config?.enforcement.webhook ?? {},
         );
+        // An empty inventory is one that could not be read: no project is "gone" for it.
+        const listInventory = async () => {
+          const found = await deps.gcpCore.inventory.listProjects();
+          if (!found.length) throw new Error('the inventory lists no project');
+          return found;
+        };
+        const installationLabel = async () =>
+          installationOf(
+            await createChannelStore(knex).installationSecret(),
+            deps.config.getOptionalString('backend.baseUrl') ?? '',
+          ).label;
         // Spend cap budgets: a simulated API with simulated clients, never the threshold budgets' twin.
         const spendCapBudgets = createGoogleBudgetsClient({
           http:
@@ -325,8 +336,14 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             capAmount: async projectId => {
               const policy = await store.getPolicy(projectId);
               const amount = policy ? capAmountOf(policy) : null;
-              return amount === null ? null : armedAmount(amount);
+              return amount === null
+                ? null
+                : armedAmount(amount, policy!.currency);
             },
+            installation: installationLabel,
+            account: async projectId =>
+              (await listInventory()).find(p => p.projectId === projectId)
+                ?.billingAccountId ?? config?.billingAccountId,
             now: () => new Date(),
           }),
           // No `problem`: a configuration that stops nothing must still lift what was stopped.
@@ -399,14 +416,8 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           config,
           shadowMode: capShadowMode,
           lookup: async (projectId): Promise<InventoryProject | undefined> =>
-            (await deps.gcpCore.inventory.listProjects()).find(
-              p => p.projectId === projectId,
-            ),
-          installation: async () =>
-            installationOf(
-              await createChannelStore(knex).installationSecret(),
-              deps.config.getOptionalString('backend.baseUrl') ?? '',
-            ).label,
+            (await listInventory()).find(p => p.projectId === projectId),
+          installation: installationLabel,
           audit,
           notifications: deps.gcpCore.notifications,
           recipients: config?.notifications.finopsRecipients ?? [],
@@ -417,9 +428,9 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
         const readProjects = () => {
           let snapshot: Promise<Map<string, InventoryProject>> | undefined;
           return async (projectId: string) => {
-            snapshot ??= deps.gcpCore.inventory
-              .listProjects()
-              .then(found => new Map(found.map(p => [p.projectId, p])));
+            snapshot ??= listInventory().then(
+              found => new Map(found.map(p => [p.projectId, p])),
+            );
             return (await snapshot).get(projectId);
           };
         };

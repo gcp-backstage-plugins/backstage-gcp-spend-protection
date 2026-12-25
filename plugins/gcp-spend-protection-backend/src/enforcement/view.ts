@@ -6,7 +6,7 @@ import {
   capInForce,
   HardCapStatus,
   hardCapStatus,
-  monthProgress,
+  billingMonth,
   providerScope,
   SPEND_CAP_SERVICES,
   SpendProtectionConfig,
@@ -26,6 +26,7 @@ import {
   InventoryProject,
   NATIVE_CHECK_KEY,
   armedAmount,
+  held,
   mayBeArmed,
   NATIVE_PROVIDER,
   nativeProblem,
@@ -71,6 +72,8 @@ export interface ProjectCapView {
     amount: number;
     googleAmount: number | null;
   }>;
+  /** The billing export is not read: whether Google would pause a service at once cannot be told. */
+  grossUnchecked?: boolean;
   /** Month-to-date gross cost of the services a spend cap would cover: at or above an amount, Google pauses at once. */
   serviceGross?: Array<{ service: string; gross: number }>;
   hardCapBlocker?:
@@ -97,8 +100,9 @@ export interface EnforcementView {
 const spendCapName = (id: string) =>
   SPEND_CAP_SERVICES[id as keyof typeof SPEND_CAP_SERVICES]?.name ?? id;
 
-/** Reasons for which the plugin no longer wants a cap that was armed. */
-const WITHDRAWN = new Set([
+/** Reasons for which a cap armed at Google is not one the page's status speaks for: it is told. */
+const NOT_EXPECTED = new Set([
+  'lifted',
   'shadow',
   'not_allowed',
   'excluded',
@@ -213,6 +217,16 @@ export function createEnforcementView(deps: {
         return 'not_checked' as const;
       }
       if (reason && reason !== 'armed') return reason;
+      // Lifted since the last run: not armed for that service anymore.
+      if (
+        rows.some(
+          r =>
+            services.includes(r.serviceId as never) &&
+            held(r, capAmount, billingMonth(now)),
+        )
+      ) {
+        return 'lifted' as const;
+      }
       // Saved since the last run: not armed at this amount yet.
       return reason === 'armed' &&
         services.every(s =>
@@ -242,11 +256,19 @@ export function createEnforcementView(deps: {
         !(
           hardCap &&
           !hardCap.enforced &&
-          WITHDRAWN.has(hardCap.reason as string)
+          NOT_EXPECTED.has(hardCap.reason as string)
         );
       const armed = new Set([
         ...rows
-          .filter(r => mayBeArmed(r) && !(wanted && configured.includes(r.serviceId)))
+          // A lifted or a paused one cannot pause anything more.
+          .filter(
+            r =>
+              mayBeArmed(r) &&
+              !['AWAITING_NEXT_PERIOD', 'ENFORCED'].includes(
+                r.outputState ?? '',
+              ) &&
+              !(wanted && configured.includes(r.serviceId)),
+          )
           .map(r => r.serviceId),
         ...(native?.stillArmed?.[projectId] ?? []),
       ]);
@@ -265,6 +287,7 @@ export function createEnforcementView(deps: {
               })),
             }
           : {}),
+        ...(isNative && !native?.gross ? { grossUnchecked: true } : {}),
         ...(isNative && gross
           ? {
               serviceGross: Object.entries(gross).map(([id, amount]) => ({
@@ -327,7 +350,7 @@ export function createEnforcementView(deps: {
       const nativeRows = projectIds.length
         ? await deps.nativeRecords.list()
         : [];
-      const { periodKey } = monthProgress(now);
+      const periodKey = billingMonth(now);
       const all = projectIds.length ? await deps.caps.list(projectIds) : [];
       const byId = new Map(policies.map(p => [p.projectId, p]));
       const gaps = new Map(
@@ -372,7 +395,7 @@ export function createEnforcementView(deps: {
                         standing: standing(
                           id,
                           nativeRows.filter(r => r.projectId === id),
-                          armedAmount(capAmount ?? 0),
+                          armedAmount(capAmount ?? 0, policy?.currency),
                         ),
                       }
                     : {}),
