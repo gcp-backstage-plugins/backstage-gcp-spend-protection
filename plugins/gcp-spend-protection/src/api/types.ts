@@ -41,6 +41,18 @@ export interface ProjectSpend {
   effectiveThreshold: number | null;
   thresholdIsDefault: boolean;
   hardCapMarginPct: number | null;
+  /** Hard cap policies only; absent from an older backend, read as not enforced. */
+  hardCap?: HardCapStatus;
+  /** The cap in force, else this month's latest. */
+  cap?: {
+    status:
+      | 'applying'
+      | 'enforced'
+      | 'unknown'
+      | 'failed'
+      | 'dry_run'
+      | 'lifted';
+  } | null;
   dailySpend: Array<{ date: string; netCost: number }>;
   topServices: Array<{
     serviceId: string;
@@ -82,11 +94,20 @@ export interface EnvironmentSettings {
 }
 
 /** @public */
+export interface HardCapStatus {
+  enforced: boolean;
+  /** Why not (`HardCapGap` of the common package). */
+  reason?: string;
+}
+
+/** @public */
 export interface SpendSettings {
   shadowMode: boolean;
   mutationMode: 'api' | 'gitops';
   currency: string | null;
   enforcementProvider: string;
+  /** Whether a hard cap is enforced on this installation; absent from an older backend, read as not. */
+  hardCapEnforcement?: HardCapStatus;
   /** Why the `budgets` configuration cannot be read: no budget is written until it is corrected. */
   budgetProblems?: string[];
   /** FinOps only: projects the `budgets` configuration names and that have no saved threshold. */

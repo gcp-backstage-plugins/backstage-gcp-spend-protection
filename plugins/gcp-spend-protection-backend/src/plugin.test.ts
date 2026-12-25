@@ -327,6 +327,7 @@ describeWithPostgres('gcpSpendProtectionPlugin on PostgreSQL 16', () => {
     expect(ids(on.scheduler as any)).toEqual([
       'alert-resolve',
       'budget-sync',
+      'enforce-caps',
       'spend-notify',
       'spend-scan',
     ]);

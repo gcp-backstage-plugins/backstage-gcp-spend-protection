@@ -70,3 +70,15 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   the plugin's own budget only when no channel is on it or every one is seen and none works (a channel of another project
   is unknown, not absent); otherwise the sync says `FAILED` and asks. Source: Agent proposal from #114's review, 2026-12-24.
   Status: proposed.
+- 2026-12-25 · `enforcement.lift-in-shadow` · A cap the plugin really applied is lifted by calling the provider even
+  when the plugin has gone back to shadow mode since: shadow mode must not keep a project stopped. Source: Agent proposal
+  from #23, 2026-12-25. Status: proposed.
+- 2026-12-25 · `enforcement.after-lift` · A lifted cap is not applied again in the same month unless the cap amount
+  (threshold × (1 + margin)) rises; no cap is lifted automatically at a month change. Source: Agent proposal from #23,
+  2026-12-25. Status: proposed.
+- 2026-12-25 · `enforcement.limits` · Defaults: the billing export a cap is decided on holds a row exported within 24
+  hours; at most 5 provider calls per run; 5 attempts per cap; a lift by a project owner (configure access) as well as by
+  FinOps (spec §4.1). Source: Agent proposal from #23, 2026-12-25. Status: proposed.
+- 2026-12-25 · `enforcement.webhook-contract` · The webhook is called only at a public address (no private endpoint, no
+  HTTP proxy), on an allowed host, and signed with HMAC-SHA-256 besides the optional bearer of ADR 0003. An added
+  provider's id starts with `custom-`. Source: Agent proposal from #23, 2026-12-25. Status: proposed.

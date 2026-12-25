@@ -473,8 +473,7 @@ export function createSpendStore(knex: Knex): SpendStore {
           'enforcement_provider',
           'pacing_enabled',
           'pacing_config_json',
-          'is_capped',
-          'capped_at',
+          // Not `is_capped` / `capped_at`: only enforcement writes them, a save from an older read must not undo it.
           'updated_by',
           'updated_at',
         ]);

@@ -23,7 +23,12 @@ import {
 import { hardCapAmount } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import { gcpSpendApiRef, GcpSpendApiError } from '../api/GcpSpendClient';
 import type { PolicyChange, ProjectSpend, SpendSettings } from '../api/types';
-import { formatMoney, guardrailMessage, hardCapImpact } from './view';
+import {
+  formatMoney,
+  guardrailMessage,
+  hardCapImpact,
+  notEnforcedWarning,
+} from './view';
 
 /** What the number controls took: digits, with a decimal point for an amount. `Number()` alone takes `0x10`. */
 const AMOUNT = /^\s*(\d+(\.\d*)?|\.\d+)\s*$/;
@@ -207,10 +212,8 @@ export function PolicyDrawer(props: {
       await props.onSaved();
       // Saved: these fields show what is stored again; what was typed meanwhile stays.
       setEdits(now => ({
-        contacts:
-          now.contacts === edits.contacts ? undefined : now.contacts,
-        channels:
-          now.channels === edits.channels ? undefined : now.channels,
+        contacts: now.contacts === edits.contacts ? undefined : now.contacts,
+        channels: now.channels === edits.channels ? undefined : now.channels,
         disableDefaults:
           now.disableDefaults === edits.disableDefaults
             ? undefined
@@ -352,10 +355,15 @@ export function PolicyDrawer(props: {
                   <Alert
                     role="alert"
                     status="danger"
-                    title={hardCapImpact(
-                      settings.enforcementProvider,
-                      money(hardCapAmount(amount || 0, marginPct || 0)),
-                    )}
+                    title={[
+                      notEnforcedWarning(settings.hardCapEnforcement),
+                      hardCapImpact(
+                        settings.enforcementProvider,
+                        money(hardCapAmount(amount || 0, marginPct || 0)),
+                      ),
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
                   />
                   <Checkbox isSelected={confirmed} onChange={setConfirmed}>
                     I understand the impact of the hard cap.
@@ -429,11 +437,7 @@ export function PolicyDrawer(props: {
                     </Checkbox>
                   )}
                   {defaultsError && (
-                    <Alert
-                      role="alert"
-                      status="danger"
-                      title={defaultsError}
-                    />
+                    <Alert role="alert" status="danger" title={defaultsError} />
                   )}
                   <Text as="p" variant="body-small">
                     {defaultRecipientsText(project)}

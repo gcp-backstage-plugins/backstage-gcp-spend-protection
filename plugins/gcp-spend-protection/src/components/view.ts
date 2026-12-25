@@ -2,7 +2,7 @@
  * Pure presentation helpers of the self-service page (issue #13): cap badge, share of the threshold, filters, money
  * and the wording of the backend's guardrail refusals. Kept out of the components so they are tested on their own.
  */
-import type { ProjectSpend } from '../api/types';
+import type { ProjectSpend, HardCapStatus } from '../api/types';
 
 /**
  * The words for every status of the page (pacing, alert level, budget sync, exception request, cap mode), one table
@@ -47,12 +47,47 @@ export function splitLinks(
     .filter(part => part.text);
 }
 
-/** Cap badge text: `Soft`, `Hard +N%`, `None`; suffixed `(shadow)` when writes are simulated (spec §4.1, SUITE §5). */
+/**
+ * Cap badge text: `Soft`, `Hard +N%`, `None`. A hard cap reads as active only when the backend says it is enforced:
+ * otherwise `(shadow)` or `(not enforced)` (SUITE §5).
+ */
 export function capBadge(p: ProjectSpend, shadowMode: boolean): string {
   if (!p.policy) return 'None';
-  const label =
-    p.policy.capMode === 'HARD' ? `Hard +${p.hardCapMarginPct ?? 0}%` : 'Soft';
-  return shadowMode ? `${label} (shadow)` : label;
+  const hard = p.policy.capMode === 'HARD';
+  const label = hard ? `Hard +${p.hardCapMarginPct ?? 0}%` : 'Soft';
+  if (hard && p.hardCap?.enforced) return label;
+  if (shadowMode) return `${label} (shadow)`;
+  return hard ? `${label} (not enforced)` : label;
+}
+
+/** What the page says of a cap that holds the project, or may hold it; null for none. */
+export function capState(p: ProjectSpend): string | null {
+  if (p.cap?.status === 'enforced') return 'capped';
+  if (p.cap?.status === 'unknown' || p.cap?.status === 'applying') {
+    return 'cap not confirmed';
+  }
+  return null;
+}
+
+const NOT_ENFORCED: Record<string, string> = {
+  shadow: 'the plugin is in shadow mode',
+  no_billing_export: 'the billing export is not configured',
+  simulated_spend: 'the spend is simulated',
+  provider_unavailable: 'the enforcement provider is not available',
+  dry_run_provider: 'the enforcement provider is a dry run',
+  environment: 'the environment does not allow a hard cap',
+  currency: 'the billing export is in another currency',
+  not_checked: 'the billing export has not been read yet',
+  stale_export: 'the billing export is out of date or could not be read',
+};
+
+/** The warning that goes before the impact text while nothing enforces hard caps; null when something does. */
+export function notEnforcedWarning(
+  status: HardCapStatus | undefined,
+): string | null {
+  if (status?.enforced) return null;
+  const why = status?.reason && NOT_ENFORCED[status.reason];
+  return `Not enforced today${why ? `: ${why}` : ''}.`;
 }
 
 /** Month-to-date spend as a percentage of the effective threshold; null without a positive threshold. */

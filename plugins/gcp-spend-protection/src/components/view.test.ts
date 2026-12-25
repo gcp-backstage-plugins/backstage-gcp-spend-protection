@@ -1,5 +1,6 @@
 import {
   capBadge,
+  capState,
   filterProjects,
   formatMoney,
   guardrailMessage,
@@ -49,9 +50,45 @@ describe('view helpers', () => {
       policy: { ...base.policy!, capMode: 'HARD' as const },
       hardCapMarginPct: 10,
     };
-    expect(capBadge(hard, false)).toBe('Hard +10%');
+    const enforced = { ...hard, hardCap: { enforced: true as const } };
+    expect(capBadge(enforced, false)).toBe('Hard +10%');
     expect(capBadge(hard, true)).toBe('Hard +10% (shadow)');
     expect(capBadge({ ...base, policy: null }, false)).toBe('None');
+  });
+
+  it('never reads a hard cap as active when the backend does not say it is enforced', () => {
+    const hard = {
+      ...base,
+      policy: { ...base.policy!, capMode: 'HARD' as const },
+      hardCapMarginPct: 10,
+    };
+    // An older backend says nothing: nothing is enforced.
+    expect(capBadge(hard, false)).toBe('Hard +10% (not enforced)');
+    expect(
+      capBadge(
+        {
+          ...hard,
+          hardCap: { enforced: false, reason: 'provider_unavailable' },
+        },
+        false,
+      ),
+    ).toBe('Hard +10% (not enforced)');
+    // A cap in force stays one, also after the plugin went back to shadow mode.
+    expect(capBadge({ ...hard, hardCap: { enforced: true } }, true)).toBe(
+      'Hard +10%',
+    );
+  });
+
+  it('says of a cap in force whether it is confirmed', () => {
+    const cap = { status: 'enforced' as const };
+    expect(capState({ ...base, cap })).toBe('capped');
+    for (const status of ['unknown', 'applying'] as const) {
+      expect(capState({ ...base, cap: { status } })).toBe('cap not confirmed');
+    }
+    for (const status of ['failed', 'dry_run', 'lifted'] as const) {
+      expect(capState({ ...base, cap: { status } })).toBeNull();
+    }
+    expect(capState(base)).toBeNull();
   });
 
   it('computes the share of the threshold, or nothing without a threshold', () => {

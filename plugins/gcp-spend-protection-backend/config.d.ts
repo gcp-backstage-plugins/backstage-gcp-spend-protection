@@ -109,15 +109,31 @@ export interface Config {
       };
     };
     enforcement?: {
-      defaultProvider?:
-        | 'gcp-native-spend-cap'
-        | 'reversible-workload-stop'
-        | 'webhook'
-        | 'dry-run';
+      /**
+       * gcp-native-spend-cap (default), reversible-workload-stop, webhook, dry-run, or custom-<name> added by a module.
+       * The first two are not built yet: nothing is stopped with them.
+       */
+      defaultProvider?: string;
+      /** Oldest billing export a hard cap may be decided on, in hours (default 24). */
+      maxExportAgeHours?: number;
+      /** Most provider calls of one run of the enforce-caps job (default 5). */
+      maxCapsPerRun?: number;
+      /** Cron of the enforce-caps job (default every 2 hours). */
+      scheduleCron?: string;
       webhook?: {
+        /** https only. */
         url?: string;
+        /** Exact host names the url may name; the address must be public. */
+        allowedHosts?: string[];
+        /**
+         * HMAC key of the request signature, at least 32 characters.
+         * @visibility secret
+         */
+        signingSecret?: string;
         /** @visibility secret */
         bearerToken?: string;
+        /** 1 to 60, default 10. */
+        timeoutSeconds?: number;
       };
     };
   };

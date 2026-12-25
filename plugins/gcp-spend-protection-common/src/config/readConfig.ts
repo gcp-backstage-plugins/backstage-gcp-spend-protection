@@ -23,8 +23,13 @@ export const ENFORCEMENT_PROVIDER_IDS = [
   'webhook',
   'dry-run',
 ] as const;
-/** @public */
-export type EnforcementProviderId = (typeof ENFORCEMENT_PROVIDER_IDS)[number];
+/** A built-in provider, or one a backend module adds (`custom-<name>`). @public */
+export type EnforcementProviderId =
+  | (typeof ENFORCEMENT_PROVIDER_IDS)[number]
+  | `custom-${string}`;
+
+/** Ids an adopter's module may register: never one of the built-in ids. @public */
+export const CUSTOM_PROVIDER_ID = /^custom-[a-z0-9][a-z0-9-]{0,56}$/;
 
 /** @public */
 export interface SpendProtectionConfig {
@@ -80,7 +85,20 @@ export interface SpendProtectionConfig {
   };
   enforcement: {
     defaultProvider: EnforcementProviderId;
-    webhook?: { url?: string };
+    /** Oldest billing export row a cap may be decided on, in hours (default 24). */
+    maxExportAgeHours?: number;
+    /** Most provider calls of one run of the job (default 5). */
+    maxCapsPerRun?: number;
+    scheduleCron?: string;
+    webhook?: {
+      url?: string;
+      /** Exact host names the url may name. Empty: the webhook provider is not available. */
+      allowedHosts?: string[];
+      /** HMAC key of the request signature. */
+      signingSecret?: string;
+      bearerToken?: string;
+      timeoutSeconds?: number;
+    };
   };
 }
 
@@ -310,10 +328,31 @@ const notificationsSchema = z.object({
 
 const enforcementSchema = z.object({
   defaultProvider: z
-    .enum(ENFORCEMENT_PROVIDER_IDS)
+    .union([
+      z.enum(ENFORCEMENT_PROVIDER_IDS),
+      z.custom<`custom-${string}`>(
+        v => typeof v === 'string' && CUSTOM_PROVIDER_ID.test(v),
+      ),
+    ])
     .default('gcp-native-spend-cap'),
+  maxExportAgeHours: configNumber(24, { min: 1 }).optional(),
+  maxCapsPerRun: configNumber(5, { min: 1, int: true }).optional(),
+  scheduleCron: z.string().min(1).optional(),
   webhook: z
-    .object({ url: z.string().url().startsWith('https://').optional() })
+    .object({
+      url: z.string().url().startsWith('https://').optional(),
+      allowedHosts: z
+        .array(
+          z
+            .string()
+            .min(1)
+            .transform(h => h.toLowerCase()),
+        )
+        .optional(),
+      signingSecret: z.string().min(32).optional(),
+      bearerToken: z.string().min(1).optional(),
+      timeoutSeconds: configNumber(10, { min: 1, max: 60 }).optional(),
+    })
     .optional(),
 });
 
@@ -374,7 +413,9 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
       const badType =
         i.code === 'invalid_type' && expected in STRICT_TYPE_MESSAGE && present;
       // An unknown enum value (mode, cap modes, provider…) never falls back to a default: it could be the permissive one.
-      const badEnum = i.code === 'invalid_value' && present;
+      // A provider id that is neither built in nor `custom-…` is a union failure.
+      const badEnum =
+        (i.code === 'invalid_value' || i.code === 'invalid_union') && present;
       const fatal = badType || badEnum;
       let message = issueMessage(i);
       if (badType) message = STRICT_TYPE_MESSAGE[expected];

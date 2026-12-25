@@ -284,6 +284,31 @@ describe('PolicyDrawer', () => {
     expect(screen.queryByRole('option', { name: /hard/i })).toBeNull();
   });
 
+  it.each([
+    ['says nothing enforces it', undefined, /not enforced today/i],
+    [
+      'says why',
+      { enforced: false, reason: 'provider_unavailable' },
+      /not enforced today: .*provider is not available/i,
+    ],
+  ] as const)('a hard cap: %s', (_name, hardCapEnforcement, text) => {
+    renderDrawer(fakeApi(), project(), jest.fn(), {
+      ...settings,
+      hardCapEnforcement,
+    });
+    choose('Cap mode', /hard/i);
+    expect(screen.getByRole('alert')).toHaveTextContent(text);
+  });
+
+  it('a hard cap that is enforced is described without that warning', () => {
+    renderDrawer(fakeApi(), project(), jest.fn(), {
+      ...settings,
+      hardCapEnforcement: { enforced: true },
+    });
+    choose('Cap mode', /hard/i);
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/not enforced/i);
+  });
+
   it('shows the hard-cap impact with threshold x (1 + margin) and requires the confirmation', async () => {
     const api = fakeApi();
     renderDrawer(api);
@@ -641,9 +666,14 @@ describe('PolicyDrawer existing channels and default recipients', () => {
   it('marks the field of the refused channel, not the contacts', async () => {
     const api = fakeApi({
       updatePolicy: jest.fn(async () => {
-        throw new GcpSpendApiError(400, 'INVALID_REQUEST', 'alertChannels: no', {
-          field: 'alertChannels',
-        });
+        throw new GcpSpendApiError(
+          400,
+          'INVALID_REQUEST',
+          'alertChannels: no',
+          {
+            field: 'alertChannels',
+          },
+        );
       }),
     });
     renderDrawer(api, project(stored), jest.fn(), admin);

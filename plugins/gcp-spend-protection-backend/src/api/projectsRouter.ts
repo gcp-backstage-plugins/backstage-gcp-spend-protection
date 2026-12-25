@@ -44,6 +44,8 @@ import type {
   ContactsStore,
   ContactState,
 } from '../store/ContactsStore';
+import type { LiftOutcome } from '../enforcement/enforceJob';
+import type { EnforcementView, ProjectCapView } from '../enforcement/view';
 import type { OutboxStore } from '../store/OutboxStore';
 import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
 import type { TransactionalWrites } from '../store/transactionalWrites';
@@ -105,6 +107,14 @@ export interface ProjectsRouterDeps {
   };
   /** `gcpSpendProtection.environments`: ceilings and allowed cap modes per environment. */
   environments: Readonly<Record<string, EnvironmentPolicy>>;
+  /** Hard caps: what is enforced, and the lift. Absent: nothing is said to be enforced and there is no lift. */
+  enforcement?: EnforcementView & {
+    lift(options: {
+      projectId: string;
+      actor: string;
+      release?: boolean;
+    }): Promise<LiftOutcome>;
+  };
 }
 
 const policyBodySchema = z.object({
@@ -177,7 +187,36 @@ export interface ProjectSummary {
     requesterEmail: string;
     createdAt: string;
   } | null;
+  /** Whether the hard cap of this project is enforced, and why not. */
+  hardCap?: ProjectCapView['hardCap'];
+  cap?: ProjectCapView['cap'];
 }
+
+const liftBodySchema = z
+  .object({
+    /** FinOps: record the cap as lifted without calling the provider (restored by hand). */
+    release: z.boolean().optional(),
+  })
+  .strict();
+
+const LIFT_REFUSALS = {
+  busy: [
+    409,
+    'CAP_BUSY',
+    'the cap of this project is being changed; retry in a moment',
+  ],
+  not_capped: [409, 'NOT_CAPPED', 'no cap is in force on this project'],
+  provider_unavailable: [
+    503,
+    'PROVIDER_UNAVAILABLE',
+    'the provider that applied this cap is not available; FinOps can release the cap once the project is restored by hand',
+  ],
+  provider_failed: [
+    502,
+    'UPSTREAM_ERROR',
+    'the provider did not lift the cap; it stays in force, retry later',
+  ],
+} as const;
 
 const recipientsOf = (c: AlertContacts | undefined) => ({
   alertContacts: (c?.emails ?? []).map(email => ({
@@ -484,6 +523,10 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         : []
       ).map(c => [c.projectId, c]),
     );
+    const capViews = await deps.enforcement?.projects(
+      [...policies.values()],
+      ids,
+    );
     const summaries: ProjectSummary[] = [];
     for (const p of [...list].sort((a, b) =>
       a.projectId.localeCompare(b.projectId),
@@ -565,6 +608,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         hardCapMarginPct: policy?.hardCapMarginPct ?? null,
         dailySpend,
         topServices: top[p.projectId] ?? [],
+        ...capViews?.get(p.projectId),
         ...(deps.contacts && readsAddresses(p)
           ? recipientsOf(contacts.get(p.projectId))
           : {}),
@@ -652,6 +696,9 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
           max: MAX_ALERT_CHANNELS,
         },
         ...deps.settings,
+        ...(deps.enforcement
+          ? { hardCapEnforcement: await deps.enforcement.installation() }
+          : {}),
         currency: deps.currency ?? null,
         canManage,
         environments: deps.environments,
@@ -697,6 +744,68 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         await addressReader(req, isAdmin),
       );
       res.json({ periodKey, project: summaries[0] });
+    }),
+  );
+
+  router.post('/v1/projects/:projectId/lift-cap', (req, res) =>
+    guarded(req, res, async () => {
+      const canManage = await deps.access.isAllowed(
+        req,
+        gcpSpendAdminManagePermission,
+      );
+      if (
+        !canManage &&
+        !(await deps.access.isAllowed(req, gcpSpendProjectConfigurePermission))
+      ) {
+        sendError(
+          res,
+          403,
+          'FORBIDDEN',
+          'gcp.spend.project.configure is required',
+        );
+        return;
+      }
+      const { who, isAdmin, projects } = await scope(req);
+      const projectId = req.params.projectId;
+      const project = projects.find(p => p.projectId === projectId);
+      if (!project || !deps.enforcement) {
+        sendError(res, 404, 'NOT_FOUND', 'project not found');
+        return;
+      }
+      if (!isAdmin && project.accessLevel === 'read') {
+        sendError(
+          res,
+          403,
+          'FORBIDDEN',
+          'configure access to this project is required',
+        );
+        return;
+      }
+      const body = liftBodySchema.safeParse(req.body ?? {});
+      if (!body.success) {
+        sendError(res, 400, 'INVALID_REQUEST', 'invalid lift body');
+        return;
+      }
+      if (body.data.release && !isAdmin) {
+        sendError(
+          res,
+          403,
+          'FORBIDDEN',
+          'gcp.spend.admin.manage is required to release a cap',
+        );
+        return;
+      }
+      const outcome = await deps.enforcement.lift({
+        projectId,
+        actor: who.email,
+        release: body.data.release,
+      });
+      if (!outcome.ok) {
+        const [status, code, message] = LIFT_REFUSALS[outcome.reason];
+        sendError(res, status, code, message);
+        return;
+      }
+      res.json({ projectId, cap: { status: outcome.cap.status } });
     }),
   );
 

@@ -457,6 +457,98 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 **Outputs**: `yarn.lock` pins the commit. **Stop and ask the operator if**: the build machines cannot reach
 `github.com`, or company policy forbids dependencies built at install time.
 
+### Hard caps
+
+A project saved with a **hard** cap asks the plugin to stop its spend once the month-to-date net cost reaches
+`threshold × (1 + margin)`. What "stop" means is an **enforcement provider**:
+
+| `enforcement.defaultProvider` | What it does |
+|---|---|
+| `webhook` | Calls your endpoint, which stops and restarts the project's workloads (contract below) |
+| `dry-run` | Records and logs the crossing; nothing is stopped |
+| `custom-<name>` | A provider your backend module adds (below); the backend does not start if no module adds it |
+| `gcp-native-spend-cap` (default), `reversible-workload-stop` | **Not built yet** (#25, #24): nothing is stopped |
+
+The page says `(not enforced)` next to a hard cap, and why in the drawer, whenever a crossing would not stop anything:
+shadow mode, no billing export, simulated gcp-core clients, a provider that is not available or is a dry run, an
+environment that no longer allows a hard cap, a billing export in another currency, out of date or not read yet.
+Billing is never unlinked.
+
+**What it needs**: `billingExport.enabled: true` (without it the plugin never caps), `mode: active` with gcp-core out
+of shadow mode, and a provider that stops something. **Stop and ask** the operator before either.
+
+**When it caps** (job `enforce-caps`, `enforcement.scheduleCron`, default every 2 hours): the spend is read again from
+the billing export, never from a budget notification. A failed read, or an export without a row exported within
+`enforcement.maxExportAgeHours` (default 24), caps nothing. The export lags real usage, so spend made after its last
+row is not seen. At most `enforcement.maxCapsPerRun` providers are called per run (default 5); the rest wait for the
+next one.
+
+**One cap per crossing.** The cap is recorded (`spend_caps`) before the provider is called. When the answer is lost
+(timeout, `5xx`, a stopped replica), the page says `cap not confirmed` and the same call is made again, with the same
+`capId`, up to 5 times: **the receiver has to act once per `capId`**. A refused call is retried the same way. In
+shadow mode the crossing is recorded as a dry run and no provider is called; switching to `active` applies it. A month
+change or a new threshold lifts nothing.
+
+**Lifting.** `POST /api/gcp-spend-protection/v1/projects/<gcp-project-id>/lift-cap` with `{}`, by someone with
+`gcp.spend.project.configure` and configure access to the project, or with `gcp.spend.admin.manage`. There is no
+button on the page yet. The provider receives the state it returned when it capped. A lifted cap is not put back in
+the same month unless the cap amount rises. A cap the plugin really applied is lifted even if it has gone back to
+shadow mode since. A failed lift keeps the cap and can be asked again. When the provider cannot be called any more,
+restore the project by hand, then send `{"release": true}` (`gcp.spend.admin.manage`).
+
+Every enforce, lift and release is in `spend_audit_log` (`cap.enforce`, `cap.lift`, `cap.release`) and
+`spend_enforcement_log`; `notifications.finopsRecipients` are mailed when a cap changes state (not on a lift).
+
+#### Webhook contract
+
+```yaml
+gcpSpendProtection:
+  enforcement:
+    defaultProvider: webhook
+    webhook:
+      url: https://soar.example.com/hooks/spend-cap
+      allowedHosts: [soar.example.com]
+      signingSecret: ${SPEND_WEBHOOK_SIGNING_SECRET} # at least 32 characters
+      bearerToken: ${SPEND_WEBHOOK_TOKEN} # optional
+      timeoutSeconds: 10 # 1 to 60
+```
+
+- `https` only, to a host of `allowedHosts`, **at a public address**: a name that resolves to a private, loopback,
+  link-local or other special-purpose address is refused. No redirect is followed and no HTTP proxy is used.
+- `POST` with a JSON body. Enforce: `{"version":1,"action":"enforce","capId","projectId","periodKey",
+  "monthlyThreshold","hardCapMarginPct","capAmount","currentSpend","currency","triggerReason"}`. Lift:
+  `{"version":1,"action":"lift","capId","projectId","actor","state"}`, where `actor` is the e-mail of who lifts.
+- Headers: `Idempotency-Key: <capId>:<action>`, `x-spend-timestamp` (ISO 8601) and
+  `x-spend-signature: sha256=<hex HMAC-SHA-256 of "<timestamp>.<body>" with signingSecret>`. **Verify the signature
+  and refuse an old timestamp.** Ignore an `enforce` that arrives for a `capId` already lifted.
+- Answer `200`, `201` or `204` once it is done, within the timeout. The body is optional:
+  `{"actions":["..."],"state":<any JSON, at most 16 KiB>}`; `state` comes back with the lift. The whole answer is at
+  most 64 KiB. `202` is read as not done. `400`, `401`, `403`, `404`, `405`, `410`, `413`, `415` and `422` say that
+  nothing was done; any other answer leaves the cap not confirmed.
+
+#### Your own provider
+
+A backend module adds it to the extension point of `-node`. Its id starts with `custom-`, it must be reversible, and
+`liftCap` must be safe to repeat.
+
+```ts
+import { createBackendModule } from '@backstage/backend-plugin-api';
+import { gcpSpendEnforcementExtensionPoint } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-node';
+
+export default createBackendModule({
+  pluginId: 'gcp-spend-protection',
+  moduleId: 'my-enforcement',
+  register(env) {
+    env.registerInit({
+      deps: { enforcement: gcpSpendEnforcementExtensionPoint },
+      async init({ enforcement }) {
+        enforcement.addProvider(myProvider); // a GcpSpendEnforcementProvider
+      },
+    });
+  },
+});
+```
+
 ## Phase 5. CI jobs (GitOps mode only)
 
 **Inputs**: the budgets repository (`gcpSpendProtection.gitops.repository`), its CI platform, the IaC pipeline that
