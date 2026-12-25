@@ -273,6 +273,8 @@ export async function viewRecipientChannels(
   const channels = await readChannels(ctx);
   const byId = new Map(channels.all.map(c => [idOf(c), c]));
   return {
+    /** Every e-mail channel of the channel project: another one cannot be seen. */
+    all: new Set(byId.keys()),
     working: new Set(
       channels.all.filter(c => isWorkingState(channelStateOf(c))).map(idOf),
     ),

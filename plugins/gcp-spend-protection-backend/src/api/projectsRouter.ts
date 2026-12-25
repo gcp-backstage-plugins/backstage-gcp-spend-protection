@@ -85,6 +85,11 @@ export interface ProjectsRouterDeps {
     mutationMode: 'api' | 'gitops';
     enforcementProvider: string;
   };
+  /** Why `budgets` cannot be read (no budget is written meanwhile), and the projects it names to no effect. */
+  budgetProblems: readonly string[];
+  unmatchedBudgetEntries(): Promise<string[]>;
+  /** Recorded budgets that are written only once `budgets.adopt` names them. */
+  budgetsToAdopt(): Promise<{ projectId: string; budget: string }[]>;
   /** Every state change and its audit row, in one database transaction. */
   writes: TransactionalWrites;
   /**
@@ -627,7 +632,20 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
 
   router.get('/v1/settings', (req, res) =>
     guarded(req, res, async () => {
+      // The permission PUT /policy decides on (above the ceiling, hard_admin_only): the UI offers what the backend applies.
+      const canManage = await deps.access.isAllowed(
+        req,
+        gcpSpendAdminManagePermission,
+      );
+      const unmatched = canManage ? await deps.unmatchedBudgetEntries() : [];
+      // The entries carry the billing account id: FinOps only.
+      const toAdopt = canManage ? await deps.budgetsToAdopt() : [];
       res.json({
+        ...(deps.budgetProblems.length
+          ? { budgetProblems: deps.budgetProblems }
+          : {}),
+        ...(unmatched.length ? { budgetUnmatched: unmatched } : {}),
+        ...(toAdopt.length ? { budgetsToAdopt: toAdopt } : {}),
         alertContacts: {
           enabled: !!deps.contacts,
           allowedDomains: deps.contacts?.allowedDomains ?? [],
@@ -635,11 +653,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         },
         ...deps.settings,
         currency: deps.currency ?? null,
-        // The permission PUT /policy decides on (above the ceiling, hard_admin_only): the UI offers what the backend applies.
-        canManage: await deps.access.isAllowed(
-          req,
-          gcpSpendAdminManagePermission,
-        ),
+        canManage,
         environments: deps.environments,
       });
     }),

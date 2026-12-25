@@ -158,15 +158,18 @@ export function billingAccountIdOf(
   return ACCOUNT_ID.test(id) ? id : undefined;
 }
 
+/** `unknown`: it filters on one project number, and the project's own number is not known. @public */
+export type BudgetOwnership = 'yes' | 'no' | 'unknown';
+
 /**
- * Whether the plugin may write `budget` as the budget of a project: it belongs to the project's billing account and
- * tracks exactly that project (`projects/<id>` or `projects/<number>`). A budget recorded or found for a project is
- * checked with this before any update, so a budget of another account or another scope is never rewritten.
- * `scopeListed`: the budget came from `budgets.list` with the project's `scope`, which vouches for the project when
- * its number is unknown (the API may report the filter by number); never for the account or for a wider filter.
+ * Whether `budget` tracks exactly the project, on the project's billing account (`projects/<id>` or
+ * `projects/<number>`). A budget recorded or found for a project is checked with this before any update, so a budget of
+ * another account or another scope is never rewritten. `scopeListed`: the budget came from `budgets.list` with the
+ * project's `scope`, which vouches for the project when its number is unknown (the API may report the filter by
+ * number); never for the account or for a wider filter. Without either, a filter by number is `unknown`, never `no`.
  * @public
  */
-export function budgetIsOwnedBy(
+export function budgetOwnership(
   budget: CloudBillingBudget,
   owner: {
     billingAccountId: string;
@@ -174,17 +177,28 @@ export function budgetIsOwnedBy(
     projectNumber?: string;
   },
   options: { scopeListed?: boolean } = {},
-): boolean {
+): BudgetOwnership {
   const name = budget.name ? BUDGET_NAME.exec(budget.name) : null;
   if (!name || name[1] !== billingAccountIdOf(owner.billingAccountId)) {
-    return false;
+    return 'no';
   }
   const projects = budget.budgetFilter?.projects ?? [];
-  if (projects.length !== 1) return false;
+  if (projects.length !== 1) return 'no';
   const scopes = [`projects/${owner.projectId}`];
   if (owner.projectNumber) scopes.push(`projects/${owner.projectNumber}`);
-  if (scopes.includes(projects[0])) return true;
-  return Boolean(options.scopeListed && !owner.projectNumber);
+  if (scopes.includes(projects[0])) return 'yes';
+  if (owner.projectNumber) return 'no';
+  if (options.scopeListed) return 'yes';
+  return /^projects\/\d+$/.test(projects[0]) ? 'unknown' : 'no';
+}
+
+/** {@link budgetOwnership} is `yes`. @public */
+export function budgetIsOwnedBy(
+  budget: CloudBillingBudget,
+  owner: Parameters<typeof budgetOwnership>[1],
+  options: { scopeListed?: boolean } = {},
+): boolean {
+  return budgetOwnership(budget, owner, options) === 'yes';
 }
 
 const sameMoney = (a?: Money, b?: Money) =>
@@ -194,15 +208,56 @@ const sameMoney = (a?: Money, b?: Money) =>
   String(a.units ?? '0') === String(b.units ?? '0') &&
   (a.nanos ?? 0) === (b.nanos ?? 0);
 
+const FILTER_KEYS = new Set([
+  'projects',
+  'calendarPeriod',
+  'creditTypesTreatment',
+]);
+
+const isSet = (v: unknown) =>
+  v !== undefined &&
+  v !== null &&
+  !(typeof v === 'object' && Object.keys(v).length === 0);
+
 /**
- * Whether the budget read from the API differs from the desired one on a field this plugin manages (amount, scope,
- * period, thresholds, topic). Output-only fields, the etag and fields the plugin does not set are ignored.
+ * Why the plugin's reading of this budget would not be the project's monthly spend in the policy's currency: a filter
+ * on part of the spend (services, labels, subaccounts, folders, or a filter this version does not know), another period,
+ * another credit treatment or another currency. Only the names are returned, never the values.
  * @public
  */
-export function budgetNeedsUpdate(
+export function budgetReadingProblems(
+  budget: CloudBillingBudget,
+  currency: string,
+): string[] {
+  const filter = budget.budgetFilter;
+  const problems = Object.keys(filter)
+    .filter(k => !FILTER_KEYS.has(k) && isSet(filter[k]))
+    .map(k => `it has a filter on ${k}`);
+  // Unset is the month, unless a custom period replaces it (already reported above).
+  const period = filter.calendarPeriod ?? 'MONTH';
+  if (period !== 'MONTH') problems.push(`its calendarPeriod is ${period}`);
+  const credits = filter.creditTypesTreatment ?? 'INCLUDE_ALL_CREDITS';
+  if (credits !== 'INCLUDE_ALL_CREDITS') {
+    problems.push(`its creditTypesTreatment is ${credits}`);
+  }
+  const other = budget.amount?.specifiedAmount?.currencyCode;
+  if (other && other !== currency) problems.push(`its amount is in ${other}`);
+  return problems;
+}
+
+/** A field of an existing budget the sync may write, the notification rule apart. @public */
+export type BudgetField = 'displayName' | 'amount' | 'thresholdRules';
+
+/**
+ * The fields of an existing budget that differ from what the plugin would write. On a budget it did not create, only the
+ * amount (the saved threshold); on its own, the name and the thresholds too. The filter is never rewritten.
+ * @public
+ */
+export function budgetFieldsToWrite(
   desired: CloudBillingBudget,
   actual: CloudBillingBudget,
-): boolean {
+  options: { created: boolean },
+): BudgetField[] {
   const rules = (b: CloudBillingBudget) =>
     JSON.stringify(
       (b.thresholdRules ?? []).map(r => [
@@ -210,19 +265,19 @@ export function budgetNeedsUpdate(
         r.spendBasis ?? 'CURRENT_SPEND',
       ]),
     );
-  return !(
-    actual.displayName === desired.displayName &&
-    JSON.stringify(actual.budgetFilter?.projects ?? []) ===
-      JSON.stringify(desired.budgetFilter.projects) &&
-    (actual.budgetFilter?.calendarPeriod ?? 'MONTH') ===
-      desired.budgetFilter.calendarPeriod &&
-    (actual.budgetFilter?.creditTypesTreatment ?? 'INCLUDE_ALL_CREDITS') ===
-      desired.budgetFilter.creditTypesTreatment &&
-    sameMoney(actual.amount?.specifiedAmount, desired.amount.specifiedAmount) &&
-    rules(actual) === rules(desired) &&
-    (actual.notificationsRule?.pubsubTopic ?? null) ===
-      (desired.notificationsRule?.pubsubTopic ?? null)
-  );
+  const fields: BudgetField[] = [];
+  if (options.created && actual.displayName !== desired.displayName) {
+    fields.push('displayName');
+  }
+  if (
+    !sameMoney(actual.amount?.specifiedAmount, desired.amount.specifiedAmount)
+  ) {
+    fields.push('amount');
+  }
+  if (options.created && rules(actual) !== rules(desired)) {
+    fields.push('thresholdRules');
+  }
+  return fields;
 }
 
 /**

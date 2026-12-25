@@ -217,6 +217,39 @@ export function ProjectSpendPage() {
             Refresh
           </Button>
         </Flex>
+        {!!settings.budgetProblems?.length && (
+          <Alert
+            role="alert"
+            status="danger"
+            icon
+            title={`No budget is written until the configuration is corrected: ${settings.budgetProblems.join(
+              '; ',
+            )}`}
+          />
+        )}
+        {!!settings.budgetsToAdopt?.length && (
+          <>
+            <Alert
+              status="warning"
+              icon
+              title="These recorded budgets are not written until the configuration names them. Add to gcpSpendProtection.budgets.adopt:"
+            />
+            <Box as="pre" m="0" aria-label="budgets.adopt lines">
+              {settings.budgetsToAdopt
+                .map(e => `- projectId: ${e.projectId}\n  budget: ${e.budget}`)
+                .join('\n')}
+            </Box>
+          </>
+        )}
+        {!!settings.budgetUnmatched?.length && (
+          <Alert
+            status="warning"
+            icon
+            title={`Entries of the budgets configuration that match no project with a saved threshold: ${settings.budgetUnmatched.join(
+              ', ',
+            )}`}
+          />
+        )}
         {projects.length === 0 ? (
           <EmptyState
             title="No project to show"

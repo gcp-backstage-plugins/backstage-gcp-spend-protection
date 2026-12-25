@@ -44,6 +44,19 @@ export interface SpendProtectionConfig {
      */
     verifyBudget: boolean;
   };
+  /**
+   * `api` mode: the existing budgets the plugin may take over, one per project, named by their resource name (#117).
+   * No other budget it did not create is ever written.
+   */
+  budgets: {
+    adopt: { projectId: string; budget: string }[];
+    /**
+     * Projects (or `true`: all) for which the plugin creates its own budget although another one already tracks them.
+     */
+    allowSecond: boolean | string[];
+    /** Why the section cannot be read, by key path. Any entry stops every budget write of the plugin. */
+    problems: string[];
+  };
   /** The budget-sync job (Cloud Billing budgets in `api` mode, merge requests in `gitops` mode). */
   budgetSync: { scheduleCron: string };
   /** Where `gitops` mode writes one budget file per project, through gcp-core GitOps. */
@@ -220,6 +233,53 @@ const billingExportSchema = z
       });
   });
 
+const projectId = z
+  .string()
+  .regex(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/, 'must be a project id');
+
+/** Strict: a mistyped key ignored in silence could give a project a second budget. */
+const budgetsSchema = z.strictObject({
+  adopt: z
+    .array(
+      z.strictObject({
+        projectId,
+        budget: z
+          .string()
+          .regex(
+            /^billingAccounts\/[A-Za-z0-9-]+\/budgets\/[A-Za-z0-9_-]+$/,
+            'must be billingAccounts/<id>/budgets/<id>',
+          ),
+      }),
+    )
+    .default([])
+    .refine(
+      list =>
+        new Set(list.map(e => e.projectId)).size === list.length &&
+        new Set(list.map(e => e.budget)).size === list.length,
+      { message: 'names a project or a budget twice' },
+    ),
+  allowSecond: z.union([z.array(projectId), bool(false)]),
+});
+
+/** The keys of the section; another one is reported, it is most likely a typo. */
+const ROOT_KEYS = [
+  'mode',
+  'mutationMode',
+  'currency',
+  'billingAccountId',
+  'pubsub',
+  'budgets',
+  'budgetSync',
+  'gitops',
+  'notifications',
+  'billingExport',
+  'environments',
+  'pacing',
+  'growthDetection',
+  'alerts',
+  'enforcement',
+];
+
 const budgetSyncSchema = z.object({
   scheduleCron: z.string().min(1).default('*/10 * * * *'),
 });
@@ -284,8 +344,12 @@ const STRICT_TYPE_MESSAGE: Record<string, string> = {
   number: 'must be a number',
 };
 
-const issueMessage = (i: z.core.$ZodIssue): string =>
-  i.code === 'custom' ? i.message : `invalid (${i.code})`;
+const issueMessage = (i: z.core.$ZodIssue): string => {
+  if (i.code === 'custom') return i.message;
+  if (i.code === 'unrecognized_keys')
+    return `unknown key: ${i.keys.join(', ')}`;
+  return `invalid (${i.code})`;
+};
 
 const valueAt = (input: unknown, path: readonly PropertyKey[]): unknown =>
   path.reduce<unknown>(
@@ -333,6 +397,7 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
     'growthDetection',
     'alerts',
     'enforcement',
+    'budgets',
     'budgetSync',
     'gitops',
     'notifications',
@@ -400,6 +465,21 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
     if (r.success) alerts.contacts = r.data;
     else report(`${ROOT}.alerts.contacts`, r.error, rawContacts);
   }
+  // Never fatal (the whole Backstage backend would not start), never ignored: any problem stops the budget writes.
+  const before = issues.length;
+  const read = parse('budgets', budgetsSchema, {
+    adopt: [],
+    allowSecond: false,
+  });
+  const budgets: SpendProtectionConfig['budgets'] = {
+    ...read,
+    problems: issues.splice(before).map(i => `${i.path} ${i.message}`),
+  };
+  for (const key of Object.keys(section)) {
+    if (!ROOT_KEYS.includes(key)) {
+      issues.push({ path: `${ROOT}.${key}`, message: 'unknown key' });
+    }
+  }
   const budgetSync = parse('budgetSync', budgetSyncSchema, {
     scheduleCron: '*/10 * * * *',
   });
@@ -450,6 +530,7 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
       currency,
       billingAccountId,
       pubsub,
+      budgets,
       budgetSync,
       gitops,
       notifications,

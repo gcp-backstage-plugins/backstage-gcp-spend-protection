@@ -1,3 +1,4 @@
+import type { CloudBillingBudget } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import {
   acknowledgeAlert as acknowledgeTransition,
   AlertSignal,
@@ -30,6 +31,17 @@ export interface ProjectPolicy {
   cappedAt?: Date | null;
   updatedBy: string;
   updatedAt: Date;
+}
+
+/**
+ * A budget this installation created (`name` null: about to create, the answer not recorded) or adopted from
+ * `budgets.adopt`; `installation` as in #95, so a copy of the database served elsewhere proves nothing.
+ */
+export interface BudgetProof {
+  name: string | null;
+  body: CloudBillingBudget;
+  installation: string;
+  adopted: boolean;
 }
 
 export interface BudgetEventRecord {
@@ -119,6 +131,13 @@ export interface SpendStore {
    * project's record held it and was then replaced (#41).
    */
   budgetWasTiedTo(projectId: string, budgetId: string): Promise<boolean>;
+  /** The proof of where the project's latest budget comes from (#117). */
+  budgetCreation(projectId: string): Promise<BudgetProof | undefined>;
+  saveBudgetCreation(
+    projectId: string,
+    proof: BudgetProof,
+    at: Date,
+  ): Promise<void>;
   findPolicyByBudgetId(budgetId: string): Promise<ProjectPolicy | undefined>;
   hasBudgetEvent(messageId: string): Promise<boolean>;
   recordBudgetEvent(
@@ -475,6 +494,17 @@ export function createSpendStore(knex: Knex): SpendStore {
             budget_resource_name: resourceName,
             budget_id: budgetIdOf(resourceName),
           });
+        // What the plugin recorded of the previous budget's alerts (#112) is not true of the new one.
+        if (current !== null && current !== resourceName) {
+          await trx('spend_alert_contacts')
+            .where({ project_id: projectId })
+            .update({
+              linked_channels: '[]',
+              foreign_channels: 0,
+              foreign_channel_ids: '[]',
+              defaults_off_channels: null,
+            });
+        }
         // The replaced id is remembered (#41), so it is never tied back from a notification while its replacement
         // stands, even when it never notified.
         if (current !== null && current !== resourceName && row.budget_id) {
@@ -489,6 +519,38 @@ export function createSpendStore(knex: Knex): SpendStore {
         }
         return true;
       });
+    },
+    async budgetCreation(projectId) {
+      const row = await knex('spend_budget_creations')
+        .where({ project_id: projectId })
+        .first();
+      return row
+        ? {
+            name: row.budget_name,
+            body: row.body,
+            installation: row.installation,
+            adopted: row.adopted,
+          }
+        : undefined;
+    },
+    async saveBudgetCreation(projectId, proof, at) {
+      await knex('spend_budget_creations')
+        .insert({
+          project_id: projectId,
+          budget_name: proof.name,
+          body: JSON.stringify(proof.body),
+          installation: proof.installation,
+          adopted: proof.adopted,
+          updated_at: at,
+        })
+        .onConflict('project_id')
+        .merge([
+          'budget_name',
+          'body',
+          'installation',
+          'adopted',
+          'updated_at',
+        ]);
     },
     async budgetWasTiedTo(projectId, budgetId) {
       const replaced = await knex('spend_budget_replaced')

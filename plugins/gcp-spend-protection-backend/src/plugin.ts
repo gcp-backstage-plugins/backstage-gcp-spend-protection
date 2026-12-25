@@ -42,6 +42,13 @@ import {
 } from './budgets/notificationChannelsClient';
 import { assertBudgetWritersAreReal } from './budgets/writerGuard';
 import {
+  adoptLines,
+  BudgetToAdopt,
+  findBudgetsToAdopt,
+} from './budgets/budgetsToAdopt';
+import { installationOf } from './budgets/contactChannels';
+import { errorSummary } from './util/errorSummary';
+import {
   runRequestNotifications,
   SPEND_NOTIFY_JOB,
 } from './requests/notifyJob';
@@ -91,6 +98,13 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                 .join('; ')}`,
             );
           }
+          if (read.config.budgets.problems.length) {
+            logger.error(
+              `NO BUDGET IS WRITTEN until the configuration is corrected: ${read.config.budgets.problems.join(
+                '; ',
+              )}`,
+            );
+          }
           for (const issue of read.issues) {
             logger.warn(
               `Invalid ${GCP_SPEND_PROTECTION_CONFIG_ROOT}.${issue.path}: ${issue.message}; the default applies`,
@@ -134,19 +148,61 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           },
         };
 
-        // Project number and billing account from gcp-core's inventory; undefined when unknown or unavailable.
+        // Project number and billing account from gcp-core's inventory: undefined when it does not list the project,
+        // a throw when it cannot be asked (never read as "no number").
         const lookupProject = async (projectId: string) => {
           try {
             return (await deps.gcpCore.inventory.listProjects()).find(
               p => p.projectId === projectId,
             );
-          } catch {
+          } catch (e) {
             logger.warn(
-              `gcp-core inventory unavailable; ${projectId} has no project number or billing account from it`,
+              `gcp-core inventory unavailable; no project number or billing account for ${projectId} from it`,
             );
-            return undefined;
+            throw e;
           }
         };
+
+        // Entries of `budgets` whose project has no saved threshold: a typo, or a project not saved yet.
+        const unmatchedBudgetEntries = async () => {
+          if (!config || config.mutationMode !== 'api') return [];
+          const { adopt, allowSecond } = config.budgets;
+          const ids = [
+            ...new Set([
+              ...adopt.map(a => a.projectId),
+              ...(Array.isArray(allowSecond) ? allowSecond : []),
+            ]),
+          ];
+          if (!ids.length) return [];
+          const saved = new Set(
+            (await store.listPolicies(ids)).map(p => p.projectId),
+          );
+          return ids.filter(id => !saved.has(id));
+        };
+        const budgetProblems = config?.budgets.problems ?? [];
+        if (config) {
+          // The configuration may have changed: what failed or was listed is looked at again now, and the projects
+          // it names are synced even when nothing was saved since.
+          await outbox.wakeBudgetSyncs(new Date());
+          // `api` only: in `gitops`, queuing would propose again a change request somebody closed.
+          const named =
+            config.mutationMode === 'api'
+              ? config.budgets.adopt.map(a => a.projectId)
+              : [];
+          for (const policy of named.length
+            ? await store.listPolicies(named)
+            : []) {
+            await outbox.queueBudgetSync(policy.projectId, new Date());
+          }
+          const unmatched = await unmatchedBudgetEntries();
+          if (unmatched.length) {
+            logger.warn(
+              `${GCP_SPEND_PROTECTION_CONFIG_ROOT}.budgets names project(s) with no saved threshold, nothing applies to them: ${unmatched.join(
+                ', ',
+              )}`,
+            );
+          }
+        }
 
         const channels =
           deps.gcpCore.settings.clientsMode === 'google'
@@ -155,10 +211,51 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
               })
             : createSimulatedNotificationChannelsClient();
 
+        // One Budgets API client for the budget-sync job and the push endpoint's gitops read-back.
+        const budgets =
+          deps.gcpCore.settings.clientsMode === 'google'
+            ? createGoogleBudgetsClient({ http: deps.gcpCore.http })
+            : createSimulatedBudgetsClient();
+        // Not awaited: it reads Google, and the backend starts without it.
+        const toAdopt: Promise<BudgetToAdopt[]> =
+          config?.mutationMode === 'api'
+            ? (async () => {
+                const found = await findBudgetsToAdopt({
+                  store,
+                  budgets,
+                  config,
+                  installation: installationOf(
+                    await createChannelStore(knex).installationSecret(),
+                    deps.config.getOptionalString('backend.baseUrl') ?? '',
+                  ).label,
+                  lookupProject,
+                });
+                if (found.length) {
+                  logger.warn(
+                    `Recorded budgets with no proof that this installation created them are not written until named. Add to ${GCP_SPEND_PROTECTION_CONFIG_ROOT}.budgets.adopt:\n${adoptLines(
+                      found,
+                    )}`,
+                  );
+                }
+                return found;
+              })().catch(e => {
+                logger.warn(
+                  `Recorded budgets to name in budgets.adopt not listed: ${errorSummary(
+                    e,
+                  )}`,
+                );
+                return [];
+              })
+            : Promise.resolve([]);
         const channelProject = config && contactsProject(config);
         const router = Router();
         router.get('/v1/health', (_req, res) => {
-          res.json({ status: 'ok' });
+          // Key paths only: the route is not authenticated.
+          res.json(
+            budgetProblems.length
+              ? { status: 'degraded', errors: budgetProblems }
+              : { status: 'ok' },
+          );
         });
         router.use(
           createProjectsRouter({
@@ -178,6 +275,9 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                 config?.enforcement.defaultProvider ?? 'dry-run',
             },
             environments: config?.environments ?? {},
+            budgetProblems,
+            unmatchedBudgetEntries,
+            budgetsToAdopt: () => toAdopt,
             writes: createTransactionalWrites(knex),
             contacts: channelProject
               ? {
@@ -190,11 +290,6 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           }),
         );
 
-        // One Budgets API client for the budget-sync job and the push endpoint's gitops read-back.
-        const budgets =
-          deps.gcpCore.settings.clientsMode === 'google'
-            ? createGoogleBudgetsClient({ http: deps.gcpCore.http })
-            : createSimulatedBudgetsClient();
         const pubsub = config?.pubsub;
         if (pubsub?.enabled) {
           if (pubsub.expectedAudience && pubsub.expectedServiceAccount) {
@@ -271,6 +366,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                   audit,
                   config,
                   coreShadowMode: gcpCore.settings.shadowMode,
+                  simulatedClients: gcpCore.settings.clientsMode !== 'google',
                   lookupProject,
                   logger,
                   now: () => new Date(),

@@ -23,6 +23,22 @@ export interface Config {
        */
       verifyBudget?: boolean;
     };
+    budgets?: {
+      /**
+       * mutationMode api: existing Cloud Billing budgets the plugin takes over, one per project. It never takes over a
+       * budget by its name; it writes only the amount of these (and a topic when they have none, and the alert contacts).
+       */
+      adopt?: {
+        projectId: string;
+        /** `billingAccounts/<id>/budgets/<id>`. */
+        budget: string;
+      }[];
+      /**
+       * A project that already has a budget for it alone and its whole spend gets no second one from the plugin unless
+       * it is named here (or `true`: every project). An unknown key or a bad value in `budgets` stops every budget write.
+       */
+      allowSecond?: boolean | string[];
+    };
     budgetSync?: {
       /** Cron of the budget-sync job. Default every 10 minutes. */
       scheduleCron?: string;
