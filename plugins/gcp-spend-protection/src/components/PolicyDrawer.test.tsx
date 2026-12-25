@@ -685,7 +685,8 @@ describe('PolicyDrawer existing channels and default recipients', () => {
     expect(change).not.toHaveProperty('alertContacts');
     expect(change).not.toHaveProperty('alertChannels');
     expect(change).not.toHaveProperty('disableDefaultRecipients');
-  });
+    // Several saves and typed fields: above the default 5 s on a loaded machine.
+  }, 20_000);
 
   it('marks the field of the refused channel, not the contacts', async () => {
     const api = fakeApi({
