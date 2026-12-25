@@ -44,6 +44,7 @@ import type {
   ContactsStore,
   ContactState,
 } from '../store/ContactsStore';
+import type { WorkloadPreview } from '../enforcement/workloadStop';
 import type { LiftOutcome } from '../enforcement/enforceJob';
 import type { EnforcementView, ProjectCapView } from '../enforcement/view';
 import type { OutboxStore } from '../store/OutboxStore';
@@ -112,6 +113,8 @@ export interface ProjectsRouterDeps {
   enforcement?: EnforcementView & {
     /** Writes Backstage's amounts over spend caps changed by hand; false when it could not. */
     restoreAmount(projectId: string, actor: string): Promise<boolean>;
+    /** Null when the provider stops no workload of this project. */
+    preview(projectId: string): Promise<WorkloadPreview | null>;
     lift(options: {
       projectId: string;
       actor: string;
@@ -853,6 +856,28 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
     }),
   );
 
+  // What a workload stop would do to this project now: read only, asked by the drawer before a hard cap is saved.
+  router.get('/v1/projects/:projectId/cap-preview', (req, res) =>
+    guarded(req, res, async () => {
+      if (
+        !(await deps.access.isAllowed(req, gcpSpendProjectReadPermission))
+      ) {
+        sendError(res, 403, 'FORBIDDEN', 'gcp.spend.project.read is required');
+        return;
+      }
+      const { projects } = await scope(req);
+      const projectId = req.params.projectId;
+      if (
+        !projects.some(p => p.projectId === projectId) ||
+        !deps.enforcement
+      ) {
+        sendError(res, 404, 'NOT_FOUND', 'project not found');
+        return;
+      }
+      res.json({ preview: await deps.enforcement.preview(projectId) });
+    }),
+  );
+
   router.post('/v1/projects/:projectId/lift-cap', (req, res) =>
     guarded(req, res, async () => {
       const canManage = await deps.access.isAllowed(
@@ -915,8 +940,14 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         actor: who.email,
         release: body.data.release,
       });
+      if (!outcome.ok && outcome.reason === 'pending') {
+        // Accepted: under way at Google, followed by the plugin until it ends.
+        res.status(202).json({ projectId, cap: { status: 'lift_unconfirmed' } });
+        return;
+      }
       if (!outcome.ok) {
-        const [status, code, message] = LIFT_REFUSALS[outcome.reason];
+        const [status, code, message] =
+          LIFT_REFUSALS[outcome.reason as keyof typeof LIFT_REFUSALS];
         sendError(res, status, code, message);
         return;
       }

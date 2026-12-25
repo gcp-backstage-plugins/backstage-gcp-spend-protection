@@ -66,6 +66,11 @@ export interface LiftCapResult {
   status: 'lifted' | 'failed';
   actions: string[];
   error?: string;
+  /**
+   * With `failed`: nothing went wrong, the lift is under way. The plugin asks again within minutes, without counting
+   * an attempt.
+   */
+  pending?: boolean;
 }
 
 /**

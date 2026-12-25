@@ -4,8 +4,8 @@ import { Knex } from 'knex';
 export type StopKind = 'vm' | 'run';
 
 /**
- * `planned`: saved, the call may or may not have been made. `stopped`: the stop was accepted. `refused`: Google refused
- * the call, nothing changed. `restored`: put back. `left`: somebody changed it since, left as it is.
+ * `planned`: saved, the call may or may not have been made. `stopped`: accepted, or read back as stopped. `refused`:
+ * Google refused the call, nothing changed. `restored`: running again. `left`: left as it is, and said why.
  */
 export type StopState =
   | 'planned'
@@ -34,6 +34,12 @@ export interface WorkloadStop {
   kind: StopKind;
   state: StopState;
   before: VmBefore | RunBefore;
+  /** `requestId` of the stop call: the mark that proves whose operation it is. */
+  requestId?: string | null;
+  /** The stop operation is read as done and successful. */
+  proven?: boolean;
+  /** `requestId` of the start call. */
+  startRequestId?: string | null;
   /** When the last stop was asked. */
   askedAt: Date | null;
   updatedAt: Date;
@@ -45,7 +51,7 @@ export interface WorkloadStopStore {
   liftAsked(capId: string): Promise<boolean>;
   askLift(capId: string, projectId: string, at: Date): Promise<void>;
   list(capId: string): Promise<WorkloadStop[]>;
-  /** Inserts, or updates the state and the time asked; the state before is never overwritten. */
+  /** Inserts or updates. The state before is changed only by a caller that knows nothing of ours was applied. */
   save(stop: WorkloadStop): Promise<void>;
 }
 
@@ -83,6 +89,9 @@ export function createWorkloadStopStore(knex: Knex): WorkloadStopStore {
         kind: r.kind,
         state: r.state,
         before: JSON.parse(r.before_json),
+        requestId: r.request_id,
+        proven: r.proven,
+        startRequestId: r.start_request_id,
         askedAt: r.asked_at ? new Date(r.asked_at) : null,
         updatedAt: new Date(r.updated_at),
       }));
@@ -96,11 +105,14 @@ export function createWorkloadStopStore(knex: Knex): WorkloadStopStore {
           kind: stop.kind,
           state: stop.state,
           before_json: JSON.stringify(stop.before),
+          request_id: stop.requestId ?? null,
+          proven: stop.proven ?? false,
+          start_request_id: stop.startRequestId ?? null,
           asked_at: stop.askedAt,
           updated_at: stop.updatedAt,
         })
         .onConflict(['cap_id', 'resource'])
-        .merge(['state', 'asked_at', 'updated_at']);
+        .merge();
     },
   };
 }

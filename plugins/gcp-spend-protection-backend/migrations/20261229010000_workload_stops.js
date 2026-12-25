@@ -15,6 +15,10 @@ exports.up = async function up(knex) {
     t.string('state').notNullable();
     // The state before, as JSON with its own version number `v`.
     t.text('before_json').notNullable();
+    // The `requestId` of the stop call, whether its operation succeeded, and the `requestId` of the start call.
+    t.string('request_id');
+    t.boolean('proven').notNullable().defaultTo(false);
+    t.string('start_request_id');
     t.timestamp('asked_at', { useTz: true });
     t.timestamp('updated_at', { useTz: true }).notNullable();
     t.primary(['cap_id', 'resource']);

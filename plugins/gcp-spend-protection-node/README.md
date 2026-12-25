@@ -14,6 +14,8 @@ so the plugin arms them ahead of the crossing and records a cap when Google says
 3. `liftCap` is safe to repeat, is also asked for a cap that stopped nothing, and answers `lifted` only once the
    project runs again.
 4. A call has a deadline of 90 seconds, signalled by the `signal` of its context: past it, stop.
+5. A lift under way (nothing failed) answers `failed` with `pending`: the plugin asks again within a minute, as long as
+   it takes, without counting an attempt.
 
 ## The states of a cap record
 

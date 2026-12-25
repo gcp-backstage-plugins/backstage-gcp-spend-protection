@@ -54,6 +54,7 @@ import { availableProvider, ProviderRegistry } from './providers';
 import { MAX_PRE_STATE_BYTES } from './webhookProvider';
 
 export const ENFORCE_JOB = 'enforce-caps';
+export const FOLLOW_LIFTS_JOB = 'follow-lifts';
 export const ENFORCEMENT_CHECK_KEY = 'enforcement.check';
 export const DEFAULT_ENFORCE_CRON = '35 */2 * * *';
 export const DEFAULT_MAX_EXPORT_AGE_HOURS = 24;
@@ -287,6 +288,7 @@ function keptState(
 async function tellFinOps(
   deps: Pick<EnforcementDeps, 'notifications' | 'recipients' | 'logger'>,
   cap: Cap,
+  actions: string[] = [],
 ) {
   if (!deps.recipients.length) return;
   const state = cap.liftRequestedAt && cap.status !== 'lifted';
@@ -305,7 +307,10 @@ async function tellFinOps(
     const sent = await deps.notifications.send({
       to: deps.recipients,
       subject: `Hard cap of ${cap.projectId}`,
-      text: `${cap.projectId}: ${said}. Month-to-date spend ${cap.currentSpend} ${cap.currency}, cap ${cap.capAmount} ${cap.currency}, provider ${cap.provider}.`,
+      text: `${cap.projectId}: ${said}. Month-to-date spend ${cap.currentSpend} ${cap.currency}, cap ${cap.capAmount} ${cap.currency}, provider ${cap.provider}.${actions
+        .slice(0, 20)
+        .map(a => `\n${redactText(a)}`)
+        .join('')}`,
       topic: 'spend.cap',
       severity: 'normal',
     });
@@ -380,7 +385,11 @@ async function applyCap(
         capAmount: claimed.capAmount,
         currentSpend: claimed.currentSpend,
       },
-      outcomeOf: r => ({ outcome: r.status }),
+      // The actions name the resources, a bounded list.
+      outcomeOf: r => ({
+        outcome: r.status,
+        actions: r.actions.slice(0, 20).map(redactText),
+      }),
       // Shadow mode never gets here.
       write: () =>
         answered(
@@ -447,7 +456,9 @@ async function applyCap(
       `${ENFORCE_JOB}: ${done.projectId}: ${status}: ${done.error ?? ''}`,
     );
   }
-  if (previous?.status !== status) await tellFinOps(deps, done);
+  if (previous?.status !== status) {
+    await tellFinOps(deps, done, result?.actions);
+  }
   return done;
 }
 
@@ -716,6 +727,11 @@ export async function restoreSpendCaps(
   return outcome.acquired && outcome.result;
 }
 
+/** The lifts under way, asked again between two runs of the enforcement job. */
+export async function followLifts(deps: EnforcementDeps): Promise<number> {
+  return retryLifts(deps);
+}
+
 export async function runEnforcement(
   deps: EnforcementDeps,
 ): Promise<EnforcementSummary> {
@@ -952,7 +968,9 @@ export type LiftOutcome =
         | 'busy'
         | 'not_capped'
         | 'provider_unavailable'
-        | 'provider_failed';
+        | 'provider_failed'
+        /** Under way at the provider: followed, not failed. */
+        | 'pending';
     };
 
 type LiftDeps = Pick<
@@ -1020,7 +1038,10 @@ export async function liftProjectCap(
           release,
           amountNow,
         });
-        if ('reason' in lifted) refused ??= lifted.reason;
+        // A failure is told before a lift merely under way.
+        if ('reason' in lifted) {
+          if (!refused || refused === 'pending') refused = lifted.reason;
+        }
         else first ??= lifted;
       }
       return refused
@@ -1031,7 +1052,10 @@ export async function liftProjectCap(
   return outcome.acquired ? outcome.result : { ok: false, reason: 'busy' };
 }
 
-type Refusal = 'provider_unavailable' | 'provider_failed';
+type Refusal = 'provider_unavailable' | 'provider_failed' | 'pending';
+
+/** A lift that is under way is asked again after this long. */
+const PENDING_RETRY_MS = 60_000;
 
 async function liftOne(
   deps: LiftDeps,
@@ -1093,7 +1117,10 @@ async function liftOne(
             provider: cap.provider,
             pluginShadowMode: deps.shadowMode,
           },
-          outcomeOf: r => ({ outcome: r.status }),
+          outcomeOf: r => ({
+            outcome: r.status,
+            actions: r.actions.slice(0, 20).map(redactText),
+          }),
           write: () =>
             answered(
               signal =>
@@ -1109,7 +1136,7 @@ async function liftOne(
         actions = (result?.actions ?? []).slice(0, 20).map(redactText);
         if (result?.status !== 'lifted') {
           refusal = {
-            reason: 'provider_failed',
+            reason: result?.pending ? 'pending' : 'provider_failed',
             error: redactText(result?.error ?? 'not lifted'),
           };
         }
@@ -1128,12 +1155,16 @@ async function liftOne(
   if (refusal) {
     const { error } = refusal;
     deps.logger.warn(`cap of ${projectId} not lifted: ${error}`);
+    const pending = refusal.reason === 'pending';
+    // Under way: no attempt is spent, so it is followed until it ends.
+    if (pending) asked.liftAttempts = asked.liftAttempts! - 1;
     await deps.caps.save(
       {
         ...asked,
         error,
         nextAttemptAt: new Date(
-          now.getTime() + retryDelayMs(asked.liftAttempts!),
+          now.getTime() +
+            (pending ? PENDING_RETRY_MS : retryDelayMs(asked.liftAttempts!)),
         ),
         updatedAt: now,
       },

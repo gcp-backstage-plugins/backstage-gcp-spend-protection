@@ -4,7 +4,7 @@
  * self-service ceiling, which turns the save into an exception request for FinOps (issue #17). The backend re-checks
  * every guardrail; its refusal (422) is shown next to the field, a pending request (409) is explained.
  */
-import { useId, useState } from 'react';
+import { useId, useState, useEffect } from 'react';
 import { useApi } from '@backstage/frontend-plugin-api';
 import {
   Alert,
@@ -22,7 +22,12 @@ import {
 } from '@backstage/ui';
 import { hardCapAmount } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import { gcpSpendApiRef, GcpSpendApiError } from '../api/GcpSpendClient';
-import type { PolicyChange, ProjectSpend, SpendSettings } from '../api/types';
+import type {
+  CapPreview,
+  PolicyChange,
+  ProjectSpend,
+  SpendSettings,
+} from '../api/types';
 import {
   formatMoney,
   guardrailMessage,
@@ -58,6 +63,46 @@ interface Edits {
   contacts?: string;
   channels?: string;
   disableDefaults?: boolean;
+}
+
+/** What would stay up in this project, asked when a hard cap is chosen. */
+function WorkloadPreview(props: { projectId: string }) {
+  const api = useApi(gcpSpendApiRef);
+  const [preview, setPreview] = useState<CapPreview | null | 'failed'>(null);
+  useEffect(() => {
+    let current = true;
+    api.capPreview(props.projectId).then(
+      r => current && setPreview(r.preview),
+      () => current && setPreview('failed'),
+    );
+    return () => {
+      current = false;
+    };
+  }, [api, props.projectId]);
+  if (!preview) return null;
+  if (preview === 'failed') {
+    return (
+      <Alert
+        status="warning"
+        title="What would stay up in this project could not be checked."
+      />
+    );
+  }
+  const up = preview.wouldStayUp
+    .map(u => `${u.count} with ${u.reason}`)
+    .join(', ');
+  return (
+    <Alert
+      status={up || preview.partial ? 'warning' : 'info'}
+      title={[
+        `Now, ${preview.wouldStop} resource(s) would be stopped.`,
+        up ? `Would stay up: ${up}.` : '',
+        preview.partial ? 'Not everything could be listed.' : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+    />
+  );
 }
 
 /** What the budget does now with its default recipients, as of the latest sync. */
@@ -447,6 +492,10 @@ export function PolicyDrawer(props: {
                         title="Whether Google would pause a service at once cannot be checked: the billing export is not read."
                       />
                     )}
+                  {settings.enforcementProvider ===
+                    'reversible-workload-stop' && (
+                    <WorkloadPreview projectId={project.projectId} />
+                  )}
                   {project.hardCapBlocker && (
                     <Alert
                       status="warning"

@@ -177,7 +177,7 @@ its signing secret to the two ends.
 | Provider | Permission | Resource | Source |
 |---|---|---|---|
 | `gcp-native-spend-cap` | `resourcemanager.projects.get`, `billing.resourcebudgets.read` (list and read), `billing.resourcebudgets.write` (create, change), `billing.resourcebudgets.configureSpendCap` (arm, lift, disarm). Template: custom role `gcpSpendNativeCap`, bound only in the projects of `native_spend_cap_project_ids` | Each project that may be capped | [Manage spend cap budgets](https://docs.cloud.google.com/billing/docs/how-to/budgets-spend-caps) ("Project-scoped billing permissions") |
-| `reversible-workload-stop` (Compute Engine) | `compute.instances.list`, `compute.instances.get`, `compute.instances.stop`, `compute.instances.start`, `compute.addresses.list`. Template: custom role `gcpSpendWorkloadStopCompute`, projects of `workload_stop_compute_project_ids` | Each project that may be stopped | [Stop or restart an instance](https://docs.cloud.google.com/compute/docs/instances/stop-start-instance), [Compute IAM](https://docs.cloud.google.com/compute/docs/access/iam) |
+| `reversible-workload-stop` (Compute Engine) | `compute.instances.list`, `compute.instances.get`, `compute.instances.stop`, `compute.instances.start`, `compute.zoneOperations.list` (whose stop it was), `compute.addresses.list`. Template: custom role `gcpSpendWorkloadStopCompute`, projects of `workload_stop_compute_project_ids` | Each project that may be stopped | [Stop or restart an instance](https://docs.cloud.google.com/compute/docs/instances/stop-start-instance), [Compute IAM](https://docs.cloud.google.com/compute/docs/access/iam) |
 | `reversible-workload-stop` (Cloud Run) | `run.services.list`, `run.services.get`, `run.services.update`. Template: custom role `gcpSpendWorkloadStopRun`, projects of `workload_stop_run_project_ids` | Each project that may be stopped | [Cloud Run IAM permissions](https://docs.cloud.google.com/run/docs/reference/iam/permissions) |
 
 Grant the `gcp-native-spend-cap` row only if you use that provider. Not verified against a live organization: whether
@@ -186,11 +186,12 @@ access). If a call is refused, the alternative the same page names is on the bil
 `billing.budgets.get`, `.list`, `.create`, `.update` and `billing.budgets.configureSpendCap`, which covers every
 project of the account.
 
-`reversible-workload-stop` grants nothing unless you use it. Two rights may also be needed and are **not** in the
-template, because they widen what the backend can do: `iam.serviceAccounts.actAs` on the runtime service account of each
-Cloud Run service (the Cloud Run IAM roles page asks it of whoever updates a service; not verified for a change of
-scaling only), and on the service account of a VM to start it (not verified). A refused call shows in the cap's error:
-grant it on those service accounts only, and report it upstream.
+`reversible-workload-stop` grants nothing unless you use it. **Cloud Run also needs `iam.serviceAccounts.actAs` on
+the service identity of each service**: the [manual scaling page](https://docs.cloud.google.com/run/docs/configuring/services/manual-scaling)
+("Required roles") asks for Service Account User on it besides Cloud Run Developer. The template grants
+`roles/iam.serviceAccountUser` on the service accounts you list in `workload_stop_run_service_accounts`, and only on
+those: it lets the backend act as them. Starting a VM that runs as a service account may ask the same (not verified):
+a refused call shows in the cap's error.
 
 Never granted: `billing.resourceAssociations.delete` or any role that unlinks billing (spec §5.3).
 

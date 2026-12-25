@@ -196,6 +196,7 @@ resource "google_project_iam_custom_role" "workload_stop_compute" {
     "compute.instances.list",
     "compute.instances.start",
     "compute.instances.stop",
+    "compute.zoneOperations.list",
   ]
 }
 
@@ -223,4 +224,20 @@ resource "google_project_iam_member" "workload_stop_run" {
   project  = each.value
   role     = google_project_iam_custom_role.workload_stop_run[each.value].name
   member   = "serviceAccount:${var.backstage_sa_email}"
+}
+
+# Cloud Run asks Service Account User on the service identity of whoever changes a service
+# (https://docs.cloud.google.com/run/docs/configuring/services/manual-scaling, "Required roles"). It lets the backend
+# act as these accounts: list only the identities of the services that may be stopped.
+variable "workload_stop_run_service_accounts" {
+  description = "Full names (projects/<project>/serviceAccounts/<email>) of the Cloud Run service identities."
+  type        = set(string)
+  default     = []
+}
+
+resource "google_service_account_iam_member" "workload_stop_run_act_as" {
+  for_each           = var.workload_stop_run_service_accounts
+  service_account_id = each.value
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${var.backstage_sa_email}"
 }

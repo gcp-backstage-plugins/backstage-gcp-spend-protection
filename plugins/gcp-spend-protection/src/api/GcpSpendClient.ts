@@ -6,6 +6,7 @@ import type {
   PolicyChangeResult,
   ProjectSpend,
   SpendSettings,
+  CapPreview,
 } from './types';
 
 /** @public */
@@ -19,6 +20,8 @@ export interface GcpSpendApi {
   ): Promise<PolicyChangeResult>;
   /** Writes the plugin's amounts over Google spend caps changed by hand. */
   restoreCapAmount(projectId: string): Promise<unknown>;
+  /** What a workload stop would do to the project now; null when nothing would be stopped. */
+  capPreview(projectId: string): Promise<{ preview: CapPreview | null }>;
 }
 
 /** @public */
@@ -90,6 +93,12 @@ export class GcpSpendClient implements GcpSpendApi {
     return this.call<unknown>(
       `/projects/${encodeURIComponent(projectId)}/restore-cap-amount`,
       { method: 'POST' },
+    );
+  }
+
+  capPreview(projectId: string) {
+    return this.call<{ preview: CapPreview | null }>(
+      `/projects/${encodeURIComponent(projectId)}/cap-preview`,
     );
   }
 

@@ -95,7 +95,7 @@ What the repository contains, and what it talks to:
 | Part | Role |
 |---|---|
 | `gcp-spend-protection` | Frontend: the `/gcp-spend` page and its configuration drawer, for the new frontend system, with a legacy export. Calls the backend over REST, as the signed-in user |
-| `gcp-spend-protection-backend` | REST routes, the Pub/Sub push endpoint, the five jobs (`spend-scan`, `alert-resolve`, `budget-sync`, `spend-notify`, `enforce-caps`), the store and its migrations |
+| `gcp-spend-protection-backend` | REST routes, the Pub/Sub push endpoint, the six jobs (`spend-scan`, `alert-resolve`, `budget-sync`, `spend-notify`, `enforce-caps`, `follow-lifts`), the store and its migrations |
 | `gcp-spend-protection-common` | Configuration, permissions and the pure engines (pacing, growth, alerts, budget, guardrails), imported by both |
 | `gcp-spend-protection-node` | The enforcement provider contract and its extension point |
 | `templates/`, `schemas/` | For adopters: wiring, Terraform, the budget file's schema and the CI jobs that validate it |

@@ -647,23 +647,40 @@ account when it was written: try it on a sandbox project first.
 
 At the crossing (billing export, as for `webhook`), for a project listed now:
 
-- **Compute Engine**: each running VM is stopped (`instances.stop`); disks and reserved addresses stay, and are still
-  billed. A VM is **left running** when it could not be put back as it was: managed instance group (GKE nodes
-  included), Local SSD, Spot, preemptible or other non-standard provisioning, run limit, customer-supplied disk key,
-  external IPv6, or an external IPv4 address that is not reserved
-  ([ephemeral addresses are released on stop](https://docs.cloud.google.com/compute/docs/instances/instance-lifecycle)).
+- **Compute Engine**: a running VM is stopped (`instances.stop`) only when it is of a kind that can be stopped and
+  started again; disks and reserved addresses stay, and are still billed. Anything else, or unknown, **stays up and is
+  named**:
+
+  | Left up | Why |
+  |---|---|
+  | Temporary (ephemeral) public IPv4 address, external IPv6 | [released on stop](https://docs.cloud.google.com/compute/docs/instances/instance-lifecycle); **most VMs with a public address** |
+  | TPU, bare metal or unknown machine series | "You can't restart TPU compute instances" ([limitations](https://docs.cloud.google.com/compute/docs/instances/stop-start-instance#limitations)); only the series of the [machine families guide](https://docs.cloud.google.com/compute/docs/machine-resource) are stopped |
+  | Managed instance group, GKE nodes included | [the group may recreate or revert it](https://docs.cloud.google.com/compute/docs/instance-groups/working-with-managed-instances) |
+  | Local SSD, or a disk of unknown type | [data lost on stop](https://docs.cloud.google.com/compute/docs/disks/local-ssd) |
+  | Customer-supplied disk key | the start needs the key |
+  | Spot, preemptible, other non-standard provisioning | [no guaranteed capacity](https://docs.cloud.google.com/compute/docs/instances/create-use-spot) |
+  | Run time limit | [Google stops or deletes it](https://docs.cloud.google.com/compute/docs/instances/limit-vm-runtime) |
+  | Resource policy, [instance schedules](https://docs.cloud.google.com/compute/docs/instances/schedule-instance-start-stop) among them (proposed) | a schedule would act behind the cap |
+  | [Dataproc node](https://docs.cloud.google.com/dataproc/docs/guides/creating-managing-labels) (proposed) | part of a cluster |
+  | Being repaired, or carrying the exclusion label | |
+
+  The drawer says, before a hard cap is saved, how many of this project's VMs would stay up and why.
 - **Cloud Run**: each service is set to manual scaling with 0 instances
-  ([manual scaling](https://docs.cloud.google.com/run/docs/configuring/services/manual-scaling)); requests fail until
-  the lift. Jobs and worker pools are not touched.
+  ([manual scaling](https://docs.cloud.google.com/run/docs/configuring/services/manual-scaling)), with an annotation
+  `gcp-spend-protection/cap` that marks it; requests fail until the lift. Only the scaling mode and the instance count
+  are written, never the minimum or maximum. Jobs and worker pools are not touched.
 - **Quotas** are not overridden: a quota preference cannot be deleted, so it could not be undone.
-- The page says `capped`, with how many resources were left running. A stop that is partial, refused or not read back
-  is `cap not confirmed`, retried, and liftable. When everything running had to be left, it says not enforced.
-- A cap stops what runs at that moment. What is created or started afterwards keeps running, an instance schedule or a
-  deployment pipeline included.
-- **Lift**: starts the VMs and restores the `scaling` block it saved before the stop, only for what this cap stopped.
-  Left as they are, and reported in `spend_enforcement_log`: what was stopped before the cap, started or stopped by
-  somebody since, rescaled, recreated or deleted. A VM may fail to start for lack of capacity or quota in its zone:
-  the lift then stays not confirmed and is asked again.
+- The cap is `capped` only once every planned resource is read back stopped and every list was complete. A stop that is
+  partial, refused, still shutting down (a graceful shutdown can last hours) or listed partially is `cap not confirmed`,
+  retried, and liftable. **A cap that stopped nothing is not a cap** (proposed): the page says not enforced, with why.
+- A cap stops what runs at that moment. What is created or started afterwards keeps running, a deployment pipeline
+  included.
+- **Lift**: starts the VMs and restores the scaling of what this cap stopped, and nothing else. Whose stop it was is read
+  from the operation (`clientOperationId`), never guessed from a delay. `lifted` is said once each resource is read back
+  running, or is left as it is and named with the reason (mail, audit and `spend_enforcement_log`): started or stopped by
+  somebody since, rescaled, recreated, deleted, or a stop nothing proves. While something is still under way (a shutdown,
+  a start not yet visible, many VMs), the lift answers `202`, the page says `lift not confirmed`, and the `follow-lifts`
+  job goes on every minute. A VM that cannot start for lack of capacity or quota is told and asked again.
 - The state before is in `spend_workload_stops`: keep it in the database backups.
 
 **Stop and ask** before listing a project or an environment, and never list production by default. No call of this

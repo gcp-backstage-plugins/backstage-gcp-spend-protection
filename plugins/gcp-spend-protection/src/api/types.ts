@@ -186,3 +186,13 @@ export interface MyRequest {
   createdAt: string;
   decidedAt: string | null;
 }
+
+/** What a workload stop would do to a project now. @public */
+export interface CapPreview {
+  wouldStop: number;
+  /** Count by reason, the temporary public address first. */
+  wouldStayUp: Array<{ reason: string; count: number }>;
+  /** Not everything could be listed. */
+  partial: boolean;
+}
+
