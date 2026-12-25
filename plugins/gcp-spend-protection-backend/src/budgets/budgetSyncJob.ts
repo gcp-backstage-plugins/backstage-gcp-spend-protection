@@ -57,6 +57,7 @@ import {
   budgetId,
   BudgetRefusal,
   decideBudget,
+  doesTheSameJob,
   describeWrite,
   refusalText,
   refuse,
@@ -66,6 +67,7 @@ import {
 import type { BudgetsClient } from './budgetsClient';
 import {
   ChannelWriteContext,
+  CHANNEL_USER_LABELS,
   channelStateOf,
   ensureContactChannels,
   installationOf,
@@ -81,6 +83,19 @@ export const BUDGET_SYNC_JOB = 'budget-sync';
 const SHADOW_REFRESH_MS = 24 * 3_600_000;
 /** First segment of the branches this plugin opens in `mutationMode: gitops`. */
 const BRANCH_PREFIX = 'gcp-spend/';
+const amountOf = (policy: ProjectPolicy) => ({
+  amount: policy.monthlyThreshold,
+  currency: policy.currency,
+});
+
+/** Errors of a create after which no budget exists. */
+const REFUSED_OUTRIGHT = [
+  'INVALID_REQUEST',
+  'UNAUTHENTICATED',
+  'FORBIDDEN',
+  'NOT_FOUND',
+  'CONFLICT',
+];
 /** Projects handled per run; the rest wait for the next run. */
 export const BUDGET_SYNC_BATCH = 50;
 const ACTOR = `system:${BUDGET_SYNC_JOB}`;
@@ -91,6 +106,7 @@ export interface BudgetSyncDeps {
     | 'getPolicy'
     | 'listPolicies'
     | 'amountState'
+    | 'forgetBudgetCreation'
     | 'getState'
     | 'setState'
     | 'setBudgetResource'
@@ -704,8 +720,21 @@ async function syncApi(
     await deps.channelRecords.installationSecret(),
     deps.installationUrl,
   ).label;
+  const channelProject = contactsProject(deps.config);
   const decide = () =>
     decideBudget(deps, {
+      now: deps.now(),
+      pluginChannels: channelProject
+        ? async () =>
+            new Set(
+              (await deps.channels.listEmail(channelProject))
+                .filter(
+                  c =>
+                    c.userLabels?.managed_by === CHANNEL_USER_LABELS.managed_by,
+                )
+                .map(c => notificationChannelId(c.name!)),
+            )
+        : undefined,
       policy,
       desired,
       currency: target.currency,
@@ -790,7 +819,15 @@ async function syncApi(
           { ...proof, name: null },
           deps.now(),
         );
-        current = await deps.budgets.create(billingAccountId, body);
+        try {
+          current = await deps.budgets.create(billingAccountId, body);
+        } catch (e) {
+          // Refused outright: nothing was made. Any other error may hide a budget Google made and lists later.
+          if (isGcpCoreError(e) && REFUSED_OUTRIGHT.includes(e.code)) {
+            await deps.store.forgetBudgetCreation(target.projectId);
+          }
+          throw e;
+        }
         await deps.store.saveBudgetCreation(
           target.projectId,
           { ...proof, name: current.name! },
@@ -800,11 +837,10 @@ async function syncApi(
         // Persisted after the record of the new budget, which clears what was recorded of the previous one.
         await channels.before();
         await channels.after();
-        await deps.store.amountState(
-          target.projectId,
-          { amountToWrite: false, googleAmount: null },
-          policy.updatedAt,
-        );
+        await deps.store.amountState(target.projectId, {
+          written: amountOf(policy),
+          googleAmount: null,
+        });
         return current.name;
       }
       created = decision.created;
@@ -813,9 +849,7 @@ async function syncApi(
         details.adopted = true;
         // Adoption writes the saved amount: kept as asked until written, also if this sync fails after the record.
         if (!created) {
-          await deps.store.amountState(target.projectId, {
-            amountToWrite: true,
-          });
+          await deps.store.amountState(target.projectId, { written: null });
         }
         // The proof of where it comes from: found again after a lost answer, or named by budgets.adopt.
         await deps.store.saveBudgetCreation(
@@ -927,11 +961,10 @@ async function syncApi(
         if (differs) {
           await noteDifference(deps, policy, read);
         } else if (!blocked.length) {
-          await deps.store.amountState(
-            target.projectId,
-            { amountToWrite: false, googleAmount: null },
-            policy.updatedAt,
-          );
+          await deps.store.amountState(target.projectId, {
+            written: amountOf(policy),
+            googleAmount: null,
+          });
         }
       };
       try {
@@ -988,8 +1021,8 @@ async function noteDoubles(
 ): Promise<void> {
   const key = `budget.doubles:${projectId}`;
   const budgets = [...doubles].sort();
-  const said = (await deps.store.getState<string[]>(key)) ?? [];
-  if (said.join() === budgets.join()) return;
+  const said = await deps.store.getState<string[]>(key);
+  if (said && said.join() === budgets.join()) return;
   if (budgets.length) {
     deps.logger.warn(
       `${BUDGET_SYNC_JOB}: ${projectId}: ${alsoAlerting(budgets, budgets)}`,
@@ -1014,11 +1047,7 @@ async function noteDifference(
   const google = amountText(budget);
   if (policy.googleAmount === google) return;
   const { projectId, monthlyThreshold, currency } = policy;
-  await deps.store.amountState(
-    projectId,
-    { googleAmount: google },
-    policy.updatedAt,
-  );
+  await deps.store.amountState(projectId, { googleAmount: google });
   await deps.audit.append({
     actor: ACTOR,
     action: 'budget.amount_difference',
@@ -1033,7 +1062,7 @@ async function noteDifference(
   });
   const text = `${projectId}: the amount of budget ${budgetId(
     budget,
-  )} was changed outside Backstage: Google holds ${google}, Backstage ${monthlyThreshold} ${currency}. Google's amount is kept. The plugin's pacing alerts and hard cap use ${monthlyThreshold} ${currency}; Google's own alert e-mails follow Google's amount.`;
+  )} was changed outside Backstage: Google holds ${google}, Backstage ${monthlyThreshold} ${currency}. Google's amount is kept. The plugin's pacing alerts and hard cap use ${monthlyThreshold} ${currency}; Google's own alert e-mails, and the budget alerts raised from Google's Pub/Sub notifications, follow Google's amount.`;
   deps.logger.warn(`${BUDGET_SYNC_JOB}: ${text}`);
   const to = deps.config.notifications.finopsRecipients;
   if (!deps.notifications || !to.length) return;
@@ -1056,6 +1085,34 @@ async function noteDifference(
 }
 
 /**
+ * A project never looked at (the first run after an upgrade): other budgets doing the same job are told now, not only
+ * after its next save.
+ */
+async function lookForDoubles(
+  deps: RunDeps,
+  projectId: string,
+  own: string,
+  currency: string,
+  shadow: boolean,
+): Promise<void> {
+  if (await deps.store.getState(`budget.doubles:${projectId}`)) return;
+  const account = billingAccountIdOf(own)!;
+  const listed = await deps.budgets.listForScope(
+    account,
+    `projects/${projectId}`,
+  );
+  const owner = { billingAccountId: account, projectId };
+  await noteDoubles(
+    deps,
+    projectId,
+    listed
+      .filter(b => b.name !== own && doesTheSameJob(b, owner, currency))
+      .map(budgetId),
+    shadow,
+  );
+}
+
+/**
  * Nothing saves a project when its budget's amount is changed by hand: each run compares, for the budgets the plugin
  * created or adopted, what Google holds with the saved amount. A read only, so shadow mode does it too.
  */
@@ -1072,13 +1129,19 @@ async function checkAmounts(deps: RunDeps, shadow: boolean): Promise<void> {
     for (const policy of await deps.store.listPolicies()) {
       const name = policy.budgetResourceName;
       const account = name && billingAccountIdOf(name);
-      // A save or a request not synced yet: the sync says what happens.
-      if (!name || !account || !policy.currency || policy.amountToWrite) {
-        continue;
-      }
+      if (!name || !account || !policy.currency) continue;
       const proof = await deps.store.budgetCreation(policy.projectId);
       label ??= await installation();
       if (proof?.name !== name || proof.installation !== label) continue;
+      await lookForDoubles(
+        deps,
+        policy.projectId,
+        name,
+        policy.currency,
+        shadow,
+      );
+      // A save or a request not synced yet: the sync says what happens.
+      if (policy.amountToWrite) continue;
       let listing = listings.get(account);
       if (!listing) {
         const listed = await deps.budgets.listAll(account);
@@ -1106,11 +1169,7 @@ async function checkAmounts(deps: RunDeps, shadow: boolean): Promise<void> {
       if (fields.includes('amount')) {
         await noteDifference(deps, policy, budget);
       } else if (policy.googleAmount) {
-        await deps.store.amountState(
-          policy.projectId,
-          { googleAmount: null },
-          policy.updatedAt,
-        );
+        await deps.store.amountState(policy.projectId, { googleAmount: null });
       }
     }
   } catch (e) {

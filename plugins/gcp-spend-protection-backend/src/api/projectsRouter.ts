@@ -261,6 +261,11 @@ const keptFromApi = (
     ? { apiModeContacts: c.emails.length }
     : {};
 
+const defaultsOf = (c: AlertContacts | undefined) => ({
+  disableDefaultRecipients: c?.disableDefaults ?? false,
+  defaultRecipientsDisabled: !!c?.defaultsOffChannels,
+});
+
 const recipientsOf = (c: AlertContacts | undefined) => ({
   alertContacts: (c?.emails ?? []).map(email => ({
     email,
@@ -270,8 +275,7 @@ const recipientsOf = (c: AlertContacts | undefined) => ({
     name,
     state: c!.channelStates[name] ?? null,
   })),
-  disableDefaultRecipients: c?.disableDefaults ?? false,
-  defaultRecipientsDisabled: !!c?.defaultsOffChannels,
+  ...defaultsOf(c),
 });
 
 const SEVERITY_RANK = { INFO: 1, WARNING: 2, CRITICAL: 3 } as const;
@@ -514,6 +518,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
   async function summarize(
     list: ScopedGcpProject[],
     readsAddresses: (p: ScopedGcpProject) => boolean,
+    isAdmin: boolean,
   ) {
     const now = deps.now();
     const progress = monthProgress(now);
@@ -665,6 +670,10 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
               ...keptFromApi(contacts.get(p.projectId), deps.contacts.gitops),
             }
           : {}),
+        // FinOps sees that the default e-mails are off without being offered the contacts (question 8).
+        ...(deps.contacts && isAdmin && !readsAddresses(p)
+          ? defaultsOf(contacts.get(p.projectId))
+          : {}),
         budgetSync: sync
           ? {
               status: sync.status,
@@ -722,6 +731,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
       const { periodKey, summaries } = await summarize(
         projects,
         await addressReader(req, isAdmin),
+        isAdmin,
       );
       res.json({ periodKey, projects: summaries });
     }),
@@ -800,6 +810,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
       const { periodKey, summaries } = await summarize(
         [project],
         await addressReader(req, isAdmin),
+        isAdmin,
       );
       res.json({ periodKey, project: summaries[0] });
     }),
@@ -918,7 +929,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
       }
       const now = deps.now();
       await deps.writes(async tx => {
-        await tx.store.amountState(projectId, { amountToWrite: true });
+        await tx.store.amountState(projectId, { written: null });
         await tx.outbox.queueBudgetSync(projectId, now);
         await tx.audit.append({
           actor: who.email,

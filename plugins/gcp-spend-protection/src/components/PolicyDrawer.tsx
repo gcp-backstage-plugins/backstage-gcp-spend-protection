@@ -292,7 +292,7 @@ export function PolicyDrawer(props: {
                   project.budgetDifference.google
                 }, changed outside Backstage. Backstage holds ${money(
                   project.budgetDifference.backstage,
-                )}: the plugin's alerts and hard cap use that amount, Google's own alert e-mails follow Google's. Saving a new amount replaces Google's.`}
+                )}: the plugin's alerts and hard cap use that amount, Google's own alert e-mails, and the budget alerts raised from Google's Pub/Sub notifications follow Google's. Saving a new amount replaces Google's.`}
               />
               <Button
                 variant="secondary"

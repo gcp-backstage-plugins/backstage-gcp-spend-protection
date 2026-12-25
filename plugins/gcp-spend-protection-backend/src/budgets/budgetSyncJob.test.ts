@@ -406,19 +406,20 @@ describeWithPostgres(`${BUDGET_SYNC_JOB} job on PostgreSQL 16`, () => {
         ).not.toBe(name);
       });
 
-      it('a listed budget of the display name reported by project number is never adopted by name, nor written', async () => {
+      it('a listed budget of the display name reported by project number is never adopted by name, and no second one is made', async () => {
         await savePolicy('demo-project-001', 500, T0);
         const { base, budgets } = deps();
         const name = `billingAccounts/${ACCOUNT}/budgets/by-number`;
         foreign(budgets, name, [`projects/${10 ** 11 + 7}`]);
         // The list is scoped server-side: the simulated one matches the scope the job asks for.
         budgets.listForScope = async () => [budgets.budgets.get(name)!];
-        expect(await runBudgetSync(base)).toMatchObject({ synced: 1 });
-        // Only its own creation: the listed one is not written.
-        expect(budgets.calls.filter(c => /^patch/.test(c))).toEqual([]);
+        expect(await runBudgetSync(base)).toMatchObject({ failed: 1 });
+        expect(budgets.calls.filter(c => /^(create|patch)/.test(c))).toEqual(
+          [],
+        );
         expect(
           (await store.getPolicy('demo-project-001'))?.budgetResourceName,
-        ).not.toBe(name);
+        ).toBeNull();
       });
 
       it('a budget recorded by another writer during the run is kept, and the run fails the project', async () => {

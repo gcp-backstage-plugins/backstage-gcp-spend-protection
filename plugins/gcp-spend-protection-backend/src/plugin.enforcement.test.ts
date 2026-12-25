@@ -552,7 +552,8 @@ describeWithPostgres('hard caps of the started plugin', () => {
     expect((await restore()).body.error.code).toBe('NOTHING_TO_RESTORE');
     await knex('spend_project_policies').update({
       google_amount: '900 EUR',
-      amount_to_write: false,
+      synced_amount: 500,
+      synced_currency: 'EUR',
     });
     expect((await projectOf(t.server)).budgetDifference).toEqual({
       google: '900 EUR',
@@ -561,14 +562,15 @@ describeWithPostgres('hard caps of the started plugin', () => {
     });
     expect((await restore()).status).toBe(202);
     const [row] = await knex('spend_project_policies');
-    expect(row.amount_to_write).toBe(true);
+    expect(row.synced_amount).toBeNull();
     expect(await projectOf(t.server)).not.toHaveProperty('budgetDifference');
     expect(
       await knex('spend_audit_log').where({ action: 'budget.amount_restore' }),
     ).toHaveLength(1);
     await knex('spend_project_policies').update({
       google_amount: '900 EUR',
-      amount_to_write: false,
+      synced_amount: 500,
+      synced_currency: 'EUR',
     });
     const noPermission = await start({
       permissions: ['gcp.spend.project.read'],

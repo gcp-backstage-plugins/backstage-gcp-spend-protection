@@ -808,6 +808,9 @@ describe('PolicyDrawer: Google holds another amount (question 10)', () => {
     expect(screen.getByText(/900 EUR/)).toHaveTextContent(
       /alerts and hard cap use/i,
     );
+    expect(screen.getByText(/900 EUR/)).toHaveTextContent(
+      /alerts raised from Google's Pub\/Sub notifications follow Google's/i,
+    );
     await userEvent.click(screen.getByRole('button', { name: /put .* back/i }));
     expect(api.restoreBudgetAmount).toHaveBeenCalledWith('demo-project-001');
     expect(await screen.findByRole('status')).toHaveTextContent(

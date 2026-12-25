@@ -420,6 +420,20 @@ describeWithPostgres('alert contacts of the plugin on PostgreSQL 16', () => {
       expect(await count()).toBe(before + 1);
     });
 
+    it('shows FinOps that the default e-mails are off, also without the configure permission (question 8)', async () => {
+      const owner = await startOwner();
+      const id = await ownedProject(owner.server);
+      await put(owner.server, id, {
+        alertContacts: ['ana@example.com'],
+        disableDefaultRecipients: true,
+      });
+      const finops = await start({}, ['gcp.spend.project.configure']);
+      const seen = await projectOf(finops.server, id);
+      expect(seen).toMatchObject({ disableDefaultRecipients: true });
+      expect(seen).not.toHaveProperty('alertContacts');
+      expect(JSON.stringify(seen)).not.toContain('ana@');
+    });
+
     it.each([
       ['no recipient', () => ({}), 'no_recipient'],
       [

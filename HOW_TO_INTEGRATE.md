@@ -121,25 +121,30 @@ gcpSpendProtection:
 ```
 
 **A project that already has a hand-made budget doing the same job** (this project **alone**, its **whole** monthly
-spend, under whatever name; a budget the plugin never recorded) gets the plugin's own budget **next to it**, and the
-plugin says so: **two budgets now send alerts**, in the project's sync state on the page, once per state in the audit
-(`budget.two_budgets`) and in the backend log, and in the shadow list before anything is written. The plugin never
-changes a budget it neither created nor adopted. Delete the one you do not want in the console. To have the hand-made one
-taken over instead, name it in `budgets.adopt` before the first sync, or later delete the plugin's and name it. A budget
-with a spend cap, another currency or another Pub/Sub topic cannot be adopted; the plugin's own budget is made next to
-it too. One case still stops: the answer of the plugin's own creation was lost and a budget of its name is there that is
-not as it was made; name it in `budgets.adopt`, or rename it.
+spend; a budget the plugin never recorded, with **nothing of the plugin**: another name, no topic of `pubsub.topic`, no
+channel the plugin created) gets the plugin's own budget **next to it**, and the plugin says so: **two budgets now send
+alerts**, in the project's sync state on the page, once per state in the audit (`budget.two_budgets`) and in the backend
+log, and in the shadow list before anything is written. The plugin never changes a budget it neither created nor
+adopted. Delete the one you do not want in the console. To have the hand-made one taken over instead, name it in
+`budgets.adopt` before the first sync, or later delete the plugin's and name it. A budget with a spend cap, another
+currency or another Pub/Sub topic cannot be adopted; the plugin's own budget is made next to it too.
 
-**A budget the plugin has recorded but cannot prove its own** (made by a version before #117, tied by a GitOps
-notification, or a database served at another address) is not that case: it may be the plugin's own, so **no second one
-is made**. The sync says `FAILED` and names the choice: `budgets.adopt` to have it written (not for a spend cap), or a
-second budget of the plugin with `budgets.allowSecond`:
+**A budget that may be the plugin's own** is not that case, so **no second one is made**: a budget the plugin recorded
+but cannot prove its own (made by a version before #117, tied by a GitOps notification, or a database served at another
+address), or an unrecorded budget of the project that carries the plugin's exact name
+(`gcp-spend-protection <project-id>`), its Pub/Sub topic or a channel it created (a lost or replaced database, a budget
+applied by Terraform from the plugin's file before a switch to `api`, a creation whose answer was lost). The sync says
+`FAILED` and names the choice: `budgets.adopt` to have it written (not for a spend cap or another topic), or a second
+budget of the plugin with `budgets.allowSecond`:
 
 ```yaml
 gcpSpendProtection:
   budgets:
     allowSecond: [<gcp-project-id>] # or true, for every project
 ```
+
+After a creation whose answer was lost and whose budget is not listed, nothing is created for 24 hours: it may be listed
+late. A creation that Google refused (no permission, invalid request) is tried again at the next retry.
 
 A budget over several projects, over the whole billing account, or on some services or labels does not stand in the way:
 the plugin makes its own, and the sync state, the audit row and the shadow list name it ("alerts may also come from
@@ -185,13 +190,13 @@ amount is still written. A spend cap added by hand: nothing is written any more.
 thresholds and topic are restored; its filter is never rewritten.
 
 **An amount changed in Google is not overwritten**, on the plugin's own budget as on an adopted one. The amount is
-written when the budget is created or adopted, when a save changes the saved amount (or its currency), and when somebody
-asks for it back; a save that leaves the amount alone does not touch Google's. Otherwise, at the next `budget-sync` run:
+written when the budget is created or adopted, when the saved amount (or its currency) is no longer the one last written,
+and when somebody asks for it back; a save that leaves it, or puts it back before the sync, does not touch Google's. Otherwise, at the next `budget-sync` run:
 
 - the page and the drawer show both amounts, the audit has `budget.amount_difference`, and
   `notifications.finopsRecipients` are mailed, once per amount found;
-- **the plugin's pacing alerts and hard cap use Backstage's amount**; Google's alert e-mails and Pub/Sub budget
-  notifications follow Google's;
+- **the plugin's pacing alerts and hard cap use Backstage's amount**; Google's alert e-mails, its Pub/Sub budget
+  notifications and the budget alerts the plugin raises from those notifications follow Google's;
 - **"Put Backstage's amount back"** (the drawer, or `POST
   /api/gcp-spend-protection/v1/projects/<gcp-project-id>/budget/restore-amount` with `gcp.spend.project.configure` and
   configure access) writes it at the next sync; saving a new amount replaces Google's too;
@@ -227,6 +232,25 @@ says `FAILED` at its next save. Once named it is an adopted budget: only the amo
 are written, so one the plugin had made itself no longer follows a change of `pubsub.topic` (change it in the console) or
 gets its name and thresholds back. The same applies to a budget recorded from a GitOps notification before a switch to
 `mutationMode: api`. An older backend instance still rewrites whole budgets: upgrade all instances together.
+
+**Upgrading, the amounts.** What was `SYNCED` is taken as written: a change made in Google since is kept and shown. A
+project whose sync was not (`PENDING` or `FAILED`) still has its saved amount to be written, so **its next successful
+sync may overwrite an amount changed in Google**: note those amounts before upgrading. Two budgets doing the same job
+are told in the audit and the log at the first `budget-sync` run, without waiting for a save.
+
+**To go back** to a version without `20261230000000_budget_amounts.js`: it does not start on a database that holds that
+migration. Stop every backend instance, then, with this version's files, undo that migration alone on the plugin's
+database, and start the older version:
+
+```sh
+npx knex migrate:down 20261230000000_budget_amounts.js --client pg --connection "$SPEND_DATABASE_URL" \
+  --migrations-directory node_modules/@gcp-backstage/backstage-plugin-gcp-spend-protection-backend/migrations \
+  --migrations-table-name spend_knex_migrations
+```
+
+The thresholds stay. What was written and the noted differences are forgotten, and the older version **writes the saved
+amount over an amount changed in Google** at the next sync of its project: save Google's amounts in Backstage first to
+keep them. Upgrading again takes what is `SYNCED` as written.
 
 ## Phase 3. IAM
 

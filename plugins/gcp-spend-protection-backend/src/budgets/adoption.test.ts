@@ -100,11 +100,15 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
     simulated?: boolean;
     /** Alert contacts on, with these channels kept from one run to the next. */
     channels?: ReturnType<typeof createSimulatedNotificationChannelsClient>;
+    gitops?: boolean;
   }
 
   async function run(over: RunOptions = {}) {
     const read = readSpendProtectionConfig({
       mode: over.mode ?? 'active',
+      ...(over.gitops
+        ? { mutationMode: 'gitops', gitops: { repository: 'platform/budgets' } }
+        : {}),
       currency: 'EUR',
       billingAccountId: ACCOUNT,
       notifications: { finopsRecipients: ['finops@example.com'] },
@@ -183,14 +187,16 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
   const recorded = async () => (await store.getPolicy(P))?.budgetResourceName;
   const writes = () => budgets.calls.filter(c => /^(create|patch)/.test(c));
 
-  it('a budget of the plugin display name it did not create is not taken over: left as it is, next to its own', async () => {
+  it('a budget of the plugin display name it did not create is not taken over, and no second one is made', async () => {
     const before = hand('theirs', { displayName: OWN_NAME });
     await save(500);
-    expect(await run()).toMatchObject({ synced: 1 });
+    expect(await run()).toMatchObject({ failed: 1 });
+    expect(writes()).toEqual([]);
     expect(read('theirs')).toEqual(before);
-    expect(await recorded()).not.toBe(nameOf('theirs'));
-    expect((await state()).lastError).toContain('theirs');
-    expect((await state()).lastError).toContain('budgets.adopt');
+    expect(await recorded()).toBeNull();
+    for (const part of ['theirs', 'budgets.adopt', 'budgets.allowSecond']) {
+      expect((await state()).lastError).toContain(part);
+    }
   });
 
   it('names budgets by their real ids, in full: neither redacted nor cut', async () => {
@@ -202,7 +208,7 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
     await save(500);
     await run();
     const { lastError } = await state();
-    for (const part of [...ids, '3 budgets now send alerts']) {
+    for (const part of [...ids, 'No second budget is made']) {
       expect(lastError).toContain(part);
     }
   });
@@ -319,7 +325,7 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
     const before = hand('cap', { displayName: OWN_NAME, spendCap: {} });
     await save(500);
     await run();
-    expect(writes()).toHaveLength(1);
+    expect(writes()).toEqual([]);
     expect(read('cap')).toEqual(before);
   });
 
@@ -929,10 +935,9 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
         },
       ],
       [
-        'on some labels, of the plugin display name',
+        'on some labels',
         () => {
           hand('beside', {
-            displayName: OWN_NAME,
             budgetFilter: {
               projects: [`projects/${P}`],
               labels: { team: ['a'] },
@@ -1138,7 +1143,6 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
   describe('a hand-made budget does not stop the plugin: it creates its own and warns (question 9)', () => {
     it.each<[string, Partial<CloudBillingBudget>]>([
       ['a budget doing the same job', {}],
-      ['one with the plugin display name', { displayName: OWN_NAME }],
       ['a spend cap budget', { spendCap: { inputState: 'CONFIGURED' } } as any],
     ])('%s is left as it is, next to the plugin budget', async (_n, over) => {
       const before = hand('theirs', over);
@@ -1230,7 +1234,7 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
       await managed(false);
       await byHand('900');
       await run();
-      await store.amountState(P, { amountToWrite: true });
+      await store.amountState(P, { written: null });
       await outbox.queueBudgetSync(P, at(clock));
       await run();
       expect((await own()).amount).toEqual(eur('500'));
@@ -1272,7 +1276,7 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
       await save(500);
       expect(await run()).toMatchObject({ failed: 1 });
       expect(budgets.budgets.size).toBe(1);
-      expect((await state()).lastError).toContain("may be the plugin's own");
+      expect((await state()).lastError).toContain('may be its own');
     });
 
     it('an adoption interrupted after its record still writes the saved amount', async () => {
@@ -1307,7 +1311,9 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
       await save(500);
       await store.setBudgetResource(P, nameOf('tied'), null);
       await run();
-      await store.amountState(P, { amountToWrite: false });
+      await store.amountState(P, {
+        written: { amount: 500, currency: 'EUR' },
+      });
       await run();
       expect(await rows('budget.amount_difference')).toEqual([]);
       expect(await store.getPolicy(P)).toMatchObject({ googleAmount: null });
@@ -1333,8 +1339,237 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
         updatedAt: at(9000),
       });
       expect(await store.getPolicy(P)).toMatchObject({ amountToWrite: true });
-      await store.amountState(P, { amountToWrite: false }, before.updatedAt);
+      await store.amountState(P, {
+        written: { amount: before.monthlyThreshold, currency: before.currency },
+      });
       expect(await store.getPolicy(P)).toMatchObject({ amountToWrite: true });
+    });
+  });
+
+  describe('no second budget beside one that may be the plugin own', () => {
+    const channels = createSimulatedNotificationChannelsClient();
+    const PLUGIN_CHANNEL = 'projects/demo-project-006/notificationChannels/77';
+
+    it.each<[string, () => Partial<CloudBillingBudget>]>([
+      ['its exact name', () => ({ displayName: OWN_NAME })],
+      [
+        'its Pub/Sub topic',
+        () => ({ notificationsRule: { pubsubTopic: TOPIC } }),
+      ],
+      [
+        'its name on only some labels',
+        () => ({
+          displayName: OWN_NAME,
+          budgetFilter: {
+            projects: [`projects/${P}`],
+            labels: { team: ['a'] },
+          },
+        }),
+      ],
+    ])('a budget with %s waits, until a choice', async (_n, over) => {
+      const before = hand('marked', over());
+      await save(500);
+      expect(await run()).toMatchObject({ failed: 1 });
+      expect(writes()).toEqual([]);
+      expect((await state()).lastError).toContain('may be its own');
+      await save(500);
+      expect(await run({ budgetsConfig: { allowSecond: [P] } })).toMatchObject({
+        synced: 1,
+      });
+      expect(creations()).toHaveLength(1);
+      expect(read('marked')).toEqual(before);
+    });
+
+    it('a budget linked to a channel the plugin created waits too', async () => {
+      channels.listEmail = async () => [
+        {
+          name: PLUGIN_CHANNEL,
+          type: 'email',
+          userLabels: { managed_by: 'gcp-spend-protection' },
+        },
+      ];
+      hand('marked', {
+        notificationsRule: {
+          monitoringNotificationChannels: [PLUGIN_CHANNEL],
+        },
+      });
+      await save(500);
+      expect(await run({ channels })).toMatchObject({ failed: 1 });
+      expect(writes()).toEqual([]);
+    });
+
+    it('a budget linked to a channel somebody else made does not wait', async () => {
+      channels.listEmail = async () => [
+        { name: PLUGIN_CHANNEL, type: 'email' },
+      ];
+      hand('theirs', {
+        notificationsRule: {
+          monitoringNotificationChannels: [PLUGIN_CHANNEL],
+        },
+      });
+      await save(500);
+      expect(await run({ channels })).toMatchObject({ synced: 1 });
+      expect(creations()).toHaveLength(1);
+    });
+
+    it('a creation whose answer was lost and is not listed yet is not made again for a day', async () => {
+      const create = budgets.create.bind(budgets);
+      budgets.create = async () => {
+        throw new GcpCoreError('UPSTREAM_UNAVAILABLE', 'answer lost');
+      };
+      await save(500);
+      await run();
+      budgets.create = create;
+      await run({ later: 7 * 60 });
+      expect(creations()).toHaveLength(0);
+      expect((await state()).lastError).toContain('not listed');
+      await run({ later: 25 * 60 });
+      expect(creations()).toHaveLength(1);
+    });
+
+    it('a creation Google refused outright is tried again at the next sync', async () => {
+      const create = budgets.create.bind(budgets);
+      budgets.create = async () => {
+        throw new GcpCoreError('FORBIDDEN', 'no permission');
+      };
+      await save(500);
+      await run();
+      budgets.create = create;
+      await run({ later: 7 * 60 });
+      expect(creations()).toHaveLength(1);
+    });
+  });
+
+  describe('the amount: a save, a sync and a hand change', () => {
+    const own = async () => budgets.budgets.get((await recorded())!)!;
+    const policy = async () => (await store.getPolicy(P))!;
+
+    it('450 then 400 before the sync leaves the amount changed in Google', async () => {
+      await save(400);
+      await run();
+      (await own()).amount = eur('900');
+      await save(450);
+      await save(400);
+      await run();
+      expect((await own()).amount).toEqual(eur('900'));
+      expect((await policy()).googleAmount).toBe('900 EUR');
+    });
+
+    it('once written, a later hand change is kept, also after a write of an existing budget', async () => {
+      await save(500);
+      await run();
+      await save(600);
+      await run();
+      expect((await own()).amount).toEqual(eur('600'));
+      (await own()).amount = eur('900');
+      await save(600);
+      await run();
+      expect((await own()).amount).toEqual(eur('900'));
+    });
+
+    it('a budget made again writes the amount and forgets the difference', async () => {
+      await save(500);
+      await run();
+      (await own()).amount = eur('900');
+      await run();
+      budgets.budgets.delete((await recorded())!);
+      await save(600);
+      await run();
+      expect(await policy()).toMatchObject({
+        googleAmount: null,
+        amountToWrite: false,
+      });
+    });
+
+    it.each(['create', 'patch'] as const)(
+      'an amount saved while the sync is in its %s is written by the next one',
+      async call => {
+        if (call === 'patch') {
+          await save(500);
+          await run();
+        }
+        const real = (budgets[call] as any).bind(budgets);
+        (budgets as any)[call] = async (...args: unknown[]) => {
+          (budgets as any)[call] = real;
+          const answer = await real(...args);
+          await save(700);
+          return answer;
+        };
+        await save(600);
+        await run();
+        expect((await policy()).amountToWrite).toBe(true);
+        await run();
+        expect((await own()).amount).toEqual(eur('700'));
+      },
+    );
+
+    it('an amount saved while a difference is being noted is written, and no difference is shown', async () => {
+      await save(500);
+      await run();
+      (await own()).amount = eur('900');
+      const get = budgets.get.bind(budgets);
+      budgets.get = async name => {
+        budgets.get = get;
+        const answer = await get(name);
+        await save(700);
+        return answer;
+      };
+      await save(500);
+      await run();
+      expect((await policy()).amountToWrite).toBe(true);
+      await run();
+      expect((await own()).amount).toEqual(eur('700'));
+      expect((await policy()).googleAmount).toBeNull();
+    });
+
+    it('two budgets that went away are not audited as a state', async () => {
+      hand('theirs');
+      await save(500);
+      await run();
+      budgets.budgets.delete(nameOf('theirs'));
+      await save(600);
+      await run();
+      expect(await rows('budget.two_budgets')).toHaveLength(1);
+    });
+
+    it.each<[string, () => Promise<RunOptions>]>([
+      [
+        'a copy of the database served elsewhere',
+        async () => ({ url: 'https://copy.example.com' }),
+      ],
+      [
+        'a budget with a spend cap',
+        async () => {
+          (await own()).spendCap = { inputState: 'CONFIGURED' } as any;
+          return {};
+        },
+      ],
+      ['mutationMode gitops', async () => ({ gitops: true })],
+    ])('no amount is compared for %s', async (_n, given) => {
+      await save(500);
+      await run();
+      const over = await given();
+      (await own()).amount = eur('900');
+      await run(over);
+      expect(await rows('budget.amount_difference')).toEqual([]);
+    });
+
+    it('two budgets are told at the first run, without a save', async () => {
+      await save(500);
+      await run();
+      await knex('spend_state').del();
+      hand('theirs');
+      await run();
+      expect(await rows('budget.two_budgets')).toMatchObject([
+        { details: { budgets: ['theirs'] } },
+      ]);
+      const listings = () =>
+        budgets.calls.filter(c => c.startsWith('list ')).length;
+      const before = listings();
+      await run();
+      expect(await rows('budget.two_budgets')).toHaveLength(1);
+      // Looked at once: later runs list nothing more for it.
+      expect(listings()).toBe(before);
     });
   });
 });
