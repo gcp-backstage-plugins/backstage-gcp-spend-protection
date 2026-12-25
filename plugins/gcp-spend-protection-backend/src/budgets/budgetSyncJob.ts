@@ -17,6 +17,7 @@ import {
   GcpCoreError,
   GitOpsChangeResult,
   isGcpCoreError,
+  redactText,
 } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import {
   AuditLog,
@@ -1050,20 +1051,73 @@ async function previewWrite(
   }; kept: ${kept.join(', ')}${beside}`;
 }
 
+const quotes = (text: string, addresses: readonly string[]) => {
+  const lower = text.toLowerCase();
+  return addresses.some(a => lower.includes(a.toLowerCase()));
+};
+
 /**
- * gcp-core could not delete the branch it created, and its message names it. An error filter replaces a run of 32
- * characters or more, which `gcp-spend/<project id>-<epoch ms>` is, with `<redacted>` (#119): the prefix and the
- * project are told apart instead, so that the audit row, the log and the page all say where to look. Any other error is
- * returned as it is.
+ * gcp-core could not delete the branch it may have created, and its message names it. An error filter replaces a run of
+ * 32 characters or more, which `gcp-spend/<project id>-<epoch ms>` is, with `<redacted>` (#119): the repository, the
+ * prefix and the project are told apart instead, then the cause, so that the audit row, the log and the page all say
+ * what happened and where to look. The cause comes last: the filter also cuts a long message. A cause that quotes an
+ * alert contact is left out. Any other error is returned as it is.
  */
-function branchLeft(error: unknown, projectId: string): unknown {
+function branchLeft(
+  error: unknown,
+  repository: string,
+  projectId: string,
+  addresses: readonly string[],
+): unknown {
   if (!isGcpCoreError(error) || error.details?.branchLeft === undefined) {
     return error;
   }
+  // What gcp-core adds after the provider's own message.
+  const added = error.message.lastIndexOf('; branch ');
+  let cause = added < 0 ? '' : error.message.slice(0, added);
+  if (quotes(cause, addresses)) cause = 'left out (it quotes an alert contact)';
+  // A long repository path is such a run too: its segments are then told apart.
+  const shown =
+    redactText(repository) === repository
+      ? repository
+      : repository.split('/').join(' / ');
   return new GcpCoreError(
     error.code,
-    `the GitOps provider failed and left a branch: look for it, and maybe its change request, under the prefix ${BRANCH_PREFIX} for project ${projectId}`,
+    `the GitOps provider may have left a branch in ${shown}: look for it, and maybe its change request, under the prefix ${BRANCH_PREFIX} for project ${projectId}${
+      cause ? `. Cause: ${cause}` : ''
+    }`,
     { reason: 'branch-left', projectId },
+  );
+}
+
+/**
+ * The addresses of the project's budget file: those typed in `gitops` mode, of a domain accepted now. Nothing is
+ * accepted while `alerts.contacts.allowedDomains` is empty.
+ */
+async function contactsForGit(
+  deps: RunDeps,
+  projectId: string,
+): Promise<string[]> {
+  const settings = deps.config.alerts.contacts;
+  if (!settings?.writeToGit) return [];
+  const stored = await deps.contacts.get(projectId);
+  if (!stored?.inGit) return [];
+  const domains = settings.allowedDomains;
+  return stored.emails
+    .filter(e => checkAlertContacts([e], domains).ok)
+    .slice(0, MAX_ALERT_CHANNELS);
+}
+
+/** A provider may quote the file it refused: an error that names a contact keeps its code only. */
+function withoutContacts(
+  error: unknown,
+  addresses: readonly string[],
+): unknown {
+  if (!isGcpCoreError(error)) return error;
+  if (!quotes(error.message, addresses)) return error;
+  return new GcpCoreError(
+    error.code,
+    'the GitOps provider refused the change; its message quotes an alert contact and is left out',
   );
 }
 
@@ -1083,6 +1137,7 @@ async function syncGitOps(
         'CONFIG_INVALID: gcpSpendProtection.gitops.repository is required in gitops mode',
     };
   }
+  let alertContacts: string[] = [];
   try {
     if (row.changeRequest) {
       // Whether the request was opened for the latest save, from the save it records (the status may be FAILED
@@ -1120,7 +1175,8 @@ async function syncGitOps(
       };
     }
     const path = budgetPath(pathTemplate, target.projectId);
-    const content = stableJson(buildBudgetFile(target));
+    alertContacts = await contactsForGit(deps, target.projectId);
+    const content = stableJson(buildBudgetFile({ ...target, alertContacts }));
     const result = await shadowWriteKeepingWrites({
       onAuditFailure: () => {
         deps.auditFailures.n++;
@@ -1131,7 +1187,15 @@ async function syncGitOps(
       target: target.projectId,
       actor: ACTOR,
       audit: deps.audit,
-      details: { amount: target.amount, currency: target.currency, path },
+      // Counted, never named.
+      details: {
+        amount: target.amount,
+        currency: target.currency,
+        path,
+        ...(alertContacts.length
+          ? { alertContacts: alertContacts.length }
+          : {}),
+      },
       write: async () => {
         try {
           return await deps.gitops.openChangeRequest({
@@ -1154,7 +1218,12 @@ async function syncGitOps(
           // gcp-core audits the provider's write in its own log (`gcpcore.gitops.change_request.open`, overrides.audit)
           // and throws AuditAfterWriteError when that row fails after the request was opened: the request exists,
           // so it is kept (never opened twice) and the missing row is counted like this plugin's own.
-          if (!isAuditAfterWriteError(e)) throw branchLeft(e, target.projectId);
+          if (!isAuditAfterWriteError(e)) {
+            throw withoutContacts(
+              branchLeft(e, repository, target.projectId, alertContacts),
+              alertContacts,
+            );
+          }
           deps.logger.error(
             `gcp-core audit row of the change request of ${target.projectId} not written after it was opened`,
           );
@@ -1172,6 +1241,9 @@ async function syncGitOps(
     return { status: 'SYNCED' }; // no_change: the file already holds this budget
   } catch (e) {
     // Provider down or refused: the project fails in this run and is retried with a growing delay (issue #16).
-    return { status: 'FAILED', error: errorSummary(e) };
+    return {
+      status: 'FAILED',
+      error: errorSummary(withoutContacts(e, alertContacts)),
+    };
   }
 }

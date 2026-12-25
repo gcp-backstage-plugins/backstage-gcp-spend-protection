@@ -190,6 +190,53 @@ describe('budget file (gitops mode)', () => {
     ).toBe(false);
   });
 
+  it('carries the alert contacts when there are some, and none otherwise (#99)', () => {
+    const target = {
+      projectId: 'demo-project-001',
+      amount: 1,
+      currency: 'EUR',
+    };
+    const file = buildBudgetFile({
+      ...target,
+      alertContacts: ['a@example.com', 'b@example.com'],
+    });
+    expect(file.alertContacts).toEqual(['a@example.com', 'b@example.com']);
+    expect(budgetFileSchema.safeParse(file).success).toBe(true);
+    expect(buildBudgetFile(target)).not.toHaveProperty('alertContacts');
+    expect(
+      buildBudgetFile({ ...target, alertContacts: [] }),
+    ).not.toHaveProperty('alertContacts');
+  });
+
+  it.each([
+    ['none in an empty list', []],
+    ['six', [1, 2, 3, 4, 5, 6].map(i => `a${i}@example.com`)],
+    ['the same twice', ['a@example.com', 'a@example.com']],
+    ['something that is no address', ['a']],
+  ])('refuses as alert contacts %s', (_name, alertContacts) => {
+    const file = buildBudgetFile({
+      projectId: 'demo-project-001',
+      amount: 1,
+      currency: 'EUR',
+    });
+    expect(budgetFileSchema.safeParse({ ...file, alertContacts }).success).toBe(
+      false,
+    );
+  });
+
+  it('does not accept a cap mode or margin, which nothing writes yet (#96)', () => {
+    const file = buildBudgetFile({
+      projectId: 'demo-project-001',
+      amount: 1,
+      currency: 'EUR',
+    });
+    for (const extra of [{ capMode: 'HARD' }, { hardCapMarginPct: 20 }]) {
+      expect(budgetFileSchema.safeParse({ ...file, ...extra }).success).toBe(
+        false,
+      );
+    }
+  });
+
   it('places the file with the configured template, refusing a project id that is not one', () => {
     expect(
       budgetPath('gcp-spend-budgets/{projectId}.json', 'demo-project-001'),
@@ -214,6 +261,14 @@ describe('generateContractSchemas', () => {
     expect(schema.required).toEqual(
       expect.arrayContaining(['schemaVersion', 'projectId', 'amount']),
     );
+    expect(schema.properties.schemaVersion.const).toBe(1);
+    expect(schema.properties.alertContacts).toMatchObject({
+      type: 'array',
+      minItems: 1,
+      maxItems: 5,
+      uniqueItems: true,
+    });
+    expect(schema.required).not.toContain('alertContacts');
     expect(generateContractSchemas()).toEqual(files);
   });
 });
