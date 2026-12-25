@@ -100,7 +100,10 @@ describe('a lift and the operations', () => {
     const { google, rows, enforce, lift } = setup();
     google.addVm(PROJECT, 'web');
     await lift();
+    const asked = jest.spyOn(google.http, 'request');
     expect((await enforce()).error).toMatch(/lift of this cap was asked/);
+    // Not even listed.
+    expect(asked).not.toHaveBeenCalled();
     expect(rows.size).toBe(0);
     expect(google.calls).toEqual([]);
   });
