@@ -121,18 +121,20 @@ gcpSpendProtection:
 ```
 
 **A project that already has a hand-made budget doing the same job** (this project **alone**, its **whole** monthly
-spend; a budget the plugin never recorded, with **nothing of the plugin**: another name, no topic of `pubsub.topic`, no
-channel the plugin created) gets the plugin's own budget **next to it**, and the plugin says so: **two budgets now send
+spend; a budget the plugin never recorded, with **nothing of the plugin**: another name and no channel the plugin
+created, whatever its Pub/Sub topic, `pubsub.topic` included) gets the plugin's own budget **next to it**, and the plugin says so: **two budgets now send
 alerts**, in the project's sync state on the page, once per state in the audit (`budget.two_budgets`) and in the backend
 log, and in the shadow list before anything is written. The plugin never changes a budget it neither created nor
 adopted. Delete the one you do not want in the console. To have the hand-made one taken over instead, name it in
 `budgets.adopt` before the first sync, or later delete the plugin's and name it. A budget with a spend cap, another
-currency or another Pub/Sub topic cannot be adopted; the plugin's own budget is made next to it too.
+currency or another Pub/Sub topic cannot be adopted; the plugin's own budget is made next to it too. A hand-made
+budget added later is told at the next `budget-sync` run, in the audit and the log (when gcp-core gives the project's
+number, or no budget filtered on a number needs it).
 
 **A budget that may be the plugin's own** is not that case, so **no second one is made**: a budget the plugin recorded
 but cannot prove its own (made by a version before #117, tied by a GitOps notification, or a database served at another
 address), or an unrecorded budget of the project that carries the plugin's exact name
-(`gcp-spend-protection <project-id>`), its Pub/Sub topic or a channel it created (a lost or replaced database, a budget
+(`gcp-spend-protection <project-id>`) or a channel it created (a lost or replaced database, a budget
 applied by Terraform from the plugin's file before a switch to `api`, a creation whose answer was lost). The sync says
 `FAILED` and names the choice: `budgets.adopt` to have it written (not for a spend cap or another topic), or a second
 budget of the plugin with `budgets.allowSecond`:
@@ -144,7 +146,8 @@ gcpSpendProtection:
 ```
 
 After a creation whose answer was lost and whose budget is not listed, nothing is created for 24 hours: it may be listed
-late. A creation that Google refused (no permission, invalid request) is tried again at the next retry.
+late; `budgets.adopt`, once the console shows the budget, or `budgets.allowSecond` end the wait sooner. A sync that
+waits for one of these choices is mailed to `notifications.finopsRecipients`, once per reason. A creation that Google refused (no permission, invalid request) is tried again at the next retry.
 
 A budget over several projects, over the whole billing account, or on some services or labels does not stand in the way:
 the plugin makes its own, and the sync state, the audit row and the shadow list name it ("alerts may also come from
@@ -386,7 +389,8 @@ Whoever may save the project's policy (`gcp.spend.project.configure`) may use bo
   with the reason, and they are disabled again at a retry once a channel works. A budget or a Monitoring that cannot be
   read is `FAILED`, never `SYNCED`. Between a change made outside the plugin and the next run
   (`budgetSync.scheduleCron`) the budget and its state still read as before. The check costs one listing of the
-  channels and one of each billing account's budgets per run.
+  channels and one of each billing account's budgets per run. A project that cannot be read or checked is said in the
+  log with its id, and the run goes on with the others.
 - **What the plugin cannot see or write.** A mailbox that bounces or is not read looks like a working channel. In
   shadow mode (a difference is only logged), with `mutationMode: gitops`, or with the backend stopped, the budget is
   not written: save every project with `disableDefaultRecipients: false` and let it sync **before** switching to any of

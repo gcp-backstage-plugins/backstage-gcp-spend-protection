@@ -30,6 +30,8 @@ import {
 import {
   billingAccountIdOf,
   budgetFieldsToWrite,
+  budgetIsOwnedBy,
+  budgetOwnership,
   budgetPath,
   budgetReadingProblems,
   BudgetTarget,
@@ -55,9 +57,9 @@ import { shadowWriteKeepingWrites } from '../util/shadowWriteKeepingWrites';
 import {
   alsoAlerting,
   budgetId,
+  BudgetChoice,
   BudgetRefusal,
   decideBudget,
-  doesTheSameJob,
   describeWrite,
   refusalText,
   refuse,
@@ -208,7 +210,13 @@ export async function runBudgetSync(
       let outcome: BudgetSyncOutcome;
       try {
         outcome = await syncOne(run, row, shadow);
+        if (outcome.status === 'SYNCED' || outcome.status === 'SHADOW') {
+          await forgetWait(run, row.projectId);
+        }
       } catch (e) {
+        if (e instanceof BudgetChoice) {
+          await noteWait(run, row.projectId, e.message);
+        }
         outcome = {
           status: 'FAILED',
           error:
@@ -357,6 +365,12 @@ async function checkRecipients(deps: RunDeps, shadow: boolean): Promise<void> {
     );
     return undefined;
   };
+  const unchecked = (projectId: string, e: unknown) =>
+    deps.logger.warn(
+      `${BUDGET_SYNC_JOB}: ${projectId}: alert recipients not checked, retried next run: ${errorSummary(
+        e,
+      )}`,
+    );
   try {
     const candidates = [];
     for (const contacts of await deps.contacts.list()) {
@@ -364,11 +378,15 @@ async function checkRecipients(deps: RunDeps, shadow: boolean): Promise<void> {
       if (!emails.length && !channelRefs.length && !defaultsOffChannels) {
         continue;
       }
-      const policy = await deps.store.getPolicy(contacts.projectId);
-      const budget = policy?.budgetResourceName ?? undefined;
-      // Without a recorded budget there is nothing to compare: the save that asked is still queued.
-      if (policy && (budget || defaultsOffChannels)) {
-        candidates.push({ contacts, budget });
+      try {
+        const policy = await deps.store.getPolicy(contacts.projectId);
+        const budget = policy?.budgetResourceName ?? undefined;
+        // Without a recorded budget there is nothing to compare: the save that asked is still queued.
+        if (policy && (budget || defaultsOffChannels)) {
+          candidates.push({ contacts, budget });
+        }
+      } catch (e) {
+        unchecked(contacts.projectId, e);
       }
     }
     if (candidates.length === 0) return;
@@ -403,56 +421,60 @@ async function checkRecipients(deps: RunDeps, shadow: boolean): Promise<void> {
     );
     for (const { contacts, budget: name } of candidates) {
       const { projectId, emails, channelRefs, defaultsOffChannels } = contacts;
-      // Switched off: only the default recipients are left to give back.
-      let differs = !!defaultsOffChannels;
-      let silent = differs;
-      if (project) {
-        const found = name && view ? await budgetNamed(name) : undefined;
-        if (!view || !found?.read || !found.budget) {
-          differs = true;
-        } else {
-          const rule = found.budget.notificationsRule;
-          const linked = new Set(
-            (rule?.monitoringNotificationChannels ?? []).map(
-              notificationChannelId,
-            ),
-          );
-          const wanted = view.wanted(emails, channelRefs);
-          differs = wanted.absent || wanted.ids.some(id => !linked.has(id));
-          const turnedOff =
-            !!rule?.disableDefaultIamRecipients &&
-            !rule.enableProjectLevelRecipients &&
-            ![...linked].some(id => view.working.has(id));
-          // Queued whatever its state only when the sync would turn them back on (`planChannels`); what is
-          // someone else's to decide is said once, then retried with the usual delay.
-          let restorable = turnedOff && !!defaultsOffChannels;
-          if (turnedOff && !defaultsOffChannels) {
-            const proof = await deps.store.budgetCreation(projectId);
-            restorable =
-              !!proof &&
-              proof.name === name &&
-              !proof.adopted &&
-              [...linked].every(id => view.all.has(id));
+      try {
+        // Switched off: only the default recipients are left to give back.
+        let differs = !!defaultsOffChannels;
+        let silent = differs;
+        if (project) {
+          const found = name && view ? await budgetNamed(name) : undefined;
+          if (!view || !found?.read || !found.budget) {
+            differs = true;
+          } else {
+            const rule = found.budget.notificationsRule;
+            const linked = new Set(
+              (rule?.monitoringNotificationChannels ?? []).map(
+                notificationChannelId,
+              ),
+            );
+            const wanted = view.wanted(emails, channelRefs);
+            differs = wanted.absent || wanted.ids.some(id => !linked.has(id));
+            const turnedOff =
+              !!rule?.disableDefaultIamRecipients &&
+              !rule.enableProjectLevelRecipients &&
+              ![...linked].some(id => view.working.has(id));
+            // Queued whatever its state only when the sync would turn them back on (`planChannels`); what is
+            // someone else's to decide is said once, then retried with the usual delay.
+            let restorable = turnedOff && !!defaultsOffChannels;
+            if (turnedOff && !defaultsOffChannels) {
+              const proof = await deps.store.budgetCreation(projectId);
+              restorable =
+                !!proof &&
+                proof.name === name &&
+                !proof.adopted &&
+                [...linked].every(id => view.all.has(id));
+            }
+            differs ||= turnedOff;
+            silent =
+              restorable ||
+              (!!defaultsOffChannels &&
+                !defaultsOffChannels.some(n =>
+                  view.working.has(notificationChannelId(n)),
+                ));
           }
-          differs ||= turnedOff;
-          silent =
-            restorable ||
-            (!!defaultsOffChannels &&
-              !defaultsOffChannels.some(n =>
-                view.working.has(notificationChannelId(n)),
-              ));
         }
-      }
-      if (!differs && !silent) continue;
-      if (shadow) {
-        deps.logger.warn(
-          `${BUDGET_SYNC_JOB}: ${projectId}: the budget could not be verified to carry the alert recipients wanted (shadow mode: nothing written)`,
-        );
-        continue;
-      }
-      const status = states.get(projectId);
-      if (silent || (status !== 'PENDING' && status !== 'FAILED')) {
-        await deps.outbox.queueBudgetSync(projectId, deps.now());
+        if (!differs && !silent) continue;
+        if (shadow) {
+          deps.logger.warn(
+            `${BUDGET_SYNC_JOB}: ${projectId}: the budget could not be verified to carry the alert recipients wanted (shadow mode: nothing written)`,
+          );
+          continue;
+        }
+        const status = states.get(projectId);
+        if (silent || (status !== 'PENDING' && status !== 'FAILED')) {
+          await deps.outbox.queueBudgetSync(projectId, deps.now());
+        }
+      } catch (e) {
+        unchecked(projectId, e);
       }
     }
   } catch (e) {
@@ -756,6 +778,9 @@ async function syncApi(
       plan = `${source}${await previewWrite(deps, target, desired, decision)}`;
     } catch (e) {
       if (!(e instanceof BudgetRefusal)) throw e;
+      if (e instanceof BudgetChoice) {
+        await noteWait(deps, target.projectId, e.message);
+      }
       const why = `${source}${e.message}`;
       await deps.audit.append({
         actor: ACTOR,
@@ -1012,6 +1037,44 @@ const amountText = (budget: CloudBillingBudget) => {
   return `${Number(m.units ?? 0) + (m.nanos ?? 0) / 1e9} ${m.currencyCode}`;
 };
 
+const waitKey = (projectId: string) => `budget.wait:${projectId}`;
+
+/** A sync that waits for a choice is mailed to FinOps, once per reason. */
+async function noteWait(
+  deps: RunDeps,
+  projectId: string,
+  why: string,
+): Promise<void> {
+  const to = deps.config.notifications.finopsRecipients;
+  if (!deps.notifications || !to.length) return;
+  try {
+    if ((await deps.store.getState(waitKey(projectId))) === why) return;
+    const sent = await deps.notifications.send({
+      to,
+      subject: `Budget of ${projectId} waits for a choice`,
+      text: `${projectId}: ${why}`,
+      topic: 'spend.budget',
+      severity: 'normal',
+    });
+    if (sent.status === 'failed') {
+      deps.logger.warn(`${projectId}: budget wait not mailed`);
+      return;
+    }
+    await deps.store.setState(waitKey(projectId), why, deps.now());
+  } catch (e) {
+    deps.logger.warn(
+      `${projectId}: budget wait not mailed: ${errorSummary(e)}`,
+    );
+  }
+}
+
+/** A later wait of a synced project is news again. */
+async function forgetWait(deps: RunDeps, projectId: string): Promise<void> {
+  if (await deps.store.getState(waitKey(projectId))) {
+    await deps.store.setState(waitKey(projectId), '', deps.now());
+  }
+}
+
 /** Said once per state in the audit and the log: more than one budget alerts for the project. */
 async function noteDoubles(
   deps: RunDeps,
@@ -1085,83 +1148,113 @@ async function noteDifference(
 }
 
 /**
- * A project never looked at (the first run after an upgrade): other budgets doing the same job are told now, not only
- * after its next save.
+ * Other budgets doing the same job as the plugin's, from the listing of its account: one made by hand later is told at
+ * the next run. A budget filtered on a project number is matched by the number the plugin's own budget filters on, or
+ * gcp-core's.
  */
 async function lookForDoubles(
   deps: RunDeps,
   projectId: string,
-  own: string,
+  own: CloudBillingBudget,
   currency: string,
+  listing: Iterable<CloudBillingBudget>,
   shadow: boolean,
 ): Promise<void> {
-  if (await deps.store.getState(`budget.doubles:${projectId}`)) return;
-  const account = billingAccountIdOf(own)!;
-  const listed = await deps.budgets.listForScope(
-    account,
-    `projects/${projectId}`,
+  const filtered = own.budgetFilter?.projects?.[0]?.replace('projects/', '');
+  const number =
+    filtered && /^\d+$/.test(filtered)
+      ? filtered
+      : (await deps.lookupProject(projectId))?.projectNumber;
+  const owner = {
+    billingAccountId: billingAccountIdOf(own.name!)!,
+    projectId,
+    projectNumber: number,
+  };
+  const currencyOf = (b: CloudBillingBudget) =>
+    b.amount?.specifiedAmount?.currencyCode ?? currency;
+  const beside = [...listing].filter(
+    b => b.name !== own.name && !budgetReadingProblems(b, currencyOf(b)).length,
   );
-  const owner = { billingAccountId: account, projectId };
+  // Without the number, a budget on a number may or may not be this project's: nothing is said.
+  if (beside.some(b => budgetOwnership(b, owner) === 'unknown')) return;
   await noteDoubles(
     deps,
     projectId,
-    listed
-      .filter(b => b.name !== own && doesTheSameJob(b, owner, currency))
-      .map(budgetId),
+    beside.filter(b => budgetIsOwnedBy(b, owner)).map(budgetId),
     shadow,
   );
 }
 
 /**
- * Nothing saves a project when its budget's amount is changed by hand: each run compares, for the budgets the plugin
- * created or adopted, what Google holds with the saved amount. A read only, so shadow mode does it too.
+ * Nothing saves a project when its budget's amount is changed by hand, or a budget is added beside it: each run looks,
+ * for the budgets the plugin created or adopted, at what Google holds. A read only, so shadow mode does it too. A
+ * failure is told and concerns its project only.
  */
 async function checkAmounts(deps: RunDeps, shadow: boolean): Promise<void> {
   if (deps.config.mutationMode !== 'api') return;
-  const installation = async () =>
-    installationOf(
+  const failed = (what: string, e: unknown) =>
+    deps.logger.warn(
+      `${BUDGET_SYNC_JOB}: ${what}${
+        shadow ? ' (shadow mode)' : ''
+      }, retried next run: ${errorSummary(e)}`,
+    );
+  let policies: ProjectPolicy[];
+  let label: string;
+  try {
+    policies = await deps.store.listPolicies();
+    label = installationOf(
       await deps.channelRecords.installationSecret(),
       deps.installationUrl,
     ).label;
-  try {
-    const listings = new Map<string, Map<string, CloudBillingBudget>>();
-    let label: string | undefined;
-    for (const policy of await deps.store.listPolicies()) {
+  } catch (e) {
+    failed('budget amounts not compared', e);
+    return;
+  }
+  // Asked once per account and run, a refusal included: each project of the account is told.
+  const listings = new Map<string, Promise<Map<string, CloudBillingBudget>>>();
+  const listingOf = (account: string) => {
+    let listing = listings.get(account);
+    if (!listing) {
+      listing = deps.budgets
+        .listAll(account)
+        .then(listed => new Map(listed.map(b => [b.name!, b])));
+      listings.set(account, listing);
+    }
+    return listing;
+  };
+  for (const policy of policies) {
+    const { projectId, currency } = policy;
+    try {
       const name = policy.budgetResourceName;
       const account = name && billingAccountIdOf(name);
-      if (!name || !account || !policy.currency) continue;
-      const proof = await deps.store.budgetCreation(policy.projectId);
-      label ??= await installation();
+      if (!name || !account || !currency) continue;
+      const proof = await deps.store.budgetCreation(projectId);
       if (proof?.name !== name || proof.installation !== label) continue;
-      await lookForDoubles(
-        deps,
-        policy.projectId,
-        name,
-        policy.currency,
-        shadow,
-      );
-      // A save or a request not synced yet: the sync says what happens.
-      if (policy.amountToWrite) continue;
-      let listing = listings.get(account);
-      if (!listing) {
-        const listed = await deps.budgets.listAll(account);
-        listing = new Map(listed.map(b => [b.name!, b]));
-        listings.set(account, listing);
-      }
+      const listing = await listingOf(account);
       const budget = listing.get(name);
       // Gone, capped or measuring something else: the sync says it, and its amount is not one to write.
-      if (
-        !budget ||
-        budget.spendCap ||
-        budgetReadingProblems(budget, policy.currency).length
-      ) {
-        continue;
+      const readable =
+        budget &&
+        !budget.spendCap &&
+        !budgetReadingProblems(budget, currency).length;
+      if (budget) {
+        // Its own failure leaves the amount to be compared.
+        await lookForDoubles(
+          deps,
+          projectId,
+          budget,
+          currency,
+          listing.values(),
+          shadow,
+        ).catch(e => failed(`${projectId}: budgets beside not looked at`, e));
       }
+      // A save or a request not synced yet: the sync says what happens.
+      if (!readable || policy.amountToWrite) continue;
       const fields = budgetFieldsToWrite(
         buildBudget({
-          projectId: policy.projectId,
+          projectId,
           amount: policy.monthlyThreshold,
-          currency: policy.currency,
+          currency,
         }),
         budget,
         { created: false },
@@ -1169,15 +1262,11 @@ async function checkAmounts(deps: RunDeps, shadow: boolean): Promise<void> {
       if (fields.includes('amount')) {
         await noteDifference(deps, policy, budget);
       } else if (policy.googleAmount) {
-        await deps.store.amountState(policy.projectId, { googleAmount: null });
+        await deps.store.amountState(projectId, { googleAmount: null });
       }
+    } catch (e) {
+      failed(`${projectId}: budget amount not compared`, e);
     }
-  } catch (e) {
-    deps.logger.warn(
-      `${BUDGET_SYNC_JOB}: budget amounts not compared${
-        shadow ? ' (shadow mode)' : ''
-      }, retried next run: ${errorSummary(e)}`,
-    );
   }
 }
 

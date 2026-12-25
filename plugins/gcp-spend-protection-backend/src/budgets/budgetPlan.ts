@@ -78,6 +78,16 @@ export const refuse = (why: string): never => {
   throw new BudgetRefusal(`${why}. Nothing is written`);
 };
 
+/** A sync that waits for somebody to choose (`budgets.adopt`, `budgets.allowSecond`): FinOps is mailed. */
+export class BudgetChoice extends BudgetRefusal {}
+
+const waitForChoice = (
+  why: string,
+  code: GcpCoreError['code'] = 'CONFLICT',
+): never => {
+  throw new BudgetChoice(`${why}. Nothing is written`, code);
+};
+
 /** Not a refusal for good: something needed to decide cannot be read now; asked again at the next sync. */
 const cannotTell = (why: string): never => {
   throw new BudgetRefusal(
@@ -119,7 +129,7 @@ const isTheCreation = (
   b.notificationsRule?.pubsubTopic === body.notificationsRule?.pubsubTopic;
 
 /** Whether a listed budget measures what the plugin's would: the whole monthly spend of this project alone. */
-export const doesTheSameJob = (
+const doesTheSameJob = (
   b: CloudBillingBudget,
   owner: Parameters<typeof budgetIsOwnedBy>[1],
   currency: string,
@@ -257,7 +267,7 @@ export async function decideBudget(
       const second =
         'add the project to gcpSpendProtection.budgets.allowSecond for a second budget of the plugin';
       // Naming a spend cap budget would not get it written: not suggested.
-      refuse(
+      waitForChoice(
         current.spendCap
           ? `budget ${budgetId(
               current,
@@ -341,11 +351,10 @@ export async function decideBudget(
   const channels = ofProject.length
     ? await input.pluginChannels?.()
     : undefined;
-  const topic = desired.notificationsRule?.pubsubTopic;
+  // Not its Pub/Sub topic: budgets made by hand may publish to the same one.
   const marked = ofProject.filter(
     b =>
       b.displayName === desired.displayName ||
-      (!!topic && b.notificationsRule?.pubsubTopic === topic) ||
       !!b.notificationsRule?.monitoringNotificationChannels?.some(n =>
         channels?.has(notificationChannelId(n)),
       ),
@@ -360,12 +369,12 @@ export async function decideBudget(
           budgetReadingProblems(b, currency).length === 0 &&
           !topicDiffers(desired, b),
       );
-      refuse(
+      waitForChoice(
         `budget(s) ${marked
           .map(budgetId)
           .join(
             ', ',
-          )} carry the plugin's name, topic or channel and may be its own. No second budget is made: ${
+          )} carry the plugin's name or channel and may be its own. No second budget is made: ${
           adoptable.length
             ? `name it in gcpSpendProtection.budgets.adopt, or ${second}`
             : second
@@ -377,8 +386,9 @@ export async function decideBudget(
       !proof.name &&
       input.now.getTime() - (proof.at?.getTime() ?? 0) < UNCONFIRMED_MS
     ) {
-      cannotTell(
-        `an earlier creation was not confirmed and its budget is not listed: ${second}, or wait a day`,
+      waitForChoice(
+        `an earlier creation was not confirmed and its budget is not listed: name it in gcpSpendProtection.budgets.adopt once the console shows it, ${second}, or wait a day`,
+        'UPSTREAM_UNAVAILABLE',
       );
     }
   }

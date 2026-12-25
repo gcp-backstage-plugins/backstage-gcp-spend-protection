@@ -34,7 +34,8 @@ gcpSpendProtection:
   #   adopt:
   #     - projectId: <gcp-project-id>
   #       budget: billingAccounts/<billing-account-id>/budgets/<budget-id>
-  #   # A recorded budget with no proof that this installation created it gets no second one unless named here (or true).
+  #   # A budget that may be the plugin's own (recorded without proof that this installation created it, or carrying the
+  #   # plugin's name or one of its channels) gets no second one unless the project is named here (or true).
   #   allowSecond: [<gcp-project-id>]
   budgetSync:
     scheduleCron: '*/10 * * * *'

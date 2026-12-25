@@ -45,6 +45,7 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
   let audit: ReturnType<typeof createInMemoryAuditLog>;
   let mail: ReturnType<typeof createSimulatedNotificationProvider>;
   let clock = 0;
+  let logger = mockServices.logger.mock();
 
   beforeAll(async () => {
     ({ knex, drop } = await createTestDatabase());
@@ -63,6 +64,7 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
     budgets = createSimulatedBudgetsClient();
     audit = createInMemoryAuditLog();
     mail = createSimulatedNotificationProvider();
+    logger = mockServices.logger.mock();
     if (await knex.schema.hasTable('spend_state')) {
       await knex('spend_state').del();
     }
@@ -150,7 +152,7 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
       notifications: mail,
       coreShadowMode: false,
       lookupProject: over.lookup ?? (async () => undefined),
-      logger: mockServices.logger.mock(),
+      logger,
       now: () => now,
     });
   }
@@ -1353,10 +1355,6 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
     it.each<[string, () => Partial<CloudBillingBudget>]>([
       ['its exact name', () => ({ displayName: OWN_NAME })],
       [
-        'its Pub/Sub topic',
-        () => ({ notificationsRule: { pubsubTopic: TOPIC } }),
-      ],
-      [
         'its name on only some labels',
         () => ({
           displayName: OWN_NAME,
@@ -1426,6 +1424,67 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
       await run({ later: 25 * 60 });
       expect(creations()).toHaveLength(1);
     });
+
+    it('a budget made by hand on the plugin topic gets the second budget and the warning (question 9)', async () => {
+      const before = hand('theirs', {
+        notificationsRule: { pubsubTopic: TOPIC },
+      });
+      await save(500);
+      expect(await run()).toMatchObject({ synced: 1 });
+      expect(creations()).toHaveLength(1);
+      expect(await rows('budget.two_budgets')).toHaveLength(1);
+      expect(read('theirs')).toEqual(before);
+    });
+
+    it('a wait for a choice is mailed to FinOps once, with adopt as a way out', async () => {
+      const create = budgets.create.bind(budgets);
+      budgets.create = async () => {
+        throw new GcpCoreError('UPSTREAM_UNAVAILABLE', 'answer lost');
+      };
+      await save(500);
+      await run();
+      budgets.create = create;
+      await run({ later: 7 * 60 });
+      await run({ later: 7 * 60 });
+      expect(mail.outbox).toHaveLength(1);
+      expect(mail.outbox[0].to).toEqual(['finops@example.com']);
+      for (const part of [P, 'budgets.adopt', 'budgets.allowSecond']) {
+        expect(mail.outbox[0].text).toContain(part);
+      }
+    });
+
+    it('the wait of a recorded budget without proof is mailed', async () => {
+      hand('tied');
+      await save(500);
+      await store.setBudgetResource(P, nameOf('tied'), null);
+      await run();
+      expect(mail.outbox).toHaveLength(1);
+      expect(mail.outbox[0].text).toContain('budgets.adopt');
+    });
+
+    it.each(['active', 'shadow'])(
+      'the wait beside a marked budget is mailed too, and again after it came back (%s)',
+      async mode => {
+        hand('marked', { displayName: OWN_NAME });
+        await save(500);
+        await run({ mode });
+        await save(500);
+        await run({ mode });
+        expect(mail.outbox).toHaveLength(1);
+        budgets.budgets.delete(nameOf('marked'));
+        await save(500);
+        await run({ mode });
+        budgets.budgets.clear();
+        await knex('spend_budget_creations').del();
+        await knex('spend_project_policies').update({
+          budget_resource_name: null,
+        });
+        hand('marked', { displayName: OWN_NAME });
+        await save(500);
+        await run({ mode });
+        expect(mail.outbox).toHaveLength(2);
+      },
+    );
 
     it('a creation Google refused outright is tried again at the next sync', async () => {
       const create = budgets.create.bind(budgets);
@@ -1554,22 +1613,213 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
       expect(await rows('budget.amount_difference')).toEqual([]);
     });
 
-    it('two budgets are told at the first run, without a save', async () => {
+    const told = async () =>
+      (await rows('budget.two_budgets')).map(r => r.details);
+    const warned = () =>
+      logger.warn.mock.calls.filter(c => /two budgets/i.test(String(c[0])));
+
+    it('a budget made by hand added later is told at the next run, once, without a save or another listing', async () => {
       await save(500);
       await run();
-      await knex('spend_state').del();
+      await run();
+      expect(await told()).toEqual([]);
+      expect(warned()).toEqual([]);
+      hand('theirs');
+      const scoped = () =>
+        budgets.calls.filter(c => c.startsWith('list ')).length;
+      const before = scoped();
+      await run();
+      expect(await told()).toEqual([{ budgets: ['theirs'] }]);
+      expect(String(warned()[0]?.[0])).toContain('theirs');
+      expect(warned()).toHaveLength(1);
+      await run();
+      expect(await told()).toHaveLength(1);
+      expect(scoped()).toBe(before);
+      budgets.budgets.delete(nameOf('theirs'));
+      await run();
       hand('theirs');
       await run();
-      expect(await rows('budget.two_budgets')).toMatchObject([
-        { details: { budgets: ['theirs'] } },
-      ]);
-      const listings = () =>
-        budgets.calls.filter(c => c.startsWith('list ')).length;
-      const before = listings();
-      await run();
-      expect(await rows('budget.two_budgets')).toHaveLength(1);
-      // Looked at once: later runs list nothing more for it.
-      expect(listings()).toBe(before);
+      expect(await told()).toHaveLength(2);
     });
+
+    it('two other budgets are told in one order; in shadow the row says nothing was done', async () => {
+      await save(500);
+      await run();
+      hand('zulu');
+      hand('alpha');
+      await run({ mode: 'shadow' });
+      const [row] = await rows('budget.two_budgets');
+      expect(row).toMatchObject({
+        dryRun: true,
+        details: { budgets: ['alpha', 'zulu'] },
+      });
+    });
+
+    it('a budget made by hand on the project number is matched by the number of the plugin own', async () => {
+      const lookup = async () => ({ projectNumber: NUMBER });
+      await save(500);
+      await run({ lookup });
+      hand('theirs', {
+        budgetFilter: {
+          projects: [`projects/${NUMBER}`],
+          calendarPeriod: 'MONTH',
+          creditTypesTreatment: 'INCLUDE_ALL_CREDITS',
+        },
+      });
+      await run();
+      expect(await told()).toEqual([{ budgets: ['theirs'] }]);
+    });
+
+    const filtered = (project: string, over: object = {}) => ({
+      budgetFilter: {
+        projects: [`projects/${project}`],
+        calendarPeriod: 'MONTH',
+        creditTypesTreatment: 'INCLUDE_ALL_CREDITS',
+        ...over,
+      },
+    });
+
+    it.each([
+      ['with the number', async () => ({ projectNumber: NUMBER })],
+      ['without a number', async () => undefined],
+    ])(
+      "another project's budget and a budget on part of the spend are not told (%s)",
+      async (_n, lookup) => {
+        await save(500);
+        await run({ lookup });
+        hand('other', filtered('999999'));
+        hand('part', filtered(P, { labels: { team: ['a'] } }));
+        await run({ lookup });
+        expect(await told()).toEqual([]);
+      },
+    );
+
+    it('with an own budget filtered on the id, the number comes from gcp-core; unknown, nothing is said', async () => {
+      await save(500);
+      await run();
+      const lookup = async () => ({ projectNumber: NUMBER });
+      hand('theirs', filtered(NUMBER));
+      await run({ lookup });
+      expect(await told()).toEqual([{ budgets: ['theirs'] }]);
+      const key = `budget.doubles:${P}`;
+      await run();
+      expect(await store.getState(key)).toEqual(['theirs']);
+    });
+  });
+
+  describe('one project never stops the others', () => {
+    const Q = 'demo-project-002';
+    async function saveQ() {
+      const current = await store.getPolicy(Q);
+      clock += 60;
+      await store.upsertPolicy({
+        ...(await store.getPolicy(P))!,
+        projectId: Q,
+        budgetResourceName: current?.budgetResourceName ?? null,
+        updatedAt: at(clock),
+      });
+      await outbox.queueBudgetSync(Q, at(clock));
+    }
+    /** Both synced, then both amounts changed by hand. */
+    async function twoChanged() {
+      await save(500);
+      await saveQ();
+      expect(await run()).toMatchObject({ synced: 2 });
+      for (const b of budgets.budgets.values()) b.amount = eur('900');
+    }
+    const noted = async () =>
+      (await rows('budget.amount_difference')).map(r => r.target);
+    const toldAbout = () =>
+      logger.warn.mock.calls.map(c => String(c[0])).join('\n');
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it.each<[string, () => void]>([
+      [
+        'its record cannot be read',
+        () => {
+          const real = store.budgetCreation;
+          jest.spyOn(store, 'budgetCreation').mockImplementation(async id => {
+            if (id === P) throw new Error('timeout');
+            return real(id);
+          });
+        },
+      ],
+      [
+        'its difference cannot be recorded',
+        () => {
+          const real = store.amountState;
+          jest.spyOn(store, 'amountState').mockImplementation(async (id, s) => {
+            if (id === P) throw new Error('timeout');
+            return real(id, s);
+          });
+        },
+      ],
+      [
+        'its two-budgets state cannot be read',
+        () => {
+          const real = store.getState;
+          jest
+            .spyOn(store, 'getState')
+            .mockImplementation(async (key: string) => {
+              if (key === `budget.doubles:${P}`) throw new Error('timeout');
+              return real(key) as any;
+            });
+        },
+      ],
+    ])('the amounts are compared when %s', async (_n, broken) => {
+      await twoChanged();
+      broken();
+      await run();
+      expect(await noted()).toContain(Q);
+      expect(toldAbout()).toContain(P);
+      // Only the two-budgets check failing leaves the project's own amount compared.
+      expect((await noted()).includes(P)).toBe(_n.includes('two-budgets'));
+    });
+
+    it('a refused listing is told for each project of the account', async () => {
+      await twoChanged();
+      jest
+        .spyOn(budgets, 'listAll')
+        .mockRejectedValue(new GcpCoreError('FORBIDDEN', 'no permission'));
+      await run();
+      for (const id of [P, Q]) {
+        expect(toldAbout()).toContain(`${id}: budget`);
+      }
+    });
+
+    it.each(['policy', 'queue'])(
+      'the recipients of the others are checked when the %s of one fails',
+      async what => {
+        await twoChanged();
+        const contacts = createContactsStore(knex);
+        for (const id of [P, Q]) {
+          await contacts.setEmails(id, [], 'owner@example.com', at(clock));
+          await contacts.recordSync(id, {
+            defaultsOffChannels: ['projects/x/notificationChannels/1'],
+          });
+        }
+        if (what === 'policy') {
+          const real = store.getPolicy;
+          jest.spyOn(store, 'getPolicy').mockImplementation(async id => {
+            if (id === P) throw new Error('timeout');
+            return real(id);
+          });
+        } else {
+          const real = outbox.queueBudgetSync;
+          jest
+            .spyOn(outbox, 'queueBudgetSync')
+            .mockImplementation(async (id, when) => {
+              if (id === P) throw new Error('timeout');
+              return real(id, when);
+            });
+        }
+        const before = (await outbox.budgetSyncStates([Q]))[0].requestedAt;
+        await run();
+        const after = (await outbox.budgetSyncStates([Q]))[0].requestedAt;
+        expect(after).not.toEqual(before);
+        expect(toldAbout()).toContain(P);
+      },
+    );
   });
 });

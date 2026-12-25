@@ -34,9 +34,9 @@ export interface Config {
         budget: string;
       }[];
       /**
-       * A project whose recorded budget has no proof that this installation created it gets no second one unless it is
-       * named here (or `true`: every project). It changes nothing for a budget the plugin never recorded: the plugin
-       * makes its own next to it. An unknown key or a bad value in `budgets` stops every budget write.
+       * A project with a budget that may be the plugin's own (recorded without proof that this installation created it,
+       * or carrying the plugin's name or one of its channels) gets no second one unless it is named here (or `true`:
+       * every project). Next to a budget with nothing of the plugin, the plugin makes its own anyway. An unknown key or a bad value in `budgets` stops every budget write.
        */
       allowSecond?: boolean | string[];
     };

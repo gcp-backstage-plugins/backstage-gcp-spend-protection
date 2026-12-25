@@ -434,6 +434,22 @@ describeWithPostgres('alert contacts of the plugin on PostgreSQL 16', () => {
       expect(JSON.stringify(seen)).not.toContain('ana@');
     });
 
+    it('does not show the switch to somebody who is neither FinOps nor may configure', async () => {
+      const owner = await startOwner();
+      const id = await ownedProject(owner.server);
+      await put(owner.server, id, {
+        alertContacts: ['ana@example.com'],
+        disableDefaultRecipients: true,
+      });
+      const reader = await start({}, [
+        'gcp.spend.project.configure',
+        'gcp.spend.admin.manage',
+      ]);
+      const seen = await projectOf(reader.server, id);
+      expect(seen).not.toHaveProperty('disableDefaultRecipients');
+      expect(seen).not.toHaveProperty('defaultRecipientsDisabled');
+    });
+
     it.each([
       ['no recipient', () => ({}), 'no_recipient'],
       [

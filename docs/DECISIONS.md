@@ -17,9 +17,9 @@ bind this repository are recorded here.
 
 | Date | Scope key | Decision | Source | Status |
 |---|---|---|---|---|
-| 2026-12-25 | `alerts.recipients-and-channels-access` | Whoever may set a project (`gcp.spend.project.configure`) may disable its default recipients and refer to an existing notification channel; each disabling is an audit row and is visible to FinOps; the warning says what is lost. Reason: everything open to who already sets the budget; replaces the proposal of 2026-12-24 (#100). | Owner, 2026-12-25 (decision sheet, question 8) | in force |
+| 2026-12-25 | `alerts.recipients-and-channels-access` | Everything open: whoever may set a project may turn off the default e-mails and use an existing channel. Replaces the proposal of 2026-12-24 (#100). | Owner, 2026-12-25 (decision sheet, question 8) | in force |
 | 2026-12-25 | `budgets.second-budget` | A budget made by hand exists: the plugin makes a second one and warns. | Owner, 2026-12-25 (decision sheet, question 9) | in force |
-| 2026-12-25 | `budgets.hand-changed-amount` | An amount changed by hand in Google on a budget the plugin manages is not overwritten: the difference is shown with both amounts and one explicit action puts Backstage's back; replaces "the saved amount wins". | Owner, 2026-12-25 (decision sheet, question 10) | in force |
+| 2026-12-25 | `budgets.hand-changed-amount` | Keep Google's amount and signal the difference. Replaces \"the saved amount wins\". | Owner, 2026-12-25 (decision sheet, question 10) | in force |
 | 2026-12-25 | `alerts.contacts-consent` | Alert contacts typed without the person's prior consent are accepted as built. | Owner, 2026-12-25 (decision sheet, question 1) | in force |
 | 2026-12-25 | `budget-file.hard-cap` | The budget file carries the cap only once the Google enforcement modes exist (#24, #25): #96 waits for them. External systems that act on a cap use the `webhook` enforcement provider (decided 2026-12-23, unchanged). | Owner, 2026-12-25 (decision sheet, question 17) | in force |
 | 2026-12-23 | `ui.backstage-ui` | The whole plugin suite draws its screens with `@backstage/ui`, the official Backstage component library, and its design tokens: no hand-made control where the library has one (#101). Reason: the screens look and behave like the rest of a Backstage portal; replaces nothing. | Operator, 2026-12-23 (orchestrator relay; same key in gcp-core's `docs/DECISIONS.md`) | in force |
@@ -67,8 +67,8 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   named and does not block. A mistake in `budgets` stops every budget write, not the backend. A project number or inventory answer that
   cannot be read is unknown: nothing is created on it. Source: Agent proposal from #117, 2026-12-24. Status: proposed.
 - 2026-12-25 · `budgets.unproven-own` · No second budget is made unasked beside one that may be the plugin's own: a
-  budget recorded without proof of origin, or an unrecorded budget of the project that carries the plugin's exact name,
-  its configured Pub/Sub topic or a channel it created. It waits for `budgets.adopt` or `budgets.allowSecond`, so a lost
+  budget recorded without proof of origin, or an unrecorded budget of the project that carries the plugin's exact name
+  or a channel it created (not its Pub/Sub topic, which budgets made by hand may share). It waits for `budgets.adopt` or `budgets.allowSecond`, so a lost
   database, a Terraform apply before a switch to `api`, or an upgrade never duplicates it. After a creation whose answer
   was lost, none is made again for 24 hours while it is not listed. The warned second budget of `budgets.second-budget`
   is only for a budget that carries nothing of the plugin. Source: Agent proposal from the review of #127, 2026-12-25.
@@ -77,6 +77,13 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   sync was not `SYNCED` still has its saved amount to be written: that write may replace an amount changed in Google
   meanwhile, because nothing tells the two apart. Source: Agent proposal from the review of #127, 2026-12-25.
   Status: proposed.
+- 2026-12-25 · `alerts.defaults-off-trace` · Each turning off or back on of the default e-mails through the plugin is an
+  audit row, FinOps sees on the project list that they are off, and the form's warning says what is lost: nobody who
+  runs the billing account is then told by e-mail. Added to the answer `alerts.recipients-and-channels-access`.
+  Source: Agent proposal, 2026-12-25. Status: proposed.
+- 2026-12-25 · `budgets.hand-changed-amount-restore` · The difference is shown with both amounts, and one explicit action
+  puts Backstage's amount back; saving a new amount replaces Google's too. Added to the answer
+  `budgets.hand-changed-amount`. Source: Agent proposal, 2026-12-25. Status: proposed.
 - 2026-12-24 · `alerts.defaults-off-by-others` · Default recipients the plugin turned off come back when the channels
   it relied on stop working. Turned off by someone else, they are never turned back on for an adopted budget, and for
   the plugin's own budget only when no channel is on it or every one is seen and none works (a channel of another project
