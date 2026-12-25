@@ -271,7 +271,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                 });
                 if (found.length) {
                   logger.warn(
-                    `Recorded budgets with no proof that this installation created them are left alone: the plugin makes its own next to them. To keep one instead, add to ${GCP_SPEND_PROTECTION_CONFIG_ROOT}.budgets.adopt:\n${adoptLines(
+                    `Recorded budgets with no proof that this installation created them are not written until named, and no second budget is made (budgets.allowSecond asks for one). Add to ${GCP_SPEND_PROTECTION_CONFIG_ROOT}.budgets.adopt:\n${adoptLines(
                       found,
                     )}`,
                   );

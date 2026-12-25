@@ -546,7 +546,7 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
   describe('a project that already has a budget under another name', () => {
     it.each<[string, Record<string, unknown>]>([
       ['nothing about it', {}],
-      // Kept so that a configuration written for the earlier rule still reads.
+      // For a recorded budget without proof; it changes nothing for one the plugin never recorded.
       ['allowSecond', { allowSecond: [P] }],
     ])(
       'with %s in the configuration: the plugin makes its own',
@@ -594,28 +594,51 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
   });
 
   describe('a recorded budget is written only with proof of where it comes from', () => {
-    /** The recorded budget is left as it is; the plugin makes and records its own. */
-    async function leftAlone(name: string, over: RunOptions = {}) {
-      const before = JSON.parse(JSON.stringify(budgets.budgets.get(name)));
+    /** Nothing is written and no second budget is made: the project waits for a choice. */
+    async function waits(name: string, over: RunOptions = {}) {
+      const before = budgets.calls.filter(c =>
+        /^(create|patch)/.test(c),
+      ).length;
       await save(600);
-      expect(await run(over)).toMatchObject({ synced: 1 });
-      expect(budgets.budgets.get(name)).toEqual(before);
-      expect(await recorded()).not.toBe(name);
-      expect((await state()).lastError).toContain(name.split('/').pop());
+      expect(await run(over)).toMatchObject({ failed: 1 });
+      expect(writes()).toHaveLength(before);
+      expect(await recorded()).toBe(name);
+      const { lastError } = await state();
+      for (const part of [
+        'no second budget',
+        'budgets.adopt',
+        'budgets.allowSecond',
+      ]) {
+        expect(lastError).toContain(part);
+      }
     }
 
     it('a copy of the database served elsewhere writes nothing of the original', async () => {
       await save(500);
       await run();
-      await leftAlone((await recorded())!, { url: 'https://copy.example.com' });
+      await waits((await recorded())!, { url: 'https://copy.example.com' });
     });
 
     it('a budget recorded from a gitops notification, then mutationMode api', async () => {
       hand('tied', { displayName: OWN_NAME });
       await save(500);
       await store.setBudgetResource(P, nameOf('tied'), null);
-      await leftAlone(nameOf('tied'));
+      await waits(nameOf('tied'));
     });
+
+    it.each(['active', 'shadow'])(
+      '%s: allowSecond is the other choice, a second budget of the plugin next to it',
+      async mode => {
+        const before = hand('tied');
+        await save(500);
+        await store.setBudgetResource(P, nameOf('tied'), null);
+        const budgetsConfig = { allowSecond: [P] };
+        await run({ mode, budgetsConfig });
+        expect(read('tied')).toEqual(before);
+        expect(creations()).toHaveLength(mode === 'active' ? 1 : 0);
+        expect((await state()).lastError).toContain('two budgets');
+      },
+    );
 
     it('naming it in budgets.adopt is the proof: kept once the entry is gone', async () => {
       hand('tied');
@@ -979,13 +1002,16 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
       },
     );
 
-    it('a recorded spend cap budget without proof is left alone too', async () => {
-      const before = hand('cap', { spendCap: {} });
+    it('a recorded spend cap budget without proof: the project waits, and adopt is not suggested', async () => {
+      hand('cap', { spendCap: {} });
       await save(500);
       await store.setBudgetResource(P, nameOf('cap'), null);
       await run();
-      expect(read('cap')).toEqual(before);
-      expect(await recorded()).not.toBe(nameOf('cap'));
+      expect(writes()).toEqual([]);
+      const { lastError } = await state();
+      expect(lastError).toContain('spend cap');
+      expect(lastError).toContain('budgets.allowSecond');
+      expect(lastError).not.toContain('budgets.adopt');
     });
   });
 
@@ -1151,16 +1177,6 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
       expect(await rows('budget.two_budgets')).toMatchObject([
         { dryRun: true },
       ]);
-    });
-
-    it('leaves a recorded budget it cannot prove its own, and records the new one', async () => {
-      const before = hand('tied');
-      await save(500);
-      await store.setBudgetResource(P, nameOf('tied'), null);
-      expect(await run()).toMatchObject({ synced: 1 });
-      expect(read('tied')).toEqual(before);
-      expect(await recorded()).not.toBe(nameOf('tied'));
-      expect((await state()).lastError).toContain('tied');
     });
   });
 

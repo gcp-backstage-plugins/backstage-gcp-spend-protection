@@ -93,7 +93,7 @@ export interface ProjectsRouterDeps {
   /** Why `budgets` cannot be read (no budget is written meanwhile), and the projects it names to no effect. */
   budgetProblems: readonly string[];
   unmatchedBudgetEntries(): Promise<string[]>;
-  /** Recorded budgets that are left alone unless `budgets.adopt` names them. */
+  /** Recorded budgets that are written only once `budgets.adopt` names them. */
   budgetsToAdopt(): Promise<{ projectId: string; budget: string }[]>;
   /** Every state change and its audit row, in one database transaction. */
   writes: TransactionalWrites;

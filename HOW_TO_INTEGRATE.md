@@ -120,15 +120,26 @@ gcpSpendProtection:
         budget: billingAccounts/<billing-account-id>/budgets/<budget-id>
 ```
 
-**A project that already has a budget doing the same job** (this project **alone**, its **whole** monthly spend, under
-whatever name) gets the plugin's own budget **next to it**, and the plugin says so: **two budgets now send alerts**, in
-the project's sync state on the page, once per state in the audit (`budget.two_budgets`) and in the backend log, and in
-the shadow list before anything is written. The plugin never changes a budget it neither created nor adopted. Delete the
-one you do not want in the console. To have the hand-made one taken over instead, name it in `budgets.adopt` before the
-first sync, or later delete the plugin's and name it. A budget with a spend cap, another currency or another Pub/Sub
-topic cannot be adopted; the plugin's own budget is made next to it too. `budgets.allowSecond` of earlier versions is
-still read and changes nothing. One case still stops: the answer of the plugin's own creation was lost and a budget of
-its name is there that is not as it was made; name it in `budgets.adopt`, or rename it.
+**A project that already has a hand-made budget doing the same job** (this project **alone**, its **whole** monthly
+spend, under whatever name; a budget the plugin never recorded) gets the plugin's own budget **next to it**, and the
+plugin says so: **two budgets now send alerts**, in the project's sync state on the page, once per state in the audit
+(`budget.two_budgets`) and in the backend log, and in the shadow list before anything is written. The plugin never
+changes a budget it neither created nor adopted. Delete the one you do not want in the console. To have the hand-made one
+taken over instead, name it in `budgets.adopt` before the first sync, or later delete the plugin's and name it. A budget
+with a spend cap, another currency or another Pub/Sub topic cannot be adopted; the plugin's own budget is made next to
+it too. One case still stops: the answer of the plugin's own creation was lost and a budget of its name is there that is
+not as it was made; name it in `budgets.adopt`, or rename it.
+
+**A budget the plugin has recorded but cannot prove its own** (made by a version before #117, tied by a GitOps
+notification, or a database served at another address) is not that case: it may be the plugin's own, so **no second one
+is made**. The sync says `FAILED` and names the choice: `budgets.adopt` to have it written (not for a spend cap), or a
+second budget of the plugin with `budgets.allowSecond`:
+
+```yaml
+gcpSpendProtection:
+  budgets:
+    allowSecond: [<gcp-project-id>] # or true, for every project
+```
 
 A budget over several projects, over the whole billing account, or on some services or labels does not stand in the way:
 the plugin makes its own, and the sync state, the audit row and the shadow list name it ("alerts may also come from
@@ -208,14 +219,14 @@ project in shadow mode and see whether it is named ("alerts may also come from â
 if it is not named, do not count on the plugin to tell you about it. The masked patch and the
 fields the API returns are taken from its documentation and have not been tried against Google by this project.
 
-**Upgrading** from an earlier version: a budget recorded before #117 has no proof of where it comes from, so the plugin
-does not write it: at its next sync it **creates its own next to it** and two budgets send alerts. **To keep the existing
-one, name it in `budgets.adopt` before upgrading.** At start, the backend log and the Project spend page of a FinOps
-administrator list those budgets with the lines to paste (they carry the billing account id); one with a spend cap, gone
-or wider than the project is left out. Once named it is an adopted budget: only the amount, a missing topic and the
-contacts are written, so one the plugin had made itself no longer follows a change of `pubsub.topic` (change it in the
-console) or gets its name and thresholds back. The same applies to a budget recorded from a GitOps notification before a
-switch to `mutationMode: api`. An older backend instance still rewrites whole budgets: upgrade all instances together.
+**Upgrading** from an earlier version: a budget recorded before #117 has no proof of where it comes from, so it is not
+written and no second one is made until `budgets.adopt` names it or `budgets.allowSecond` asks for a second one. At
+start, the backend log and the Project spend page of a FinOps administrator list those budgets with the lines to paste
+(they carry the billing account id); one with a spend cap, gone or wider than the project is left out. The sync of each
+says `FAILED` at its next save. Once named it is an adopted budget: only the amount, a missing topic and the contacts
+are written, so one the plugin had made itself no longer follows a change of `pubsub.topic` (change it in the console) or
+gets its name and thresholds back. The same applies to a budget recorded from a GitOps notification before a switch to
+`mutationMode: api`. An older backend instance still rewrites whole budgets: upgrade all instances together.
 
 ## Phase 3. IAM
 

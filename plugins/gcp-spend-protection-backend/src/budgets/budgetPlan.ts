@@ -85,6 +85,15 @@ const cannotTell = (why: string): never => {
   );
 };
 
+/** Whether the configuration asks for a budget of the plugin next to a recorded one it cannot prove its own. */
+export const secondAllowed = (
+  config: SpendProtectionConfig,
+  projectId: string,
+) =>
+  config.budgets.allowSecond === true ||
+  (Array.isArray(config.budgets.allowSecond) &&
+    config.budgets.allowSecond.includes(projectId));
+
 export const topicDiffers = (
   desired: CloudBillingBudget,
   actual: CloudBillingBudget,
@@ -200,12 +209,6 @@ export async function decideBudget(
   } else if (known && !current) {
     details.recreated = true; // deleted outside the plugin, or on another billing account
   }
-  // Recorded without proof (an older version, a GitOps notification, another installation) and not named by the
-  // configuration: it is not one the plugin writes. The plugin makes its own and says that both alert.
-  if (current && proof?.name !== current.name && configured !== current.name) {
-    if (!configured) details.notOurs = budgetId(current);
-    current = undefined;
-  }
   if (current) {
     if (configured && configured !== current.name) {
       refuse(
@@ -224,13 +227,32 @@ export async function decideBudget(
         ...(await beside(current)),
       };
     }
-    // Named by the configuration: that is the proof.
-    return {
-      current,
-      link: true,
-      created: false,
-      ...(await beside(current)),
-    };
+    // Recorded without proof (an older version, a GitOps notification, another installation). It may be the plugin's
+    // own, so it is not a hand-made budget next to which a second one is made unasked: only the configuration says
+    // which, `adopt` for this one to be written, `allowSecond` for a second one.
+    if (configured === current.name) {
+      return {
+        current,
+        link: true,
+        created: false,
+        ...(await beside(current)),
+      };
+    }
+    if (!secondAllowed(deps.config, owner.projectId)) {
+      const second =
+        'add the project to gcpSpendProtection.budgets.allowSecond for a second budget of the plugin';
+      // Naming a spend cap budget would not get it written: not suggested.
+      refuse(
+        current.spendCap
+          ? `budget ${budgetId(
+              current,
+            )} is recorded for this project and ${SPEND_CAP}; no second budget is made: ${second}`
+          : `budget ${budgetId(
+              current,
+            )} is recorded for this project, but nothing shows that this installation created or adopted it, and no second budget is made: add it to gcpSpendProtection.budgets.adopt to have it written, or ${second}`,
+      );
+    }
+    current = undefined;
   }
 
   if (configured) {

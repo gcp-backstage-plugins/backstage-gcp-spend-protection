@@ -233,7 +233,7 @@ export function ProjectSpendPage() {
             <Alert
               status="warning"
               icon
-              title="The plugin does not write these recorded budgets and makes its own next to them. To keep one instead, add to gcpSpendProtection.budgets.adopt:"
+              title="These recorded budgets are not written, and no second budget is made, until the configuration says which: budgets.allowSecond for a second budget of the plugin, or add to gcpSpendProtection.budgets.adopt:"
             />
             <Box as="pre" m="0" aria-label="budgets.adopt lines">
               {settings.budgetsToAdopt
