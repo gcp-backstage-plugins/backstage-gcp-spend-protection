@@ -150,7 +150,7 @@ The plugin needs no Pub/Sub permission to receive.
 The OIDC token proves that the request comes from your push subscription, not who published the message: a message's
 `data` and `attributes` are whatever its publisher wrote (`projects.topics.publish` and `PubsubMessage`, Pub/Sub API
 discovery document revision 20261125, read 2026-12-07). **Whoever may publish on the budget topic is trusted by the
-plugin** for budget alerts, and will be for any enforcement a later lot wires to these signals. Keep that set small:
+plugin** for budget alerts, Hard caps do not read these messages. Keep that set small:
 
 - Put the topic in a project of its own, where no one holds a broad role (owner, editor, a Pub/Sub administrator or
   publisher role at project, folder or organization level): such roles let their holders publish on every topic of
@@ -162,13 +162,17 @@ plugin** for budget alerts, and will be for any enforcement a later lot wires to
 - In `mutationMode: gitops`, keep `pubsub.verifyBudget: true` (the default): a notification then ties to a project
   only a budget the Budgets API shows as that project's, so a message with an invented budget id is stored without
   an alert and cannot displace the real budget.
-- Budget notifications raise alerts only. A later enforcement lot never caps a project on a notification alone: it
-  re-reads the project's spend from the billing export first (ADR 0003, amendment of 2026-12-14).
+- Budget notifications raise alerts only. Hard-cap enforcement never acts on a notification: it reads the project's
+  spend from the billing export (ADR 0003, amendment of 2026-12-14).
 - Review the topic's IAM policy (`projects.topics.getIamPolicy`) when you review the billing account's.
 - A topic you share with other uses widens that set to everyone who can publish on it for them, and lets everyone
   subscribed to it read the notifications of the plugin's budgets (project id in the display name, amounts).
 
 ## Enforcement (only with a hard-cap provider, `mode: active`)
+
+The `webhook` and `dry-run` providers need no Google Cloud permission beyond reading the billing export (the
+`enforce-caps` job runs the same kind of query as `spend-scan`). The webhook receiver acts with its own identity: keep
+its signing secret to the two ends. The other rows are for providers that are **not built yet**.
 
 | Provider | Permission | Resource | Source |
 |---|---|---|---|
@@ -187,7 +191,7 @@ backend on every route (never only hidden in the UI). Grant them with the adopte
 | Permission | Action | Who | What it allows |
 |---|---|---|---|
 | `gcp.spend.project.read` | read | Every engineer | `GET /v1/projects` and `GET /v1/projects/:projectId`, limited to the projects gcp-core grants at `read` or higher (any other project answers 404); `GET /v1/settings` (mode, mutation mode, environment guardrails, and `canManage`: whether the caller holds `gcp.spend.admin.manage`, so the drawer offers what the backend applies) and `GET /v1/requests` (the caller's own exception requests) |
-| `gcp.spend.project.configure` | update | Project owners | `PUT /v1/projects/:projectId/policy` where gcp-core grants `configure` (403 on read-only access): a change within the environment's policy is saved and audited, one above the ceiling becomes the project's pending exception request |
-| `gcp.spend.admin.manage` | update | FinOps | See every project the plugin knows, save a threshold above the self-service ceiling or below its minimum directly (no exception request), choose a hard cap where the environment says `hard_admin_only`, approve exceptions, triage alerts, export CSV |
+| `gcp.spend.project.configure` | update | Project owners | `PUT /v1/projects/:projectId/policy` where gcp-core grants `configure` (403 on read-only access): a change within the environment's policy is saved and audited, one above the ceiling becomes the project's pending exception request. Also `POST /v1/projects/:projectId/lift-cap`: lift the project's hard cap |
+| `gcp.spend.admin.manage` | update | FinOps | See every project the plugin knows, save a threshold above the self-service ceiling or below its minimum directly (no exception request), choose a hard cap where the environment says `hard_admin_only`, lift or release (`{"release": true}`, without the provider) a hard cap on any project, approve exceptions, triage alerts, export CSV |
 | `gcp.spend.superadmin.enforcement` | update | Platform owners | Switch live enforcement and the hard-cap safety policies (LOT-003) |
 

@@ -104,3 +104,32 @@ WHERE service_rank <= 3`,
     },
   };
 }
+
+/**
+ * What a hard-cap decision reads (ADR 0003, amendment of 2026-12-14): the same net cost as the scan, month to date per
+ * project, with the export's currency, and the export's freshness.
+ */
+export function buildEnforcementQueries(options: {
+  table: string;
+  now: Date;
+  location?: string;
+  maxBytesBilled?: number;
+}): { monthToDate: BigQueryQuery; freshness: BigQueryQuery } {
+  const { freshness } = buildCostQueries({ ...options, baselineDays: 1 });
+  const { sql: _, params: __, ...common } = freshness;
+  return {
+    freshness,
+    monthToDate: {
+      ...common,
+      sql: `SELECT project.id AS project_id, ${NET_COST} AS month_to_date_net_cost, ANY_VALUE(currency) AS currency
+FROM ${quoteTable(options.table)}
+WHERE usage_start_time >= @from AND project.id IS NOT NULL
+GROUP BY project_id`,
+      params: {
+        from: new Date(
+          Date.UTC(options.now.getUTCFullYear(), options.now.getUTCMonth(), 1),
+        ),
+      },
+    },
+  };
+}

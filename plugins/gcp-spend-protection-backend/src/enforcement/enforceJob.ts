@@ -1,0 +1,897 @@
+/**
+ * Hard-cap enforcement (issue #23, ADR 0003). The `enforce-caps` job re-reads the month-to-date spend from the billing
+ * export (never a notification), and for a crossing of `threshold × (1 + margin)` records the cap, then calls the
+ * provider. A failed or stale read enforces nothing. A record is written before the call, so a lost answer or a stopped
+ * replica leaves a cap that is shown as not confirmed, asked again with the same id, and liftable.
+ *
+ * Calls for one project run one at a time, across replicas and between the job and a lift (advisory lock).
+ */
+import type { LoggerService } from '@backstage/backend-plugin-api';
+import { redactText } from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import {
+  AuditLog,
+  BigQueryReader,
+  NotificationProvider,
+  withAdvisoryLock,
+} from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import {
+  capInForce,
+  EnforcementCheck,
+  EnvironmentGap,
+  environmentGate,
+  GCP_SPEND_PROTECTION_PLUGIN_ID,
+  hardCapAmount,
+  monthProgress,
+  planCap,
+  SpendProtectionConfig,
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import type {
+  EnforceCapResult,
+  LiftCapResult,
+  PreCapState,
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-node';
+import { randomUUID } from 'node:crypto';
+import { Knex } from 'knex';
+import { buildEnforcementQueries, MAX_RESULT_ROWS } from '../billing/queries';
+import type { Cap, CapStore } from '../store/CapStore';
+import { retryDelayMs } from '../store/OutboxStore';
+import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
+import { errorSummary } from '../util/errorSummary';
+import { shadowWriteKeepingWrites } from '../util/shadowWriteKeepingWrites';
+import { availableProvider, ProviderRegistry } from './providers';
+import { MAX_PRE_STATE_BYTES } from './webhookProvider';
+
+export const ENFORCE_JOB = 'enforce-caps';
+export const ENFORCEMENT_CHECK_KEY = 'enforcement.check';
+export const DEFAULT_ENFORCE_CRON = '35 */2 * * *';
+export const DEFAULT_MAX_EXPORT_AGE_HOURS = 24;
+const DEFAULT_MAX_CAPS_PER_RUN = 5;
+const MAX_ATTEMPTS = 5;
+/** A late answer waits for the project to be free: longer than any lift holds it. */
+const LATE_RETRY_MS = 1000;
+/** Deadline of a provider call, part of the contract of `-node`. */
+const PROVIDER_TIMEOUT_MS = 90_000;
+/** How often a late answer asks for the project again: half an hour at one a second, longer than any lift. */
+const LATE_LOCK_ATTEMPTS = 1800;
+const ACTOR = `system:${ENFORCE_JOB}`;
+
+/** What the job last saw, as stored in `spend_state`. */
+export interface StoredCheck {
+  checkedAt: string;
+  refused: EnforcementCheck['refused'];
+  /** Projects whose billing export currency is not their policy's. */
+  currencyMismatch: string[];
+}
+
+export interface EnforcementDeps {
+  knex: Knex;
+  store: Pick<
+    SpendStore,
+    'listPolicies' | 'getPolicy' | 'setState' | 'startJobRun' | 'finishJobRun'
+  >;
+  caps: CapStore;
+  bigQuery: Pick<BigQueryReader, 'query'>;
+  config: SpendProtectionConfig;
+  providers: ProviderRegistry;
+  /** The plugin's or gcp-core's shadow mode. */
+  shadowMode: boolean;
+  /** gcp-core's clients are simulated: nothing is enforced on simulated spend. */
+  simulatedSpend: boolean;
+  audit: AuditLog;
+  notifications: NotificationProvider;
+  /** `notifications.finopsRecipients`. */
+  recipients: string[];
+  logger: LoggerService;
+  now: () => Date;
+  /** The environment of a project as gcp-core's inventory says now; undefined when it does not. */
+  environmentOf: (projectId: string) => Promise<string | undefined>;
+  /** Tests only. */
+  providerTimeoutMs?: number;
+  /** Tests only: the wait between two tries of a late answer. */
+  lateRetryMs?: number;
+}
+
+export interface EnforcementCounts {
+  enforced: number;
+  dryRun: number;
+  failed: number;
+  unknown: number;
+  /** Left for the next run: `maxCapsPerRun` was reached. */
+  deferred: number;
+  /** A crossing whose provider cannot be called. */
+  unavailable: number;
+  /** A crossing held back by a cap whose lift is not confirmed. */
+  blocked: number;
+  /** Lifts asked again. */
+  liftsRetried: number;
+  /** A hard cap not applied because of the project's environment, as read now. */
+  environment: number;
+}
+
+export type EnforcementSummary =
+  | { status: 'skipped'; reason: string }
+  | { status: 'failed'; error: string }
+  | ({ status: 'succeeded' } & EnforcementCounts);
+
+const lockKey = (projectId: string) =>
+  `${GCP_SPEND_PROTECTION_PLUGIN_ID}:cap:${projectId}`;
+
+/**
+ * The cap amount of a HARD policy, to four decimals as stored: the one the owner confirmed. Null for a soft cap or
+ * without a margin.
+ */
+export const capAmountOf = (policy: ProjectPolicy): number | null =>
+  policy.capMode !== 'HARD' || policy.hardCapMarginPct === null
+    ? null
+    : Math.round(
+        hardCapAmount(policy.monthlyThreshold, policy.hardCapMarginPct) * 1e4,
+      ) / 1e4;
+
+/** Why the environment of the project, read now, keeps it from being capped; null when it does not. */
+export async function environmentGapNow(
+  deps: Pick<EnforcementDeps, 'environmentOf' | 'logger'>,
+  config: SpendProtectionConfig | undefined,
+  policy: ProjectPolicy,
+): Promise<EnvironmentGap | null> {
+  let current: string | undefined;
+  try {
+    current = await deps.environmentOf(policy.projectId);
+  } catch (e) {
+    deps.logger.warn(
+      `environment of ${policy.projectId} not read: ${errorSummary(e)}`,
+    );
+  }
+  return environmentGate({
+    saved: policy.environment,
+    current,
+    environments: config?.environments ?? {},
+    policy: {
+      monthlyThreshold: policy.monthlyThreshold,
+      marginPct: policy.hardCapMarginPct,
+      savedByAdmin: policy.savedByAdmin ?? false,
+    },
+  });
+}
+
+class Deadline extends Error {}
+
+/** A provider call that does not answer in time is signalled to stop, and no longer waited for. */
+async function answered<T>(
+  call: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+  late?: (result: T) => Promise<void>,
+): Promise<T> {
+  const abort = new AbortController();
+  const running = call(abort.signal);
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      running,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Deadline()), timeoutMs);
+      }),
+    ]);
+  } catch (e) {
+    if (e instanceof Deadline) {
+      abort.abort();
+      // It may still be running: what it says later counts.
+      running.then(late, () => {}).catch(() => {});
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * A provider that answers `enforced` after its deadline has stopped the project: the record says so again, also after a
+ * lift, so that it shows and can be lifted.
+ */
+async function lateAnswer(
+  deps: EnforcementDeps,
+  claimed: Cap,
+  result: EnforceCapResult,
+): Promise<void> {
+  if (result.status !== 'enforced') return;
+  const { projectId, id } = claimed;
+  const record = async () => {
+    const cap = (await deps.caps.list([projectId])).find(c => c.id === id);
+    if (!cap || cap.status === 'enforced') return;
+    const liftAsked = !!cap.liftRequestedAt;
+    const stopped: Cap = {
+      ...cap,
+      status: 'enforced',
+      preState: keptState(deps, projectId, result.preState) ?? cap.preState,
+      error: liftAsked
+        ? 'stopped by a late answer after the lift was asked'
+        : null,
+      // Stopped after a lift was asked: the lift is asked again by the job.
+      nextAttemptAt: null,
+      liftAttempts: 0,
+      updatedAt: deps.now(),
+    };
+    await deps.caps.save(stopped, {
+      action: 'enforce',
+      status: 'late',
+      actor: ACTOR,
+      actions: result.actions.slice(0, 20).map(redactText),
+    });
+    await deps.audit.append({
+      actor: ACTOR,
+      action: 'cap.enforce',
+      target: projectId,
+      dryRun: false,
+      details: { capId: id, outcome: 'late_enforced' },
+    });
+    if (liftAsked) {
+      deps.logger.error(
+        `${projectId}: the provider stopped the project after its lift was asked: lift again`,
+      );
+    }
+    await tellFinOps(deps, stopped);
+  };
+  try {
+    for (let attempt = 0; attempt < LATE_LOCK_ATTEMPTS; attempt++) {
+      const outcome = await withAdvisoryLock(
+        deps.knex,
+        lockKey(projectId),
+        record,
+      );
+      if (outcome.acquired) return;
+      await new Promise(r => setTimeout(r, deps.lateRetryMs ?? LATE_RETRY_MS));
+    }
+    throw new Error('the project stayed locked');
+  } catch (e) {
+    deps.logger.error(
+      `${projectId}: late enforce answer of cap ${id} not recorded, check the project and lift: ${errorSummary(
+        e,
+      )}`,
+    );
+  }
+}
+
+function keptState(
+  deps: EnforcementDeps,
+  projectId: string,
+  state: PreCapState | undefined,
+): PreCapState | undefined {
+  if (state === undefined) return undefined;
+  if (Buffer.byteLength(JSON.stringify(state)) <= MAX_PRE_STATE_BYTES) {
+    return state;
+  }
+  deps.logger.error(
+    `${projectId}: the provider's pre-cap state is above ${MAX_PRE_STATE_BYTES} bytes and is not kept; the lift will not receive it`,
+  );
+  return undefined;
+}
+
+async function tellFinOps(
+  deps: Pick<EnforcementDeps, 'notifications' | 'recipients' | 'logger'>,
+  cap: Cap,
+) {
+  if (!deps.recipients.length) return;
+  const state = cap.liftRequestedAt && cap.status !== 'lifted';
+  const what = {
+    enforced: 'the hard cap was applied',
+    unknown: 'the hard cap is not confirmed: check the project, lift if needed',
+    failed: 'the hard cap could not be applied',
+    dry_run: 'the hard cap would apply; nothing was stopped',
+    applying: 'the hard cap is being applied',
+    lifted: 'the hard cap was lifted',
+  }[cap.status];
+  const said = state
+    ? 'the lift is not confirmed, and no new cap is applied until it is'
+    : what;
+  try {
+    const sent = await deps.notifications.send({
+      to: deps.recipients,
+      subject: `Hard cap of ${cap.projectId}`,
+      text: `${cap.projectId}: ${said}. Month-to-date spend ${cap.currentSpend} ${cap.currency}, cap ${cap.capAmount} ${cap.currency}, provider ${cap.provider}.`,
+      topic: 'spend.cap',
+      severity: 'normal',
+    });
+    if (sent.status === 'failed') {
+      deps.logger.warn(`${cap.projectId}: cap notification not sent`);
+    }
+  } catch (e) {
+    deps.logger.warn(
+      `${cap.projectId}: cap notification not sent: ${errorSummary(e)}`,
+    );
+  }
+}
+
+/** One provider call (or its shadow record) for a crossing. Runs under the project's lock. */
+async function applyCap(
+  deps: EnforcementDeps,
+  previous: Cap | undefined,
+  crossing: Omit<
+    Cap,
+    | 'id'
+    | 'status'
+    | 'shadow'
+    | 'attempts'
+    | 'nextAttemptAt'
+    | 'error'
+    | 'createdAt'
+    | 'updatedAt'
+    | 'liftedAt'
+    | 'liftedBy'
+    | 'liftRequestedAt'
+    | 'heldUpTo'
+    | 'unanswered'
+  >,
+): Promise<Cap> {
+  const now = deps.now();
+  const inDoubt =
+    previous?.status === 'applying' || previous?.status === 'unknown';
+  const claimed: Cap = {
+    ...crossing,
+    id: previous?.id ?? randomUUID(),
+    preState: previous?.preState,
+    status: 'applying',
+    shadow: deps.shadowMode,
+    attempts: (previous?.attempts ?? 0) + 1,
+    nextAttemptAt: null,
+    error: null,
+    createdAt: previous?.createdAt ?? now,
+    updatedAt: now,
+    liftedAt: null,
+    liftedBy: null,
+    liftRequestedAt: null,
+    heldUpTo: null,
+    unanswered: previous?.unanswered ?? false,
+  };
+  // Written before the call: whatever happens next, the plugin knows it asked. A shadow run asks nothing.
+  if (!deps.shadowMode) await deps.caps.save(claimed);
+
+  let result: EnforceCapResult | undefined;
+  let error: string | null = null;
+  let unanswered = claimed.unanswered;
+  try {
+    const written = await shadowWriteKeepingWrites<EnforceCapResult>({
+      shadowMode: deps.shadowMode,
+      logger: deps.logger,
+      action: 'cap.enforce',
+      target: claimed.projectId,
+      actor: ACTOR,
+      audit: deps.audit,
+      details: {
+        capId: claimed.id,
+        provider: claimed.provider,
+        capAmount: claimed.capAmount,
+        currentSpend: claimed.currentSpend,
+      },
+      outcomeOf: r => ({ outcome: r.status }),
+      // Shadow mode never gets here.
+      write: () =>
+        answered(
+          signal =>
+            availableProvider(deps.providers, claimed.provider)!.enforceCap({
+              capId: claimed.id,
+              projectId: claimed.projectId,
+              periodKey: claimed.periodKey,
+              monthlyThreshold: claimed.monthlyThreshold,
+              hardCapMarginPct: claimed.marginPct,
+              capAmount: claimed.capAmount,
+              currentSpend: claimed.currentSpend,
+              currency: claimed.currency,
+              triggerReason: 'month-to-date net cost of the billing export',
+              dryRun: false,
+              signal,
+            }),
+          deps.providerTimeoutMs ?? PROVIDER_TIMEOUT_MS,
+          late => lateAnswer(deps, claimed, late),
+        ),
+    });
+    if (written.executed) result = written.result;
+  } catch (e) {
+    // The provider may have acted before it threw.
+    error =
+      e instanceof Deadline
+        ? 'provider did not answer in time'
+        : errorSummary(e);
+    unanswered = true;
+    if (deps.shadowMode) throw e;
+  }
+
+  let status: Cap['status'];
+  if (deps.shadowMode) status = 'dry_run';
+  else if (result?.status === 'enforced') status = 'enforced';
+  // A dry_run answer to a call asked again says nothing of what the first one did.
+  else if (result?.status === 'dry_run' && !inDoubt) status = 'dry_run';
+  // Once in doubt, a later refusal does not say that the first call did nothing.
+  else if (result?.status === 'failed' && result.nothingApplied && !inDoubt) {
+    status = 'failed';
+  } else status = 'unknown';
+  const retried = status === 'failed' || status === 'unknown';
+  const done: Cap = {
+    ...claimed,
+    status,
+    unanswered,
+    preState:
+      keptState(deps, claimed.projectId, result?.preState) ?? claimed.preState,
+    error: error ?? (result?.error ? redactText(result.error) : null),
+    nextAttemptAt: retried
+      ? new Date(now.getTime() + retryDelayMs(claimed.attempts))
+      : null,
+    updatedAt: deps.now(),
+  };
+  await deps.caps.save(done, {
+    action: 'enforce',
+    status,
+    actor: ACTOR,
+    actions: (result?.actions ?? []).slice(0, 20).map(redactText),
+    error: done.error,
+  });
+  if (retried) {
+    deps.logger.warn(
+      `${ENFORCE_JOB}: ${done.projectId}: ${status}: ${done.error ?? ''}`,
+    );
+  }
+  if (previous?.status !== status) await tellFinOps(deps, done);
+  return done;
+}
+
+/** Asks again, with the same cap id, the lifts whose outcome is not known; a bounded number of times each. */
+async function retryLifts(deps: EnforcementDeps): Promise<number> {
+  const due = (c: Cap) =>
+    !!c.liftRequestedAt &&
+    !!capInForce([c]) &&
+    (c.liftAttempts ?? 0) < MAX_ATTEMPTS &&
+    (!c.nextAttemptAt || c.nextAttemptAt <= deps.now());
+  const retried = { count: 0 };
+  for (const listed of (await deps.caps.list()).filter(due)) {
+    try {
+      await withAdvisoryLock(deps.knex, lockKey(listed.projectId), async () => {
+        const cap = (await deps.caps.list([listed.projectId])).find(
+          c => c.id === listed.id,
+        );
+        if (!cap || !due(cap)) return;
+        retried.count++;
+        const policy = await deps.store.getPolicy(cap.projectId);
+        await liftOne(deps, cap, {
+          actor: cap.liftRequestedBy ?? ACTOR,
+          auditActor: ACTOR,
+          amountNow: policy ? capAmountOf(policy) : null,
+        });
+      });
+    } catch (e) {
+      deps.logger.error(
+        `${ENFORCE_JOB}: lift of ${
+          listed.projectId
+        } not asked again: ${errorSummary(e)}`,
+      );
+    }
+  }
+  return retried.count;
+}
+
+export async function runEnforcement(
+  deps: EnforcementDeps,
+): Promise<EnforcementSummary> {
+  const { config, store, logger } = deps;
+  // First, and whatever else is wrong: a lift asked and not answered is asked again.
+  const liftsRetried = await retryLifts(deps);
+  const table = config.billingExport.bigqueryTable;
+  if (!config.billingExport.enabled || !table) {
+    return { status: 'skipped', reason: 'billing export disabled' };
+  }
+  const now = deps.now();
+  const runId = await store.startJobRun(ENFORCE_JOB, now);
+  const finish = async (summary: EnforcementSummary) => {
+    const { status, ...details } = summary;
+    await store.finishJobRun(runId, status, deps.now(), details);
+    return summary;
+  };
+  const record = (check: Omit<StoredCheck, 'checkedAt'>) =>
+    store.setState(
+      ENFORCEMENT_CHECK_KEY,
+      { checkedAt: now.toISOString(), ...check },
+      now,
+    );
+  try {
+    let spend: Map<string, { cost: number; currency: string }>;
+    let exportTime: number;
+    try {
+      const q = buildEnforcementQueries({
+        table,
+        now,
+        location: config.billingExport.location,
+        maxBytesBilled: config.billingExport.maxBytesBilled,
+      });
+      const [fresh, rows] = await Promise.all([
+        deps.bigQuery.query<Record<string, unknown>>(q.freshness),
+        deps.bigQuery.query<Record<string, unknown>>(q.monthToDate),
+      ]);
+      if (rows.length > MAX_RESULT_ROWS) throw new Error('row limit reached');
+      const at = fresh[0]?.export_time;
+      exportTime = at
+        ? new Date(at as string | Date).getTime()
+        : Number.NEGATIVE_INFINITY;
+      spend = new Map(
+        rows.map(r => {
+          const cost = Number(r.month_to_date_net_cost);
+          if (r.month_to_date_net_cost === null || !Number.isFinite(cost)) {
+            throw new Error('non-numeric cost in the billing export result');
+          }
+          return [
+            String(r.project_id),
+            { cost, currency: String(r.currency) },
+          ] as const;
+        }),
+      );
+    } catch (e) {
+      const error = errorSummary(e);
+      logger.error(`${ENFORCE_JOB}: spend not read, nothing capped: ${error}`);
+      await record({ refused: 'read_failed', currencyMismatch: [] });
+      return await finish({ status: 'failed', error });
+    }
+    const maxAge =
+      config.enforcement.maxExportAgeHours ?? DEFAULT_MAX_EXPORT_AGE_HOURS;
+    if (!(now.getTime() - exportTime <= maxAge * 3_600_000)) {
+      logger.warn(
+        `${ENFORCE_JOB}: the billing export has no row exported within ${maxAge} hours, nothing capped`,
+      );
+      await record({ refused: 'stale_export', currencyMismatch: [] });
+      return await finish({ status: 'skipped', reason: 'stale export' });
+    }
+
+    const policies = await store.listPolicies();
+    const currencyMismatch = policies
+      .filter(p => {
+        const row = spend.get(p.projectId);
+        return row && row.currency !== p.currency;
+      })
+      .map(p => p.projectId);
+    await record({ refused: null, currencyMismatch });
+
+    const counts: EnforcementCounts = {
+      enforced: 0,
+      dryRun: 0,
+      failed: 0,
+      unknown: 0,
+      deferred: 0,
+      unavailable: 0,
+      environment: 0,
+      blocked: 0,
+      liftsRetried,
+    };
+    if (config.enforcement.problems) {
+      logger.error(
+        `${ENFORCE_JOB}: no new cap until the configuration is corrected: ${config.enforcement.problems.join(
+          ', ',
+        )}`,
+      );
+      return await finish({ status: 'skipped', reason: 'configuration' });
+    }
+    if (deps.simulatedSpend && !deps.shadowMode) {
+      logger.warn(
+        `${ENFORCE_JOB}: gcp-core's clients are simulated, nothing is capped on simulated spend`,
+      );
+      return await finish({ status: 'skipped', reason: 'simulated spend' });
+    }
+    const { periodKey } = monthProgress(now);
+    const max = config.enforcement.maxCapsPerRun ?? DEFAULT_MAX_CAPS_PER_RUN;
+    const calls = { made: 0 };
+    const errors: string[] = [];
+    for (const listed of policies.filter(p => p.capMode === 'HARD')) {
+      const { projectId } = listed;
+      try {
+        await withAdvisoryLock(deps.knex, lockKey(projectId), async () => {
+          // Read under the lock: a save or a lift just before counts.
+          const policy = await store.getPolicy(projectId);
+          const capAmount = policy && capAmountOf(policy);
+          const row = spend.get(projectId);
+          if (
+            !policy ||
+            capAmount === null ||
+            capAmount === undefined ||
+            !row ||
+            row.currency !== policy.currency ||
+            row.cost < capAmount
+          ) {
+            return;
+          }
+          // The environment of this moment, never the one of the last save.
+          const gap = await environmentGapNow(deps, config, policy);
+          if (gap) {
+            counts.environment++;
+            logger.warn(
+              `${ENFORCE_JOB}: ${projectId} reached its hard cap and is not capped: ${gap}`,
+            );
+            return;
+          }
+          // The provider of the configuration as it is now.
+          const provider = config.enforcement.defaultProvider;
+          const records = await deps.caps.list([projectId]);
+          const plan = planCap({
+            records,
+            periodKey,
+            capAmount,
+            provider,
+            shadow: deps.shadowMode,
+            now,
+            maxAttempts: MAX_ATTEMPTS,
+          });
+          if (plan.action === 'none') {
+            const held = capInForce(records);
+            if (held?.liftRequestedAt) {
+              counts.blocked++;
+              logger.warn(
+                `${ENFORCE_JOB}: ${projectId} reached its hard cap and is not capped: the lift of its last cap is not confirmed; check the project, then lift or release`,
+              );
+              if (held.blockedPeriod !== periodKey) {
+                await deps.caps.save({
+                  ...held,
+                  blockedPeriod: periodKey,
+                  updatedAt: deps.now(),
+                });
+                await tellFinOps(deps, { ...held, currentSpend: row.cost });
+              }
+            }
+            return;
+          }
+          // A shadow record calls nothing, so it needs no provider and counts for no ceiling.
+          if (!deps.shadowMode) {
+            if (!availableProvider(deps.providers, provider)) {
+              counts.unavailable++;
+              logger.warn(
+                `${ENFORCE_JOB}: ${projectId} reached its hard cap but the provider ${provider} is not available: nothing is stopped`,
+              );
+              return;
+            }
+            if (calls.made >= max) {
+              counts.deferred++;
+              return;
+            }
+            calls.made++;
+          }
+          const cap = await applyCap(
+            deps,
+            plan.action === 'retry' ? plan.record : undefined,
+            {
+              projectId,
+              periodKey,
+              capAmount,
+              monthlyThreshold: policy.monthlyThreshold,
+              marginPct: policy.hardCapMarginPct!,
+              currentSpend: row.cost,
+              currency: row.currency,
+              provider,
+            },
+          );
+          if (cap.status === 'dry_run') counts.dryRun++;
+          else if (cap.status === 'enforced') counts.enforced++;
+          else if (cap.status === 'failed') counts.failed++;
+          else counts.unknown++;
+        });
+      } catch (e) {
+        errors.push(projectId);
+        logger.error(`${ENFORCE_JOB}: ${projectId}: ${errorSummary(e)}`);
+      }
+    }
+    if (errors.length) {
+      return await finish({
+        status: 'failed',
+        error: `not handled: ${errors.join(', ')}`,
+      });
+    }
+    return await finish({ status: 'succeeded', ...counts });
+  } catch (e) {
+    const error = errorSummary(e);
+    logger.error(`${ENFORCE_JOB} failed: ${error}`);
+    return finish({ status: 'failed', error });
+  }
+}
+
+export type LiftOutcome =
+  | { ok: true; cap: Cap }
+  | {
+      ok: false;
+      reason:
+        | 'busy'
+        | 'not_capped'
+        | 'provider_unavailable'
+        | 'provider_failed';
+    };
+
+type LiftDeps = Pick<
+  EnforcementDeps,
+  | 'knex'
+  | 'store'
+  | 'caps'
+  | 'providers'
+  | 'shadowMode'
+  | 'audit'
+  | 'logger'
+  | 'now'
+  | 'providerTimeoutMs'
+  | 'notifications'
+  | 'recipients'
+>;
+
+/**
+ * Lifts the cap of a project, also a cap not confirmed. The provider is called even in shadow mode: it undoes a write
+ * the plugin really made. It is asked for the record in force, for those whose call was never answered (it may have
+ * finished since), and with nothing else for the latest it was asked about: `not_capped` is answered only for a project
+ * no provider was ever asked to cap. Asking again with nothing in force changes no hold. `release` records the cap as
+ * lifted without calling the provider, for a project restored by hand.
+ *
+ * The request is recorded before the provider is called: from then on no `enforce` is sent for that record, and until
+ * the provider answers, the lift reads as not confirmed and is asked again.
+ */
+export async function liftProjectCap(
+  deps: LiftDeps,
+  options: { projectId: string; actor: string; release?: boolean },
+): Promise<LiftOutcome> {
+  const { projectId, actor, release } = options;
+  const outcome = await withAdvisoryLock(
+    deps.knex,
+    lockKey(projectId),
+    async (): Promise<LiftOutcome> => {
+      const records = await deps.caps.list([projectId]);
+      const held = capInForce(records);
+      const asked = records.filter(c => !c.shadow);
+      const targets = [
+        ...new Set([
+          ...(held ? [held] : asked.slice(-1)),
+          ...asked.filter(c => c.unanswered),
+        ]),
+      ];
+      if (!targets.length) return { ok: false, reason: 'not_capped' };
+      const policy = await deps.store.getPolicy(projectId);
+      const amountNow = policy ? capAmountOf(policy) : null;
+      let first: Cap | undefined;
+      let refused: Refusal | undefined;
+      for (const cap of targets) {
+        const lifted = await liftOne(deps, cap, {
+          actor,
+          auditActor: actor,
+          release,
+          amountNow,
+        });
+        if ('reason' in lifted) refused ??= lifted.reason;
+        else first ??= lifted;
+      }
+      return refused
+        ? { ok: false, reason: refused }
+        : { ok: true, cap: first! };
+    },
+  );
+  return outcome.acquired ? outcome.result : { ok: false, reason: 'busy' };
+}
+
+type Refusal = 'provider_unavailable' | 'provider_failed';
+
+async function liftOne(
+  deps: LiftDeps,
+  cap: Cap,
+  options: {
+    /** Who asked: told to the provider. */
+    actor: string;
+    /** Who acts now: the job, when it asks again. */
+    auditActor: string;
+    release?: boolean;
+    amountNow: number | null;
+  },
+): Promise<Cap | { reason: Refusal }> {
+  const { actor, auditActor, release, amountNow } = options;
+  const { projectId } = cap;
+  const inForce = !!capInForce([cap]);
+  const asked: Cap = {
+    ...cap,
+    liftRequestedAt: cap.liftRequestedAt ?? deps.now(),
+    liftRequestedBy: actor,
+    liftAttempts: (cap.liftAttempts ?? 0) + 1,
+    nextAttemptAt: null,
+    updatedAt: deps.now(),
+  };
+  await deps.caps.save(asked, {
+    action: 'lift_requested',
+    status: asked.status,
+    actor: auditActor,
+    actions: [],
+  });
+  let actions: string[] = [];
+  let refusal: { reason: Refusal; error: string } | undefined;
+  if (release) {
+    await deps.audit.append({
+      actor: auditActor,
+      action: 'cap.release',
+      target: projectId,
+      dryRun: false,
+      details: { capId: cap.id, provider: cap.provider },
+    });
+  } else {
+    const provider = availableProvider(deps.providers, cap.provider);
+    if (!provider) {
+      refusal = {
+        reason: 'provider_unavailable',
+        error: `the provider ${cap.provider} is not available`,
+      };
+    } else {
+      try {
+        const written = await shadowWriteKeepingWrites<LiftCapResult>({
+          shadowMode: false,
+          logger: deps.logger,
+          action: 'cap.lift',
+          target: projectId,
+          actor: auditActor,
+          audit: deps.audit,
+          details: {
+            capId: cap.id,
+            provider: cap.provider,
+            pluginShadowMode: deps.shadowMode,
+          },
+          outcomeOf: r => ({ outcome: r.status }),
+          write: () =>
+            answered(
+              signal =>
+                provider.liftCap(projectId, actor, {
+                  capId: cap.id,
+                  preState: cap.preState,
+                  signal,
+                }),
+              deps.providerTimeoutMs ?? PROVIDER_TIMEOUT_MS,
+            ),
+        });
+        const result = written.executed ? written.result : undefined;
+        actions = (result?.actions ?? []).slice(0, 20).map(redactText);
+        if (result?.status !== 'lifted') {
+          refusal = {
+            reason: 'provider_failed',
+            error: redactText(result?.error ?? 'not lifted'),
+          };
+        }
+      } catch (e) {
+        refusal = {
+          reason: 'provider_failed',
+          error:
+            e instanceof Deadline
+              ? 'provider did not answer in time'
+              : errorSummary(e),
+        };
+      }
+    }
+  }
+  const now = deps.now();
+  if (refusal) {
+    const { error } = refusal;
+    deps.logger.warn(`cap of ${projectId} not lifted: ${error}`);
+    await deps.caps.save(
+      {
+        ...asked,
+        error,
+        nextAttemptAt: new Date(
+          now.getTime() + retryDelayMs(asked.liftAttempts!),
+        ),
+        updatedAt: now,
+      },
+      { action: 'lift', status: 'failed', actor: auditActor, actions, error },
+    );
+    // The job asks no more: said once, whether or not the project is near its next cap.
+    if (inForce && asked.liftAttempts === MAX_ATTEMPTS) {
+      await tellFinOps(deps, { ...asked, error });
+    }
+    return { reason: refusal.reason };
+  }
+  // Nothing was in force: the provider was asked again, and no hold changes.
+  const lifted: Cap = inForce
+    ? {
+        ...asked,
+        status: 'lifted',
+        error: null,
+        updatedAt: now,
+        liftedAt: now,
+        liftedBy: actor,
+        heldUpTo: Math.max(cap.heldUpTo ?? 0, cap.capAmount, amountNow ?? 0),
+      }
+    : { ...asked, error: null, updatedAt: now };
+  await deps.caps.save(lifted, {
+    action: release ? 'release' : 'lift',
+    status: 'lifted',
+    actor: auditActor,
+    actions,
+  });
+  return lifted;
+}

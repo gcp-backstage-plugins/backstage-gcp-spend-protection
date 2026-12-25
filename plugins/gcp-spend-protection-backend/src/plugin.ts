@@ -10,17 +10,35 @@ import {
   gcpCoreServiceRef,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
+  CUSTOM_PROVIDER_ID,
   DEFAULT_PACING_CONFIG,
   GCP_SPEND_PROTECTION_CONFIG_ROOT,
   GCP_SPEND_PROTECTION_PLUGIN_ID,
   gcpSpendPermissions,
   readSpendProtectionConfig,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import {
+  GcpSpendEnforcementProvider,
+  gcpSpendEnforcementExtensionPoint,
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-node';
 import Router from 'express-promise-router';
 import { createProjectsRouter, RequestAccess } from './api/projectsRouter';
 import { ALERT_RESOLVE_JOB, runAlertResolution } from './alerts/resolveJob';
 import { runSpendScan, SPEND_SCAN_JOB } from './billing/spendScan';
 import { createLockedTask } from './jobs/lockedTask';
+import {
+  DEFAULT_ENFORCE_CRON,
+  ENFORCE_JOB,
+  liftProjectCap,
+  runEnforcement,
+} from './enforcement/enforceJob';
+import {
+  createDryRunProvider,
+  createProviderRegistry,
+} from './enforcement/providers';
+import { createEnforcementView } from './enforcement/view';
+import { createWebhookProvider } from './enforcement/webhookProvider';
+import { createCapStore } from './store/CapStore';
 import { createOidcVerifier } from './pubsub/oidcVerifier';
 import { createPushRouter } from './pubsub/pushRouter';
 import { createChannelStore } from './store/ChannelStore';
@@ -64,6 +82,27 @@ import { createTransactionalWrites } from './store/transactionalWrites';
 export const gcpSpendProtectionPlugin = createBackendPlugin({
   pluginId: GCP_SPEND_PROTECTION_PLUGIN_ID,
   register(env) {
+    const added: GcpSpendEnforcementProvider[] = [];
+    env.registerExtensionPoint(gcpSpendEnforcementExtensionPoint, {
+      addProvider(provider) {
+        if (!CUSTOM_PROVIDER_ID.test(provider.id)) {
+          throw new Error(
+            `Enforcement provider '${provider.id}': the id of an added provider starts with 'custom-'`,
+          );
+        }
+        if (provider.reversible !== true) {
+          throw new Error(
+            `Enforcement provider '${provider.id}' is not reversible: a cap must be liftable`,
+          );
+        }
+        if (added.some(p => p.id === provider.id)) {
+          throw new Error(
+            `Enforcement provider '${provider.id}' is added twice`,
+          );
+        }
+        added.push(provider);
+      },
+    });
     env.registerInit({
       deps: {
         httpRouter: coreServices.httpRouter,
@@ -247,7 +286,109 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                 return [];
               })
             : Promise.resolve([]);
+        const webhook = createWebhookProvider(
+          config?.enforcement.webhook ?? {},
+        );
+        const providers = createProviderRegistry([
+          createDryRunProvider(logger),
+          webhook,
+          ...added,
+        ]);
+        const chosen = config?.enforcement.defaultProvider;
+        if (config && chosen?.startsWith('custom-') && !providers.has(chosen)) {
+          // A typo must not leave hard caps silently unenforced; it does not stop the backend either.
+          config.enforcement.problems = [
+            ...(config.enforcement.problems ?? []),
+            `${GCP_SPEND_PROTECTION_CONFIG_ROOT}.enforcement.defaultProvider`,
+          ];
+        }
+        if (config?.enforcement.problems) {
+          logger.error(
+            `No new hard cap until the configuration is corrected: ${config.enforcement.problems.join(
+              ', ',
+            )}`,
+          );
+        }
+        if (
+          webhook.problem &&
+          (chosen === 'webhook' || config?.enforcement.webhook?.url)
+        ) {
+          logger.error(
+            `The webhook enforcement provider is not available: ${webhook.problem}`,
+          );
+        }
+        const caps = createCapStore(knex);
+        const capShadowMode =
+          config?.mode !== 'active' || deps.gcpCore.settings.shadowMode;
+        const simulatedSpend = deps.gcpCore.settings.clientsMode !== 'google';
+        // gcp-core copies its whole inventory at each read: one request, or one run of the job, reads it once.
+        const readEnvironments = () => {
+          let snapshot: Promise<Map<string, string | undefined>> | undefined;
+          return async (projectId: string) => {
+            snapshot ??= deps.gcpCore.inventory
+              .listProjects()
+              .then(
+                found => new Map(found.map(p => [p.projectId, p.environment])),
+              );
+            return (await snapshot).get(projectId);
+          };
+        };
+        const enforcement = {
+          ...createEnforcementView({
+            readEnvironments,
+            logger,
+            store,
+            caps,
+            config,
+            providers,
+            shadowMode: capShadowMode,
+            simulatedSpend,
+            now: () => new Date(),
+          }),
+          lift: (options: {
+            projectId: string;
+            actor: string;
+            release?: boolean;
+          }) =>
+            liftProjectCap(
+              {
+                knex,
+                store,
+                caps,
+                providers,
+                shadowMode: capShadowMode,
+                audit,
+                logger,
+                now: () => new Date(),
+                notifications: deps.gcpCore.notifications,
+                recipients: config?.notifications.finopsRecipients ?? [],
+              },
+              options,
+            ),
+        };
         const channelProject = config && contactsProject(config);
+        // Not awaited: it reads Google, and the backend starts without it.
+        if (
+          config &&
+          Object.values(config.environments).some(
+            e => e.allowedCapModes !== 'soft_only',
+          )
+        ) {
+          void deps.gcpCore.inventory
+            .listProjects()
+            .then(projects => {
+              if (projects.length && !projects.some(p => p.environment)) {
+                logger.warn(
+                  "No project of gcp-core's inventory has an environment: no hard cap can be applied (gcpCore.inventory.environmentLabel)",
+                );
+              }
+            })
+            .catch(e =>
+              logger.warn(
+                `gcp-core inventory not read at start: ${errorSummary(e)}`,
+              ),
+            );
+        }
         // `gitops` (#99): the plugin creates no channel. Publishing addresses in Git is asked for by its own key:
         // accepted domains set for another reason do not switch it on.
         const gitContacts =
@@ -290,6 +431,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                 config?.enforcement.defaultProvider ?? 'dry-run',
             },
             environments: config?.environments ?? {},
+            enforcement,
             budgetProblems,
             unmatchedBudgetEntries,
             budgetsToAdopt: () => toAdopt,
@@ -421,6 +563,55 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
               describe: r => r.status,
             }),
           });
+        }
+
+        // With any configuration: the job also asks again the lifts whose outcome is not known.
+        if (config) {
+          const enforceAt = (cron: string) => ({
+            id: ENFORCE_JOB,
+            frequency: { cron },
+            timeout: { minutes: 30 },
+            fn: createLockedTask({
+              knex,
+              lockKey: `${GCP_SPEND_PROTECTION_PLUGIN_ID}:${ENFORCE_JOB}`,
+              logger,
+              run: () =>
+                runEnforcement({
+                  knex,
+                  store,
+                  caps,
+                  bigQuery: deps.gcpCore.clients.bigQuery,
+                  config,
+                  providers,
+                  shadowMode: capShadowMode,
+                  simulatedSpend,
+                  audit,
+                  environmentOf: readEnvironments(),
+                  notifications: deps.gcpCore.notifications,
+                  recipients: config.notifications.finopsRecipients,
+                  logger,
+                  now: () => new Date(),
+                }),
+              describe: r => r.status,
+            }),
+          });
+          const cron = config.enforcement.scheduleCron;
+          try {
+            await deps.scheduler.scheduleTask(
+              enforceAt(cron ?? DEFAULT_ENFORCE_CRON),
+            );
+          } catch (e) {
+            if (!cron) throw e;
+            // An unreadable cron must not stop the backend: the job runs as by default, and caps nothing new.
+            config.enforcement.problems = [
+              ...(config.enforcement.problems ?? []),
+              `${GCP_SPEND_PROTECTION_CONFIG_ROOT}.enforcement.scheduleCron`,
+            ];
+            logger.error(
+              `No new hard cap: ${GCP_SPEND_PROTECTION_CONFIG_ROOT}.enforcement.scheduleCron is not a schedule`,
+            );
+            await deps.scheduler.scheduleTask(enforceAt(DEFAULT_ENFORCE_CRON));
+          }
         }
 
         if (config?.billingExport.enabled) {

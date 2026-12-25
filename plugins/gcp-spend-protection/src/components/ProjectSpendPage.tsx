@@ -33,6 +33,7 @@ import { PolicyDrawer } from './PolicyDrawer';
 import { Sparkline } from './Sparkline';
 import {
   capBadge,
+  capState,
   filterProjects,
   formatMoney,
   percentOfThreshold,
@@ -411,9 +412,9 @@ function ProjectRow(props: {
       </Cell>
       <Cell>
         <Text style={NOWRAP}>{capBadge(p, settings.shadowMode)}</Text>
-        {p.policy?.isCapped && (
+        {capState(p) && (
           <Text as="div" variant="body-small">
-            capped
+            {capState(p)}
           </Text>
         )}
       </Cell>

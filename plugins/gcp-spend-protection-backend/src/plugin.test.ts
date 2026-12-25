@@ -313,6 +313,7 @@ describeWithPostgres('gcpSpendProtectionPlugin on PostgreSQL 16', () => {
     expect(ids(off.scheduler as any)).toEqual([
       'alert-resolve',
       'budget-sync',
+      'enforce-caps',
       'spend-notify',
     ]);
     const on = await startObserved({
@@ -327,6 +328,7 @@ describeWithPostgres('gcpSpendProtectionPlugin on PostgreSQL 16', () => {
     expect(ids(on.scheduler as any)).toEqual([
       'alert-resolve',
       'budget-sync',
+      'enforce-caps',
       'spend-notify',
       'spend-scan',
     ]);
