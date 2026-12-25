@@ -9,6 +9,7 @@ import {
 import { mockServices, startTestBackend } from '@backstage/backend-test-utils';
 import { AuthorizeResult } from '@backstage/plugin-permission-common';
 import { catalogServiceMock } from '@backstage/plugin-catalog-node/testUtils';
+import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import {
   createGcpCoreService,
   createGitlabGitOpsProvider,
@@ -46,9 +47,7 @@ describeWithPostgres('alert contacts in gitops mode', () => {
     }
   });
 
-  async function start(
-    opts: { domains?: string[]; forgeFails?: (body: string) => string } = {},
-  ) {
+  async function start(opts: { domains?: string[]; refusal?: string } = {}) {
     const tasks = new Map<string, () => Promise<void>>();
     const scheduler = mockServices.scheduler.mock();
     scheduler.scheduleTask.mockImplementation(async task => {
@@ -82,13 +81,10 @@ describeWithPostgres('alert contacts in gitops mode', () => {
         return { status, ok: status < 300, text: async () => text };
       },
     });
-    if (opts.forgeFails) {
-      const fails = opts.forgeFails;
-      gitops.openChangeRequest = async input => {
-        const { GcpCoreError } = jest.requireActual(
-          '@gcp-backstage/backstage-plugin-gcp-core-common',
-        );
-        throw new GcpCoreError('UPSTREAM_ERROR', fails(JSON.stringify(input)));
+    if (opts.refusal) {
+      const { refusal } = opts;
+      gitops.openChangeRequest = async () => {
+        throw new GcpCoreError('UPSTREAM_ERROR', refusal);
       };
     }
     const domains = opts.domains ?? ['example.com'];
@@ -276,7 +272,9 @@ describeWithPostgres('alert contacts in gitops mode', () => {
   });
 
   it('keeps an address out of the state, the log and the audit when the provider quotes it in an error', async () => {
-    const t = await start({ forgeFails: sent => `rejected: ${sent}` });
+    const t = await start({
+      refusal: `rejected: "alertContacts": ["${CONTACT}"]`,
+    });
     await t.save({ alertContacts: [CONTACT] });
     await t.sync();
     const view = await t.view();
