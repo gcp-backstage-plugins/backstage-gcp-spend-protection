@@ -129,7 +129,6 @@ describeWithPostgres('alert contacts of the plugin on PostgreSQL 16', () => {
   it.each([
     ['no accepted domain', { alerts: { contacts: { allowedDomains: [] } } }],
     ['no configuration', { alerts: {} }],
-    ['mutationMode gitops', { mutationMode: 'gitops' }],
   ])('offers and accepts no contact with %s', async (_, config) => {
     const { server } = await start(config);
     const settings = await request(server)

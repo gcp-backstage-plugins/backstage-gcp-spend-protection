@@ -464,3 +464,67 @@ describe('alerts.contacts (issue #95)', () => {
     ]);
   });
 });
+
+describe('gcpSpendProtection.budgets (#117)', () => {
+  const read = (budgets: unknown) => {
+    const r = readSpendProtectionConfig({ budgets });
+    if (!r.configured) throw new Error('not configured');
+    return r;
+  };
+  const budget = 'billingAccounts/000000-000000-000000/budgets/b';
+
+  it.each<[string, unknown, string]>([
+    ['a mistyped key', { adpot: [] }, 'adpot'],
+    [
+      'a mistyped key in an entry',
+      { adopt: [{ projectId: 'demo-project-001', budget, budjet: 'x' }] },
+      'budjet',
+    ],
+    ['a bad entry', { adopt: [{ projectId: 'x', budget }] }, 'adopt.0'],
+    ['a bad allowSecond', { allowSecond: 'sometimes' }, 'allowSecond'],
+  ])('%s is a problem that names it, not a fatal error', (_, raw, word) => {
+    const { config, issues } = read(raw);
+    expect(issues.some(i => i.fatal)).toBe(false);
+    expect(config.budgets.problems.join(' ')).toContain(word);
+  });
+
+  it('reads allowSecond per project or for all, off by default', () => {
+    expect(read(undefined).config.budgets).toEqual({
+      adopt: [],
+      allowSecond: false,
+      problems: [],
+    });
+    expect(read({ allowSecond: 'true' }).config.budgets.allowSecond).toBe(true);
+    expect(
+      read({ allowSecond: ['demo-project-001'] }).config.budgets.allowSecond,
+    ).toEqual(['demo-project-001']);
+  });
+
+  it('tells a mistyped section name', () => {
+    const r = readSpendProtectionConfig({ budget: { adopt: [] } });
+    if (!r.configured) throw new Error('not configured');
+    expect(r.issues.map(i => i.path)).toContain('gcpSpendProtection.budget');
+  });
+});
+
+describe('alerts.contacts.writeToGit', () => {
+  const contacts = (writeToGit?: unknown) => {
+    const r = readSpendProtectionConfig({
+      mutationMode: 'gitops',
+      alerts: {
+        contacts: { allowedDomains: ['example.com'], writeToGit },
+      },
+    });
+    if (!r.configured) throw new Error('not configured');
+    return r;
+  };
+  it('is off unless set', () => {
+    expect(contacts().config.alerts.contacts?.writeToGit).toBeUndefined();
+    expect(contacts('true').config.alerts.contacts?.writeToGit).toBe(true);
+  });
+  it('is a strict switch', () => {
+    expect(contacts('yes').issues).toMatchObject([
+      { path: 'gcpSpendProtection.alerts.contacts.writeToGit', fatal: true },
+    ]);
+  });
+});

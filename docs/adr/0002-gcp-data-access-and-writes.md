@@ -24,9 +24,10 @@ Facts (official documentation, read 2026-12-06):
   `budgetId` to the project through the budget it created (`spend_project_policies.budget_resource_name`)
   ([Programmatic notifications](https://docs.cloud.google.com/billing/docs/how-to/budgets-programmatic-notifications)).
   The notification is an input, never an authority over writes: in `mutationMode: api` only the budget-sync job
-  records a budget (one it created, or found by its own `budgets.list` with the project's `scope`), and it updates a
-  recorded or found budget only when the budget is on the resolved billing account and its `budgetFilter.projects`
-  is exactly the project (`budgetIsOwnedBy`, `-common`); in `mutationMode: gitops` a notification ties an unknown
+  records a budget (one it created or adopted, proven by `spend_budget_creations` for this installation, or one the operator names in
+  `budgets.adopt`, never one found by its display name alone, #117), and it updates a budget only when the budget is on
+  the resolved billing account and its `budgetFilter.projects` is exactly the project (`budgetIsOwnedBy`, `-common`);
+  a patch names the changed fields in `updateMask`, never the filter; in `mutationMode: gitops` a notification ties an unknown
   budget id by display name only when its `billingAccountId` attribute is the project's billing account (configured,
   or from gcp-core), never back to an id the project already replaced, and by compare-and-set (LOT-002 review).
 - **Push authentication.** The push request carries `Authorization: Bearer <OIDC JWT>`; the receiver validates the
@@ -134,4 +135,5 @@ discovery document revision 20261214, read 2026-12-24), and a channel or a budge
 `budget-sync` run compares each budget with recipients (`budgets.list`) with the channels Monitoring shows, and queues
 the project when they differ, when either cannot be read, or when no one is left to alert, so the links are made again
 and the defaults come back (#112). Whether a channel delivers is what Monitoring says (`enabled`,
-`verificationStatus`).
+`verificationStatus`). Defaults turned off by someone else are left off on an adopted budget, and on the plugin's own
+when a channel it cannot list may work (#117; `HOW_TO_INTEGRATE.md`).

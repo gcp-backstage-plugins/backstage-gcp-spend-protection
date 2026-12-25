@@ -61,6 +61,8 @@ export interface ProjectSpend {
   alertChannels?: Array<{ name: string; state: ChannelState | null }>;
   /** With `alertContacts`: what FinOps asked, and whether the budget has its default recipients disabled now. */
   disableDefaultRecipients?: boolean;
+  /** `gitops`: addresses kept from `api` mode that saving contacts would replace. */
+  apiModeContacts?: number;
   defaultRecipientsDisabled?: boolean;
   pendingRequest: {
     id: number;
@@ -87,6 +89,12 @@ export interface SpendSettings {
   mutationMode: 'api' | 'gitops';
   currency: string | null;
   enforcementProvider: string;
+  /** Why the `budgets` configuration cannot be read: no budget is written until it is corrected. */
+  budgetProblems?: string[];
+  /** FinOps only: projects the `budgets` configuration names and that have no saved threshold. */
+  budgetUnmatched?: string[];
+  /** FinOps only: recorded budgets that are written only once `budgets.adopt` names them. */
+  budgetsToAdopt?: { projectId: string; budget: string }[];
   /** The caller holds `gcp.spend.admin.manage` (FinOps); absent from an older backend, read as false. */
   canManage?: boolean;
   /** Absent from an older backend: no contacts. */

@@ -16,6 +16,8 @@ import { LoggerService } from '@backstage/backend-plugin-api';
 import {
   GcpCoreError,
   GitOpsChangeResult,
+  isGcpCoreError,
+  redactText,
 } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import {
   AuditLog,
@@ -26,10 +28,10 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   billingAccountIdOf,
-  budgetIsOwnedBy,
-  BudgetTarget,
-  budgetNeedsUpdate,
+  budgetFieldsToWrite,
   budgetPath,
+  budgetReadingProblems,
+  BudgetTarget,
   buildBudget,
   buildBudgetFile,
   checkAlertContacts,
@@ -49,6 +51,17 @@ import type {
 import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
 import { errorSummary } from '../util/errorSummary';
 import { shadowWriteKeepingWrites } from '../util/shadowWriteKeepingWrites';
+import {
+  alsoAlerting,
+  budgetId,
+  BudgetRefusal,
+  decideBudget,
+  describeWrite,
+  refusalText,
+  refuse,
+  SPEND_CAP,
+  topicDiffers,
+} from './budgetPlan';
 import type { BudgetsClient } from './budgetsClient';
 import {
   ChannelWriteContext,
@@ -63,6 +76,10 @@ import {
 import type { NotificationChannelsClient } from './notificationChannelsClient';
 
 export const BUDGET_SYNC_JOB = 'budget-sync';
+/** In shadow mode, how often the list of what a live write would change is made again. */
+const SHADOW_REFRESH_MS = 24 * 3_600_000;
+/** First segment of the branches this plugin opens in `mutationMode: gitops`. */
+const BRANCH_PREFIX = 'gcp-spend/';
 /** Projects handled per run; the rest wait for the next run. */
 export const BUDGET_SYNC_BATCH = 50;
 const ACTOR = `system:${BUDGET_SYNC_JOB}`;
@@ -70,12 +87,19 @@ const ACTOR = `system:${BUDGET_SYNC_JOB}`;
 export interface BudgetSyncDeps {
   store: Pick<
     SpendStore,
-    'getPolicy' | 'setBudgetResource' | 'startJobRun' | 'finishJobRun'
+    | 'getPolicy'
+    | 'setBudgetResource'
+    | 'budgetCreation'
+    | 'saveBudgetCreation'
+    | 'startJobRun'
+    | 'finishJobRun'
   >;
   outbox: Pick<
     OutboxStore,
-    
-    'dueBudgetSyncs' | 'claimBudgetSync' | 'finishBudgetSync' | 'queueBudgetSync'
+    | 'dueBudgetSyncs'
+    | 'claimBudgetSync'
+    | 'finishBudgetSync'
+    | 'queueBudgetSync'
     | 'budgetSyncStates'
   >;
   budgets: BudgetsClient;
@@ -91,7 +115,9 @@ export interface BudgetSyncDeps {
   config: SpendProtectionConfig;
   /** `gcpCore.settings.shadowMode`. */
   coreShadowMode: boolean;
-  /** Project number and billing account from gcp-core, when it knows them. */
+  /** `gcpCore.clients.mode: simulated`: what is read comes from the simulator, and the shadow list says so. */
+  simulatedClients: boolean;
+  /** Project number and billing account from gcp-core, when it knows them; throws when it cannot be asked. */
   lookupProject(
     projectId: string,
   ): Promise<{ projectNumber?: string; billingAccountId?: string } | undefined>;
@@ -129,7 +155,13 @@ export async function runBudgetSync(
     const due = await deps.outbox.dueBudgetSyncs(
       deps.now(),
       BUDGET_SYNC_BATCH,
-      { includeShadow: !shadow },
+      {
+        includeShadow: !shadow,
+        refreshShadowBefore:
+          shadow && deps.config.mutationMode === 'api'
+            ? new Date(deps.now().getTime() - SHADOW_REFRESH_MS)
+            : undefined,
+      },
     );
     const counts = { synced: 0, shadow: 0, waiting: 0, failed: 0 };
     const failedProjects: string[] = [];
@@ -153,7 +185,13 @@ export async function runBudgetSync(
       try {
         outcome = await syncOne(run, row, shadow);
       } catch (e) {
-        outcome = { status: 'FAILED', error: errorSummary(e) };
+        outcome = {
+          status: 'FAILED',
+          error:
+            e instanceof BudgetRefusal
+              ? refusalText(e.message, e.code)
+              : errorSummary(e),
+        };
       }
       let recorded: boolean;
       try {
@@ -327,10 +365,7 @@ async function checkRecipients(deps: RunDeps, shadow: boolean): Promise<void> {
         const listed = await deps.budgets
           .listAll(account)
           .catch(unread('budgets'));
-        listings.set(
-          account,
-          listed && new Map(listed.map(b => [b.name!, b])),
-        );
+        listings.set(account, listed && new Map(listed.map(b => [b.name!, b])));
       }
       const listing = listings.get(account);
       return { read: !!listing, budget: listing?.get(name) };
@@ -360,10 +395,24 @@ async function checkRecipients(deps: RunDeps, shadow: boolean): Promise<void> {
           );
           const wanted = view.wanted(emails, channelRefs);
           differs = wanted.absent || wanted.ids.some(id => !linked.has(id));
+          const turnedOff =
+            !!rule?.disableDefaultIamRecipients &&
+            !rule.enableProjectLevelRecipients &&
+            ![...linked].some(id => view.working.has(id));
+          // Queued whatever its state only when the sync would turn them back on (`planChannels`); what is
+          // someone else's to decide is said once, then retried with the usual delay.
+          let restorable = turnedOff && !!defaultsOffChannels;
+          if (turnedOff && !defaultsOffChannels) {
+            const proof = await deps.store.budgetCreation(projectId);
+            restorable =
+              !!proof &&
+              proof.name === name &&
+              !proof.adopted &&
+              [...linked].every(id => view.all.has(id));
+          }
+          differs ||= turnedOff;
           silent =
-            (!!rule?.disableDefaultIamRecipients &&
-              !rule.enableProjectLevelRecipients &&
-              ![...linked].some(id => view.working.has(id))) ||
+            restorable ||
             (!!defaultsOffChannels &&
               !defaultsOffChannels.some(n =>
                 view.working.has(notificationChannelId(n)),
@@ -412,6 +461,8 @@ async function planChannels(
   deps: RunDeps,
   projectId: string,
   current: CloudBillingBudget | undefined,
+  /** The budget was not created by the plugin. */
+  adopted: boolean,
 ): Promise<ChannelPlan> {
   const rule = current?.notificationsRule;
   const asRead = rule?.monitoringNotificationChannels ?? [];
@@ -436,21 +487,6 @@ async function planChannels(
   });
   const project = contactsProject(deps.config);
   if (!project) return released();
-  if (current?.spendCap) {
-    // The rule of such a budget is written back as read.
-    const asked =
-      contacts.emails.length > 0 ||
-      contacts.channelRefs.length > 0 ||
-      contacts.disableDefaults;
-    return released(
-      asked
-        ? new GcpCoreError(
-            'CONFLICT',
-            'the budget has a spend cap: it accepts no notification channel and keeps its default recipients, the alert contacts are not applied',
-          )
-        : undefined,
-    );
-  }
   try {
     const domains = deps.config.alerts.contacts!.allowedDomains;
     // Checked again here: a domain removed from the configuration stops receiving at the next sync.
@@ -488,32 +524,45 @@ async function planChannels(
     }
     const working = [...ensured.working, ...referred.working];
     const off = contacts.disableDefaults && working.length > 0;
-    // Given back when the plugin had disabled them, and never left off on a budget with no one else known to work.
-    const offByOthers =
-      !off &&
-      !contacts.defaultsOffChannels &&
-      !!rule?.disableDefaultIamRecipients &&
-      !rule.enableProjectLevelRecipients;
+    // Turned off by someone else (not recorded as the plugin's doing).
+    const theirs =
+      !!rule?.disableDefaultIamRecipients && !contacts.defaultsOffChannels;
+    const offByOthers = !off && theirs && !rule!.enableProjectLevelRecipients;
     const heard = new Set(working.map(notificationChannelId));
+    const seen = new Set(desired.map(notificationChannelId));
     if (offByOthers && merge.foreign > 0) {
       for (const c of await deps.channels.listEmail(project)) {
+        seen.add(notificationChannelId(c.name!));
         if (isWorkingState(channelStateOf(c))) {
           heard.add(notificationChannelId(c.name!));
         }
       }
     }
+    const noneHeard =
+      offByOthers &&
+      !merge.channels.some(n => heard.has(notificationChannelId(n)));
+    // Theirs to decide: on an adopted budget always; on the plugin's own when a channel it cannot see may work.
+    const leftToThem =
+      noneHeard &&
+      (adopted ||
+        merge.channels.some(n => !seen.has(notificationChannelId(n))));
+    // Given back when the plugin had disabled them, or when surely no one is left to alert.
     const giveBack =
-      !off &&
-      (!!contacts.defaultsOffChannels ||
-        (offByOthers &&
-          !merge.channels.some(n => heard.has(notificationChannelId(n)))));
+      !off && (!!contacts.defaultsOffChannels || (noneHeard && !leftToThem));
+    // What someone else turned off on an adopted budget never becomes the plugin's to turn back on.
+    const claim = off && !(adopted && theirs);
     const problems = [
       ...(referred.unusable
         ? [
             `${referred.unusable} referred notification channel(s) not linked: not found, or not allowed`,
           ]
         : []),
-      ...(contacts.disableDefaults && !off
+      ...(leftToThem
+        ? [
+            'the default billing recipients were turned off outside the plugin, which leaves them off: turn them back on in the console, or add a contact or channel that works (none is known to; a channel of another project cannot be seen)',
+          ]
+        : []),
+      ...(contacts.disableDefaults && !off && !theirs
         ? [
             'the default billing recipients are kept: no alert recipient of this budget works',
           ]
@@ -526,14 +575,14 @@ async function planChannels(
       before: () =>
         deps.contacts.recordSync(projectId, {
           linkedChannels: merge.linkedAhead,
-          ...(off ? { defaultsOffChannels: working } : {}),
+          ...(claim ? { defaultsOffChannels: working } : {}),
         }),
       after: () =>
         deps.contacts.recordSync(projectId, {
           linkedChannels: merge.linkedAfter,
           channelStates: { ...ensured.states, ...referred.states },
           ...foreign,
-          ...(off ? {} : { defaultsOffChannels: null }),
+          ...(claim ? {} : { defaultsOffChannels: null }),
         }),
       error: problems.length
         ? new GcpCoreError('CONFLICT', problems.join('; '))
@@ -545,43 +594,23 @@ async function planChannels(
   }
 }
 
-/**
- * The body to write: the rule read from the budget, with the plugin's topic and the planned channels, so what someone
- * else set on it stays (`disableDefaultIamRecipients`, their channels).
- */
-function withNotifications(
-  desired: CloudBillingBudget,
-  current: CloudBillingBudget | undefined,
-  channels: string[],
-  defaults?: boolean,
-): CloudBillingBudget {
-  const { monitoringNotificationChannels: _channels, ...others } =
-    current?.notificationsRule ?? {};
-  const { pubsubTopic: _topic, schemaVersion: _version, ...noTopic } = others;
-  // Without a topic of its own, the plugin leaves the one that is there.
-  const kept = desired.notificationsRule?.pubsubTopic ? noTopic : others;
-  const rule = current?.spendCap
-    ? current.notificationsRule ?? {}
-    : {
-        ...kept,
-        ...desired.notificationsRule,
-        ...(channels.length
-          ? { monitoringNotificationChannels: channels }
-          : {}),
-        ...(defaults === undefined
-          ? {}
-          : { disableDefaultIamRecipients: defaults }),
-      };
-  const { notificationsRule: _rule, ...rest } = desired;
-  return Object.keys(rule).length ? { ...rest, notificationsRule: rule } : rest;
-}
-
 const sameChannels = (a: string[], b: string[]) => {
   const ids = new Set(b.map(notificationChannelId));
   return (
     a.length === b.length && a.every(c => ids.has(notificationChannelId(c)))
   );
 };
+
+const defaultsDiffer = (read: CloudBillingBudget, plan: ChannelPlan) =>
+  plan.defaults !== undefined &&
+  plan.defaults !== !!read.notificationsRule?.disableDefaultIamRecipients;
+
+/** Whether the channels or the default recipients of the budget are not those planned. */
+const recipientsDiffer = (read: CloudBillingBudget, plan: ChannelPlan) =>
+  !sameChannels(
+    read.notificationsRule?.monitoringNotificationChannels ?? [],
+    plan.channels,
+  ) || defaultsDiffer(read, plan);
 
 async function syncOne(
   deps: RunDeps,
@@ -597,7 +626,25 @@ async function syncOne(
       error: 'CONFIG_INVALID: no currency (gcpSpendProtection.currency)',
     };
   }
-  const project = await deps.lookupProject(row.projectId);
+  const problems = deps.config.budgets.problems;
+  if (problems.length) {
+    return {
+      status: 'FAILED',
+      error: refusalText(
+        `gcpSpendProtection.budgets cannot be read, no budget is written until it is corrected: ${problems.join(
+          '; ',
+        )}`,
+        'CONFIG_INVALID',
+      ),
+    };
+  }
+  let project: Awaited<ReturnType<BudgetSyncDeps['lookupProject']>>;
+  let lookupFailed = false;
+  try {
+    project = await deps.lookupProject(row.projectId);
+  } catch {
+    lookupFailed = true;
+  }
   const target: BudgetTarget = {
     projectId: row.projectId,
     projectNumber: project?.projectNumber,
@@ -606,19 +653,27 @@ async function syncOne(
     topic: deps.config.pubsub.topic,
   };
   return deps.config.mutationMode === 'gitops'
-    ? syncGitOps(deps, row, policy, target, shadow)
-    : syncApi(deps, policy, target, project?.billingAccountId, shadow);
+    ? syncGitOps(deps, row, policy, target, shadow, lookupFailed)
+    : syncApi(deps, policy, target, project, shadow, lookupFailed);
 }
 
 async function syncApi(
   deps: RunDeps,
   policy: ProjectPolicy,
   target: BudgetTarget,
-  projectBillingAccount: string | undefined,
+  project: { billingAccountId?: string } | undefined,
   shadow: boolean,
+  lookupFailed: boolean,
 ): Promise<BudgetSyncOutcome> {
   const billingAccountId =
-    deps.config.billingAccountId ?? projectBillingAccount;
+    deps.config.billingAccountId ?? project?.billingAccountId;
+  if (!billingAccountId && lookupFailed) {
+    return {
+      status: 'FAILED',
+      error:
+        "UPSTREAM_UNAVAILABLE: gcp-core could not give the project's billing account; checked again at the next sync",
+    };
+  }
   if (!billingAccountId) {
     return {
       status: 'FAILED',
@@ -632,7 +687,55 @@ async function syncApi(
     currency: target.currency,
     budget: policy.budgetResourceName,
   };
-  let contactsError: GcpCoreError | undefined;
+  const owner = {
+    billingAccountId,
+    projectId: target.projectId,
+    projectNumber: target.projectNumber,
+  };
+  const installation = installationOf(
+    await deps.channelRecords.installationSecret(),
+    deps.installationUrl,
+  ).label;
+  const decide = () =>
+    decideBudget(deps, {
+      policy,
+      desired,
+      currency: target.currency,
+      owner,
+      installation,
+      lookupFailed,
+      details,
+    });
+  // Shadow mode reads, and lists what the first live write would change (#117).
+  let plan: string | undefined;
+  if (shadow) {
+    const source = deps.simulatedClients
+      ? 'SIMULATED Google clients (gcpCore.clients.mode: simulated): read from the simulator, not from your billing account. '
+      : '';
+    try {
+      plan = `${source}${await previewWrite(
+        deps,
+        target,
+        desired,
+        await decide(),
+      )}`;
+    } catch (e) {
+      if (!(e instanceof BudgetRefusal)) throw e;
+      const why = `${source}${e.message}`;
+      await deps.audit.append({
+        actor: ACTOR,
+        action: 'budget.sync',
+        target: target.projectId,
+        dryRun: true,
+        details: { ...details, outcome: 'refused', plan: why },
+      });
+      return { status: 'FAILED', error: refusalText(why, e.code) };
+    }
+    details.plan = plan;
+    deps.logger.info(`${BUDGET_SYNC_JOB}: ${target.projectId}: ${plan}`);
+  }
+  let problem: string | undefined;
+  let others: string[] = [];
   const result = await shadowWriteKeepingWrites({
     onAuditFailure: () => {
       deps.auditFailures.n++;
@@ -645,49 +748,16 @@ async function syncApi(
     audit: deps.audit,
     details,
     write: async () => {
-      const known = policy.budgetResourceName;
-      const owner = {
-        billingAccountId,
-        projectId: target.projectId,
-        projectNumber: target.projectNumber,
-      };
-      // Only a budget of the resolved billing account that tracks this project alone is ever written.
-      let current =
-        known &&
-        billingAccountIdOf(known) === billingAccountIdOf(billingAccountId)
-          ? await deps.budgets.get(known)
-          : undefined;
-      if (known && current && !budgetIsOwnedBy(current, owner)) {
-        details.notOwned = true; // never written; the project gets its own budget
-        current = undefined;
-      } else if (known && !current) {
-        details.recreated = true; // deleted outside the plugin, or on another billing account
-      }
-      if (!current) {
-        // A budget created by an earlier run whose name could not be recorded is adopted, never created twice.
-        const listed = await deps.budgets.findByDisplayName(
-          billingAccountId,
-          desired.displayName,
-          desired.budgetFilter.projects[0],
-        );
-        if (listed && budgetIsOwnedBy(listed, owner, { scopeListed: true })) {
-          current = listed;
-          details.adopted = true;
-        } else {
-          const plan = await planChannels(deps, target.projectId, undefined);
-          contactsError = plan.error;
-          await plan.before();
-          current = await deps.budgets.create(
-            billingAccountId,
-            withNotifications(desired, undefined, plan.channels, plan.defaults),
-          );
-          await plan.after();
-        }
-        details.budget = current.name;
+      const decision = await decide();
+      others = decision.others;
+      let current = decision.current;
+      let created = false;
+      const record = async (name: string) => {
+        details.budget = name;
         const recorded = await deps.store.setBudgetResource(
           target.projectId,
-          current.name!,
-          known ?? null,
+          name,
+          policy.budgetResourceName ?? null,
         );
         if (!recorded) {
           throw new GcpCoreError(
@@ -695,29 +765,141 @@ async function syncApi(
             `the recorded budget of ${target.projectId} changed during the sync`,
           );
         }
-        if (!details.adopted) return current.name;
+      };
+      if (!decision.current) {
+        const channels = await planChannels(
+          deps,
+          target.projectId,
+          undefined,
+          false,
+        );
+        problem = channels.error && errorSummary(channels.error);
+        await channels.before();
+        const body = withContacts(desired, channels);
+        // Recorded before and after: the proof that this budget is the plugin's own, even with a lost answer.
+        const proof = { body, installation, adopted: false };
+        await deps.store.saveBudgetCreation(
+          target.projectId,
+          { ...proof, name: null },
+          deps.now(),
+        );
+        current = await deps.budgets.create(billingAccountId, body);
+        await deps.store.saveBudgetCreation(
+          target.projectId,
+          { ...proof, name: current.name! },
+          deps.now(),
+        );
+        await record(current.name!);
+        // Persisted after the record of the new budget, which clears what was recorded of the previous one.
+        await channels.before();
+        await channels.after();
+        return current.name;
       }
-      const name = current.name ?? known!;
-      const apply = async (read: CloudBillingBudget) => {
-        const plan = await planChannels(deps, target.projectId, read);
-        contactsError = plan.error;
-        const channels =
-          read.notificationsRule?.monitoringNotificationChannels ?? [];
-        await plan.before();
-        const recipients =
-          !sameChannels(channels, plan.channels) ||
-          (plan.defaults !== undefined &&
-            plan.defaults !==
-              !!read.notificationsRule?.disableDefaultIamRecipients);
-        if (recipients) details.recipientsRewritten = true;
-        if (recipients || budgetNeedsUpdate(desired, read)) {
-          await deps.budgets.patch({
-            ...withNotifications(desired, read, plan.channels, plan.defaults),
-            name,
-            etag: read.etag,
+      created = decision.created;
+      current = decision.current;
+      if (decision.link) {
+        details.adopted = true;
+        // The proof of where it comes from: found again after a lost answer, or named by budgets.adopt.
+        await deps.store.saveBudgetCreation(
+          target.projectId,
+          {
+            name: current.name!,
+            body: desired,
+            installation,
+            adopted: !created,
+          },
+          deps.now(),
+        );
+        if (!created && current.name !== policy.budgetResourceName) {
+          // Nothing recorded of another budget (or of a create that failed) is true of the adopted one.
+          await deps.contacts.recordSync(target.projectId, {
+            linkedChannels: [],
+            foreignChannels: 0,
+            foreignChannelIds: [],
+            defaultsOffChannels: null,
           });
         }
-        await plan.after();
+        await record(current.name!);
+      }
+      const name = current.name!;
+      const apply = async (read: CloudBillingBudget) => {
+        if (read.spendCap) {
+          // A cap keeps the default recipients on (NotificationsRule): nothing of the plugin's to give back.
+          if (
+            (await deps.contacts.get(target.projectId))?.defaultsOffChannels
+          ) {
+            await deps.contacts.recordSync(target.projectId, {
+              defaultsOffChannels: null,
+            });
+          }
+          refuse(`budget ${budgetId(read)}: ${SPEND_CAP}`);
+        }
+        const channels = await planChannels(
+          deps,
+          target.projectId,
+          read,
+          !created,
+        );
+        const blocked = budgetReadingProblems(read, target.currency);
+        const fields: string[] = blocked.length
+          ? []
+          : budgetFieldsToWrite(desired, read, { created });
+        const theirTopic = topicDiffers(desired, read) && !created;
+        const topic = desired.notificationsRule?.pubsubTopic;
+        const writesTopic =
+          !blocked.length &&
+          !theirTopic &&
+          !!topic &&
+          topic !== read.notificationsRule?.pubsubTopic;
+        const rule = notificationsToWrite(read, channels, writesTopic && topic);
+        if (recipientsDiffer(read, channels))
+          details.recipientsRewritten = true;
+        const written = describeWrite(desired, read, fields, writesTopic);
+        details.changes = written.changes;
+        const notes = [
+          ...(blocked.length
+            ? [
+                `budget ${budgetId(
+                  read,
+                )} keeps its amount: it does not count the whole monthly spend of the project (${blocked.join(
+                  ', ',
+                )})`,
+              ]
+            : []),
+          ...(theirTopic
+            ? [
+                `budget ${budgetId(
+                  read,
+                )} publishes to another Pub/Sub topic, kept: the plugin gets no notification of it`,
+              ]
+            : []),
+        ];
+        // The contacts' own error is redacted as before; the notes on the budget are the plugin's words.
+        const said = [
+          ...(channels.error ? [errorSummary(channels.error)] : []),
+          ...(notes.length ? [refusalText(notes.join('; '))] : []),
+        ];
+        problem = said.length ? said.join('; ') : undefined;
+        await channels.before();
+        const mask = [...fields, ...(rule ? ['notificationsRule'] : [])];
+        if (mask.length) {
+          await deps.budgets.patch(
+            {
+              name,
+              etag: read.etag,
+              ...(fields.includes('displayName')
+                ? { displayName: desired.displayName }
+                : {}),
+              ...(fields.includes('amount') ? { amount: desired.amount } : {}),
+              ...(fields.includes('thresholdRules')
+                ? { thresholdRules: desired.thresholdRules }
+                : {}),
+              ...(rule ? { notificationsRule: rule } : {}),
+            },
+            mask,
+          );
+        }
+        await channels.after();
       };
       try {
         await apply(current);
@@ -729,7 +911,11 @@ async function syncApi(
         try {
           await apply(fresh);
         } catch (again) {
-          if (again instanceof GcpCoreError && again.code === 'CONFLICT') {
+          if (
+            again instanceof GcpCoreError &&
+            again.code === 'CONFLICT' &&
+            !fresh.spendCap
+          ) {
             throw new GcpCoreError(
               'CONFLICT',
               `the budget of ${target.projectId} changed twice during the sync`,
@@ -741,11 +927,198 @@ async function syncApi(
       return name;
     },
   });
-  if (!result.executed) return { status: 'SHADOW' };
-  // The budget is written; the contacts are not: retried with the usual delay, the previous ones stay meanwhile.
-  return contactsError
-    ? { status: 'FAILED', error: errorSummary(contactsError) }
-    : { status: 'SYNCED' };
+  if (!result.executed) return { status: 'SHADOW', error: plan };
+  // What could be written is; the rest is said, and retried with the usual delay.
+  const note = alsoAlerting(others);
+  if (problem) {
+    return {
+      status: 'FAILED',
+      error: note ? `${problem}; ${note}` : problem,
+    };
+  }
+  return note ? { status: 'SYNCED', error: note } : { status: 'SYNCED' };
+}
+
+/** The budget to create: the plugin's, with the planned channels and default recipients. */
+function withContacts(
+  desired: CloudBillingBudget,
+  plan: ChannelPlan,
+): CloudBillingBudget {
+  const rule = {
+    ...desired.notificationsRule,
+    ...(plan.channels.length
+      ? { monitoringNotificationChannels: plan.channels }
+      : {}),
+    ...(plan.defaults === undefined
+      ? {}
+      : { disableDefaultIamRecipients: plan.defaults }),
+  };
+  return Object.keys(rule).length
+    ? { ...desired, notificationsRule: rule }
+    : desired;
+}
+
+/**
+ * The notification rule to write on an existing budget, or undefined when it stays: everything read from it, with the
+ * topic to add and the planned channels, so what someone else set on it stays.
+ */
+function notificationsToWrite(
+  read: CloudBillingBudget,
+  plan: ChannelPlan,
+  topic: string | false | undefined,
+): CloudBillingBudget['notificationsRule'] {
+  const current = read.notificationsRule ?? {};
+  const defaults = defaultsDiffer(read, plan);
+  if (!topic && !recipientsDiffer(read, plan)) return undefined;
+  const { monitoringNotificationChannels: _channels, ...others } = current;
+  return {
+    ...others,
+    ...(topic ? { pubsubTopic: topic, schemaVersion: '1.0' } : {}),
+    ...(plan.channels.length
+      ? { monitoringNotificationChannels: plan.channels }
+      : {}),
+    ...(defaults ? { disableDefaultIamRecipients: plan.defaults } : {}),
+  };
+}
+
+/** In words, what a live sync would do; throws what it would refuse. No write, no address. */
+async function previewWrite(
+  deps: RunDeps,
+  target: BudgetTarget,
+  desired: CloudBillingBudget,
+  decision: Awaited<ReturnType<typeof decideBudget>>,
+): Promise<string> {
+  const contacts = contactsProject(deps.config)
+    ? await deps.contacts.get(target.projectId)
+    : undefined;
+  const recipients = contacts
+    ? contacts.emails.length + contacts.channelRefs.length
+    : 0;
+  const alerts = [
+    ...(recipients
+      ? [
+          `sets the alert contacts (${contacts!.emails.length} address(es), ${
+            contacts!.channelRefs.length
+          } referred channel(s))`,
+        ]
+      : []),
+    ...(recipients && contacts!.disableDefaults
+      ? ['disables the default billing recipients']
+      : []),
+  ];
+  const note = alsoAlerting(decision.others);
+  const beside = note ? `; ${note}` : '';
+  if (!decision.current) {
+    return `go-live would create a budget of ${target.amount} ${
+      target.currency
+    }${alerts.length ? `, ${alerts.join(', ')}` : ''}${beside}`;
+  }
+  const { current, created, link } = decision;
+  const id = budgetId(current);
+  if (current.spendCap) {
+    refuse(`budget ${id}: ${SPEND_CAP}`);
+  }
+  const blocked = budgetReadingProblems(current, target.currency);
+  if (blocked.length) {
+    throw new BudgetRefusal(
+      `go-live would not change the amount of budget ${id}: it does not count the whole monthly spend of the project (${blocked.join(
+        ', ',
+      )})`,
+    );
+  }
+  const topic = desired.notificationsRule?.pubsubTopic;
+  const addsTopic =
+    !!topic &&
+    topic !== current.notificationsRule?.pubsubTopic &&
+    (created || !current.notificationsRule?.pubsubTopic);
+  const { changes, kept } = describeWrite(
+    desired,
+    current,
+    budgetFieldsToWrite(desired, current, { created }),
+    addsTopic,
+  );
+  const all = [
+    ...changes,
+    ...alerts,
+    ...(!created && topicDiffers(desired, current)
+      ? ['keeps its other Pub/Sub topic: the plugin gets no notification of it']
+      : []),
+  ];
+  return `go-live would ${
+    link && !created ? 'adopt' : 'update'
+  } budget ${id}: ${
+    all.length ? all.join(', ') : 'nothing to change'
+  }; kept: ${kept.join(', ')}${beside}`;
+}
+
+const quotes = (text: string, addresses: readonly string[]) => {
+  const lower = text.toLowerCase();
+  return addresses.some(a => lower.includes(a.toLowerCase()));
+};
+
+/**
+ * gcp-core could not delete the branch it may have created, and its message names it. An error filter replaces a run of
+ * 32 characters or more, which `gcp-spend/<project id>-<epoch ms>` is, with `<redacted>` (#119): the repository, the
+ * prefix and the project are told apart instead, then the cause, so that the audit row, the log and the page all say
+ * what happened and where to look. The cause comes last: the filter also cuts a long message. A cause that quotes an
+ * alert contact is left out. Any other error is returned as it is.
+ */
+function branchLeft(
+  error: unknown,
+  repository: string,
+  projectId: string,
+  addresses: readonly string[],
+): unknown {
+  if (!isGcpCoreError(error) || error.details?.branchLeft === undefined) {
+    return error;
+  }
+  // What gcp-core adds after the provider's own message.
+  const added = error.message.lastIndexOf('; branch ');
+  let cause = added < 0 ? '' : error.message.slice(0, added);
+  if (quotes(cause, addresses)) cause = 'left out (it quotes an alert contact)';
+  // A long repository path is such a run too: its segments are then told apart.
+  const shown =
+    redactText(repository) === repository
+      ? repository
+      : repository.split('/').join(' / ');
+  return new GcpCoreError(
+    error.code,
+    `the GitOps provider may have left a branch in ${shown}: look for it, and maybe its change request, under the prefix ${BRANCH_PREFIX} for project ${projectId}${
+      cause ? `. Cause: ${cause}` : ''
+    }`,
+    { reason: 'branch-left', projectId },
+  );
+}
+
+/**
+ * The addresses of the project's budget file: those typed in `gitops` mode, of a domain accepted now. Nothing is
+ * accepted while `alerts.contacts.allowedDomains` is empty.
+ */
+async function contactsForGit(
+  deps: RunDeps,
+  projectId: string,
+): Promise<string[]> {
+  const settings = deps.config.alerts.contacts;
+  if (!settings?.writeToGit) return [];
+  const stored = await deps.contacts.get(projectId);
+  if (!stored?.inGit) return [];
+  const domains = settings.allowedDomains;
+  return stored.emails
+    .filter(e => checkAlertContacts([e], domains).ok)
+    .slice(0, MAX_ALERT_CHANNELS);
+}
+
+/** A provider may quote the file it refused: an error that names a contact keeps its code only. */
+function withoutContacts(
+  error: unknown,
+  addresses: readonly string[],
+): unknown {
+  if (!isGcpCoreError(error)) return error;
+  if (!quotes(error.message, addresses)) return error;
+  return new GcpCoreError(
+    error.code,
+    'the GitOps provider refused the change; its message quotes an alert contact and is left out',
+  );
 }
 
 async function syncGitOps(
@@ -754,6 +1127,7 @@ async function syncGitOps(
   policy: ProjectPolicy,
   target: BudgetTarget,
   shadow: boolean,
+  lookupFailed: boolean,
 ): Promise<BudgetSyncOutcome> {
   const { repository, pathTemplate, baseBranch } = deps.config.gitops;
   if (!repository) {
@@ -763,6 +1137,7 @@ async function syncGitOps(
         'CONFIG_INVALID: gcpSpendProtection.gitops.repository is required in gitops mode',
     };
   }
+  let alertContacts: string[] = [];
   try {
     if (row.changeRequest) {
       // Whether the request was opened for the latest save, from the save it records (the status may be FAILED
@@ -791,8 +1166,17 @@ async function syncGitOps(
       }
       // The request of an older save was merged or closed: propose the newer save below.
     }
+    if (lookupFailed) {
+      // A file written without the number would change the filter Terraform applies.
+      return {
+        status: 'PENDING',
+        error:
+          "UPSTREAM_UNAVAILABLE: gcp-core could not give the project's number; proposed once it does",
+      };
+    }
     const path = budgetPath(pathTemplate, target.projectId);
-    const content = stableJson(buildBudgetFile(target));
+    alertContacts = await contactsForGit(deps, target.projectId);
+    const content = stableJson(buildBudgetFile({ ...target, alertContacts }));
     const result = await shadowWriteKeepingWrites({
       onAuditFailure: () => {
         deps.auditFailures.n++;
@@ -803,14 +1187,24 @@ async function syncGitOps(
       target: target.projectId,
       actor: ACTOR,
       audit: deps.audit,
-      details: { amount: target.amount, currency: target.currency, path },
+      // Counted, never named.
+      details: {
+        amount: target.amount,
+        currency: target.currency,
+        path,
+        ...(alertContacts.length
+          ? { alertContacts: alertContacts.length }
+          : {}),
+      },
       write: async () => {
         try {
           return await deps.gitops.openChangeRequest({
             repository,
             baseBranch,
             // One branch per attempt: gcp-core refuses an existing branch.
-            branch: `gcp-spend/${target.projectId}-${deps.now().getTime()}`,
+            branch: `${BRANCH_PREFIX}${target.projectId}-${deps
+              .now()
+              .getTime()}`,
             title: `Budget of ${target.projectId}: ${target.amount} ${target.currency}`,
             description: `Monthly budget of ${target.projectId} set to ${target.amount} ${target.currency} in Backstage (gcp-spend-protection).`,
             mutations: [replaceFileMutation(path, content)],
@@ -824,7 +1218,12 @@ async function syncGitOps(
           // gcp-core audits the provider's write in its own log (`gcpcore.gitops.change_request.open`, overrides.audit)
           // and throws AuditAfterWriteError when that row fails after the request was opened: the request exists,
           // so it is kept (never opened twice) and the missing row is counted like this plugin's own.
-          if (!isAuditAfterWriteError(e)) throw e;
+          if (!isAuditAfterWriteError(e)) {
+            throw withoutContacts(
+              branchLeft(e, repository, target.projectId, alertContacts),
+              alertContacts,
+            );
+          }
           deps.logger.error(
             `gcp-core audit row of the change request of ${target.projectId} not written after it was opened`,
           );
@@ -842,6 +1241,9 @@ async function syncGitOps(
     return { status: 'SYNCED' }; // no_change: the file already holds this budget
   } catch (e) {
     // Provider down or refused: the project fails in this run and is retried with a growing delay (issue #16).
-    return { status: 'FAILED', error: errorSummary(e) };
+    return {
+      status: 'FAILED',
+      error: errorSummary(withoutContacts(e, alertContacts)),
+    };
   }
 }

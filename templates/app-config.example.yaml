@@ -28,6 +28,14 @@ gcpSpendProtection:
     verifyBudget: true
 
   # The budget-sync job mirrors each saved threshold into one Cloud Billing budget (api) or a budget file (gitops).
+  # mutationMode api: existing budgets the plugin takes over, one per project (HOW_TO_INTEGRATE.md › Budgets that
+  # already exist). It never takes a budget over by its name.
+  # budgets:
+  #   adopt:
+  #     - projectId: <gcp-project-id>
+  #       budget: billingAccounts/<billing-account-id>/budgets/<budget-id>
+  #   # A project whose budget (it alone, its whole spend) exists gets no second one unless named here (or true).
+  #   allowSecond: [<gcp-project-id>]
   budgetSync:
     scheduleCron: '*/10 * * * *'
 
@@ -89,13 +97,17 @@ gcpSpendProtection:
 
   alerts:
     quietHoursToResolve: 48
-    # E-mail addresses project owners type to be warned about their budget (mutationMode: api). The plugin creates the
-    # Cloud Monitoring e-mail channels in channelProject. Off until both keys are set. The same two keys offer existing
-    # channels of channelProject (by name) and, to FinOps, disabling a budget's default billing recipients.
+    # E-mail addresses project owners type to be warned about their budget. api: the plugin creates the Cloud Monitoring
+    # e-mail channels in channelProject; off until both keys are set; the same two keys offer existing channels of
+    # channelProject (by name) and, to FinOps, disabling a budget's default billing recipients.
+    # gitops: off unless writeToGit is true too; THE ADDRESSES ARE THEN WRITTEN TO THE GIT REPOSITORY of the budget
+    # files and stay in its history; your Terraform creates the channels (HOW_TO_INTEGRATE.md > Alert contacts in
+    # gitops mode).
     contacts:
       channelProject: ${SPEND_ALERT_CHANNEL_PROJECT} # the plugin deletes there only what it created
       allowedDomains: # exact domains; a subdomain is its own entry; empty: nothing is accepted
         - example.com
+      # writeToGit: false # gitops only: publish the typed addresses in Git
 
   enforcement:
     # gcp-native-spend-cap | reversible-workload-stop | webhook | dry-run (ADR 0003). Billing unlinking: never.

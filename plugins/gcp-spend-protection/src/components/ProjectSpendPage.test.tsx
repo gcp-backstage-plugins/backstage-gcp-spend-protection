@@ -114,6 +114,44 @@ describe('ProjectSpendPage', () => {
     expect(screen.getByText('Hard +20% (shadow)')).toBeInTheDocument();
   });
 
+  it('says that budgets are not written, and which configured entries match nothing', async () => {
+    renderPage(
+      fakeApi({
+        getSettings: jest.fn(async () => ({
+          ...settings,
+          budgetProblems: ['gcpSpendProtection.budgets unknown key: adpot'],
+          budgetUnmatched: ['demo-projcet-001'],
+        })),
+      }),
+    );
+    expect(await screen.findByText(/No budget is written/)).toHaveTextContent(
+      'adpot',
+    );
+    expect(screen.getByText(/match no project/)).toHaveTextContent(
+      'demo-projcet-001',
+    );
+  });
+
+  it('shows FinOps the adopt lines of the budgets to name after an upgrade', async () => {
+    renderPage(
+      fakeApi({
+        getSettings: jest.fn(async () => ({
+          ...settings,
+          budgetsToAdopt: [
+            {
+              projectId: 'demo-project-001',
+              budget: 'billingAccounts/000000-000000-000000/budgets/old',
+            },
+          ],
+        })),
+      }),
+    );
+    const lines = await screen.findByLabelText('budgets.adopt lines');
+    expect(lines.textContent).toBe(
+      '- projectId: demo-project-001\n  budget: billingAccounts/000000-000000-000000/budgets/old',
+    );
+  });
+
   it('filters by environment, pacing and alert level', async () => {
     const api = fakeApi({
       listProjects: jest.fn(async () => ({

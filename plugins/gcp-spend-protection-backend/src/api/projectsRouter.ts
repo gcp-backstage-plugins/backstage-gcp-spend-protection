@@ -85,11 +85,16 @@ export interface ProjectsRouterDeps {
     mutationMode: 'api' | 'gitops';
     enforcementProvider: string;
   };
+  /** Why `budgets` cannot be read (no budget is written meanwhile), and the projects it names to no effect. */
+  budgetProblems: readonly string[];
+  unmatchedBudgetEntries(): Promise<string[]>;
+  /** Recorded budgets that are written only once `budgets.adopt` names them. */
+  budgetsToAdopt(): Promise<{ projectId: string; budget: string }[]>;
   /** Every state change and its audit row, in one database transaction. */
   writes: TransactionalWrites;
   /**
-   * Alert contacts (#95), existing channels and default recipients (#100). Absent: not offered (mutationMode gitops, no
-   * channel project or no accepted domain).
+   * Alert contacts (#95), existing channels and default recipients (#100). Absent: not offered (no accepted domain, or
+   * no channel project in `mutationMode: api`). `gitops` (#99): the typed addresses only, written in the budget file.
    */
   contacts?: {
     allowedDomains: readonly string[];
@@ -97,6 +102,7 @@ export interface ProjectsRouterDeps {
     channelProject: string;
     /** The e-mail channels of the channel project, read at save time. */
     listChannels(): Promise<NotificationChannel[]>;
+    gitops?: boolean;
   };
   /** `gcpSpendProtection.environments`: ceilings and allowed cap modes per environment. */
   environments: Readonly<Record<string, EnvironmentPolicy>>;
@@ -160,6 +166,8 @@ export interface ProjectSummary {
    * that of the address' notification channel at the latest sync (null: not synced).
    */
   alertContacts?: Array<{ email: string; state: ContactState | null }>;
+  /** `gitops`: addresses kept from `api` mode, not written to Git, that a save of contacts would replace. */
+  apiModeContacts?: number;
   /** With `alertContacts`: the existing channels referred to, by name; never their address. */
   alertChannels?: Array<{ name: string; state: ContactState | null }>;
   /** With `alertContacts`: what FinOps asked, and whether the budget has its default recipients disabled now. */
@@ -173,6 +181,35 @@ export interface ProjectSummary {
     createdAt: string;
   } | null;
 }
+
+/**
+ * In `gitops`, only addresses typed for Git exist, and nothing of the channels `api` mode holds: neither is shown,
+ * counted nor written.
+ */
+const inThisMode = (
+  c: AlertContacts | undefined,
+  gitops: boolean | undefined,
+): AlertContacts | undefined => {
+  if (!gitops || !c) return c;
+  if (!c.inGit) return undefined;
+  return {
+    ...c,
+    channelStates: {},
+    foreignChannels: 0,
+    foreignChannelIds: [],
+    channelRefs: [],
+    disableDefaults: false,
+    defaultsOffChannels: null,
+  };
+};
+
+const keptFromApi = (
+  c: AlertContacts | undefined,
+  gitops: boolean | undefined,
+) =>
+  gitops && c && !c.inGit && c.emails.length
+    ? { apiModeContacts: c.emails.length }
+    : {};
 
 const recipientsOf = (c: AlertContacts | undefined) => ({
   alertContacts: (c?.emails ?? []).map(email => ({
@@ -561,7 +598,12 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         dailySpend,
         topServices: top[p.projectId] ?? [],
         ...(deps.contacts && readsAddresses(p)
-          ? recipientsOf(contacts.get(p.projectId))
+          ? {
+              ...recipientsOf(
+                inThisMode(contacts.get(p.projectId), deps.contacts.gitops),
+              ),
+              ...keptFromApi(contacts.get(p.projectId), deps.contacts.gitops),
+            }
           : {}),
         budgetSync: sync
           ? {
@@ -627,7 +669,20 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
 
   router.get('/v1/settings', (req, res) =>
     guarded(req, res, async () => {
+      // The permission PUT /policy decides on (above the ceiling, hard_admin_only): the UI offers what the backend applies.
+      const canManage = await deps.access.isAllowed(
+        req,
+        gcpSpendAdminManagePermission,
+      );
+      const unmatched = canManage ? await deps.unmatchedBudgetEntries() : [];
+      // The entries carry the billing account id: FinOps only.
+      const toAdopt = canManage ? await deps.budgetsToAdopt() : [];
       res.json({
+        ...(deps.budgetProblems.length
+          ? { budgetProblems: deps.budgetProblems }
+          : {}),
+        ...(unmatched.length ? { budgetUnmatched: unmatched } : {}),
+        ...(toAdopt.length ? { budgetsToAdopt: toAdopt } : {}),
         alertContacts: {
           enabled: !!deps.contacts,
           allowedDomains: deps.contacts?.allowedDomains ?? [],
@@ -635,11 +690,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         },
         ...deps.settings,
         currency: deps.currency ?? null,
-        // The permission PUT /policy decides on (above the ceiling, hard_admin_only): the UI offers what the backend applies.
-        canManage: await deps.access.isAllowed(
-          req,
-          gcpSpendAdminManagePermission,
-        ),
+        canManage,
         environments: deps.environments,
       });
     }),
@@ -733,11 +784,28 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         field = 'disableDefaultRecipients';
       }
       if (field) {
-        if (!deps.contacts) {
-          refuseRecipients(res, { ok: false, field, reason: 'not_offered' });
+        // Existing channels and default recipients are not offered in `gitops`.
+        let other: RecipientField | undefined;
+        if (deps.contacts?.gitops && alertChannels !== undefined) {
+          other = 'alertChannels';
+        } else if (
+          deps.contacts?.gitops &&
+          disableDefaultRecipients !== undefined
+        ) {
+          other = 'disableDefaultRecipients';
+        }
+        if (!deps.contacts || other) {
+          refuseRecipients(res, {
+            ok: false,
+            field: other ?? field,
+            reason: 'not_offered',
+          });
           return;
         }
-        const stored = await deps.contacts.store.get(projectId);
+        const stored = inThisMode(
+          await deps.contacts.store.get(projectId),
+          deps.contacts.gitops,
+        );
         let check: Awaited<ReturnType<typeof checkRecipients>>;
         try {
           check = await checkRecipients(
@@ -836,7 +904,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
               recipientChange.next.emails,
               who.email,
               now,
-              recipientChange.next,
+              deps.contacts?.gitops ? { inGit: true } : recipientChange.next,
             );
             if (current) await tx.outbox.queueBudgetSync(projectId, now);
           }
@@ -900,7 +968,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
             recipientChange.next.emails,
             who.email,
             now,
-            recipientChange.next,
+            deps.contacts?.gitops ? { inGit: true } : recipientChange.next,
           );
         }
         await tx.outbox.queueBudgetSync(projectId, now);

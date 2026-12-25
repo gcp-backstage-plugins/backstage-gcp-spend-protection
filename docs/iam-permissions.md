@@ -16,7 +16,7 @@ the official pages cited in ADR 0002 and ADR 0003; `templates/terraform/` holds 
 
 | Permission or role | Resource | Why | Source |
 |---|---|---|---|
-| `billing.budgets.get`, `billing.budgets.list`, `billing.budgets.create`, `billing.budgets.update` (e.g. `roles/billing.costsManager`) | The billing account | Create and update one budget per project (`list` finds, before a create, a budget of the project whose name an earlier run could not record); `roles/billing.costsManager` ("Manage budgets and view and export cost information") holds these without billing administration | [Cloud Billing access control](https://docs.cloud.google.com/billing/docs/how-to/billing-access) |
+| `billing.budgets.get`, `billing.budgets.list`, `billing.budgets.create`, `billing.budgets.update` (e.g. `roles/billing.costsManager`) | The billing account | Create and update one budget per project, and adopt those `budgets.adopt` names (`list` finds, before a create, the other budgets of the project; in shadow mode `get` and `list` are used to say what a live write would change); `roles/billing.costsManager` ("Manage budgets and view and export cost information") holds these without billing administration | [Cloud Billing access control](https://docs.cloud.google.com/billing/docs/how-to/billing-access) |
 | `pubsub.topics.setIamPolicy` (template: custom role `gcpSpendBudgetTopicIam` with this one permission, granted on the topic only) | The budget notification topic | Required by the Budgets API when `notificationsRule.pubsubTopic` is set: "Grant the API caller the `pubsub.topics.setIamPolicy` permission on the Pub/Sub topic. If not set, the API call fails with PERMISSION_DENIED" (`NotificationsRule.pubsubTopic`, Budget API discovery document revision 20261201, read 2026-12-06). A topic has its own IAM policy (`projects.topics.setIamPolicy`, Pub/Sub API discovery document revision 20261202), so the grant stays on that topic | [Budget REST reference](https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets) |
 
 The template's custom role is the least-privilege way to grant `pubsub.topics.setIamPolicy`: one permission, on the
@@ -65,6 +65,13 @@ needs:
 | `pubsub.topics.setIamPolicy` (template: the same custom role, bound when `pipeline_sa_email` is set) | The budget notification topic | The files carry `pubsubTopic`, applied as the budget's `all_updates_rule.pubsub_topic`: the same Budgets API rule as above | [Budget REST reference](https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets) |
 | `billing.budgets.delete` (`roles/billing.costsManager` holds it) | The billing account | Only when a budget file is removed: Terraform then deletes its budget | [Budget API access control](https://docs.cloud.google.com/billing/docs/how-to/budget-api-access-control) |
 | `resourcemanager.projects.get` (e.g. `roles/browser`) | Each project whose budget file has no `projectNumber` | `data "google_project"` resolves the project number of the budget filter: "The caller must have `resourcemanager.projects.get` permission for this project" (`projects.get`, Resource Manager v3 discovery document revision 20261115, read 2026-12-06) | [projects.get](https://docs.cloud.google.com/resource-manager/reference/rest/v3/projects/get) |
+
+With alert contacts (`alertContacts` in a budget file), the pipeline's identity also needs, on the channel project
+(`budget_alert_channel_project_id`): `monitoring.notificationChannels.create`, `.get`, `.list`, `.update`, `.delete`
+(template: `roles/monitoring.notificationChannelEditor`, Beta, bound by `main.tf` when `alert_channel_project_id` and
+`pipeline_sa_email` are set). The backend needs none of them in this mode. Whether linking a channel to a budget also
+needs `roles/monitoring.viewer` on that project was not verified against a live organization (see the `api` mode note
+above).
 
 The plugin itself writes no budget in gitops mode. With `pubsub.enabled` and `gcpSpendProtection.pubsub.verifyBudget`
 (default `true`), it reads a budget back before it ties the budget's notifications to a project (see "Push endpoint"

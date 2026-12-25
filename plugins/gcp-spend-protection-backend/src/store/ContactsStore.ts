@@ -31,6 +31,8 @@ export interface AlertContacts {
   disableDefaults: boolean;
   /** While the plugin has them disabled: the working channels that alert instead. Null otherwise. */
   defaultsOffChannels: string[] | null;
+  /** The addresses were typed in `mutationMode: gitops`: only those are written to the budget file (#99). */
+  inGit?: boolean;
 }
 
 export interface ContactsStore {
@@ -41,7 +43,9 @@ export interface ContactsStore {
     emails: string[],
     updatedBy: string,
     at: Date,
-    options?: Partial<Pick<AlertContacts, 'channelRefs' | 'disableDefaults'>>,
+    options?: Partial<
+      Pick<AlertContacts, 'channelRefs' | 'disableDefaults' | 'inGit'>
+    >,
   ): Promise<void>;
   /** What a sync did; the addresses themselves are never written back (a newer save wins). */
   recordSync(
@@ -69,6 +73,7 @@ const toContacts = (r: any): AlertContacts => ({
   channelRefs: r.channel_refs,
   disableDefaults: r.disable_defaults,
   defaultsOffChannels: r.defaults_off_channels,
+  inGit: r.in_git,
 });
 
 export function createContactsStore(knex: Knex): ContactsStore {
@@ -99,6 +104,8 @@ export function createContactsStore(knex: Knex): ContactsStore {
             emails: JSON.stringify(emails),
             updated_by: updatedBy,
             updated_at: at,
+            // Always written: addresses saved without saying so were not typed for Git.
+            in_git: options.inGit ?? false,
             ...recipients,
           })
           .onConflict('project_id')
@@ -106,6 +113,7 @@ export function createContactsStore(knex: Knex): ContactsStore {
             'emails',
             'updated_by',
             'updated_at',
+            'in_git',
             ...Object.keys(recipients),
           ]);
       } catch (e) {

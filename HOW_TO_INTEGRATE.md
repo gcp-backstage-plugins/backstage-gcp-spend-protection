@@ -106,30 +106,112 @@ this option: `terraform state list` shows which), and read the plan before you a
 
 ### Budgets that already exist
 
-In `mutationMode: api`, `mode: active`, the plugin writes a project's budget only when its saved policy is synced:
+`mutationMode: api`. A budget is written only when this installation can prove where it comes from: it created it, or
+`budgets.adopt` named it (both are recorded). Its name, even `gcp-spend-protection <project-id>`, is never enough. The
+installation is known by a secret of its database and by `backend.baseUrl`: a copy of the database served at another URL
+writes none of the original's budgets, and after a change of `backend.baseUrl` the budgets must be named in
+`budgets.adopt` once.
 
-- It takes the budget it recorded for the project, if that budget is on the resolved billing account and tracks exactly
-  that project. Otherwise it looks on that account for a budget of the project named
-  `gcp-spend-protection <project-id>` and **adopts** it if it tracks exactly that project. Otherwise it creates one.
-- A recorded or adopted budget is **rewritten** as soon as its name, projects, period, credit treatment, amount,
-  thresholds or topic differ from the plugin's: the whole budget filter (a filter on services or labels is removed),
-  the amount (a fixed amount replaces "last period's spend"), the five thresholds, and the notification rule, where
-  the channels and recipient settings already there are kept and the topic is replaced when `pubsub.topic` is set.
-- Any other budget is never written. The project then has two budgets and two sets of e-mails.
+```yaml
+gcpSpendProtection:
+  budgets:
+    adopt:
+      - projectId: <gcp-project-id>
+        budget: billingAccounts/<billing-account-id>/budgets/<budget-id>
+```
 
-So, before the first save of a project that already has a budget, choose: let it be adopted (rename it to
-`gcp-spend-protection <project-id>`, only if it tracks that project alone and you accept the rewrite above), or keep it
-apart and delete it once the plugin's budget exists. Never give two budgets that name, and never give it to a spend cap
-budget: the plugin would try to rewrite its amount, which is the cap. Its update does not name `spendCap` in the update
-mask, which the Budgets API requires on a spend cap budget
-(`UpdateBudget` in the Budget API discovery document, `billingBudgets.billingAccounts.budgets.patch`),
-so expect a refused write (`FAILED`); do not count on the refusal.
+**A project that already has a budget doing the same job** (this project **alone**, its **whole** monthly spend, under
+whatever name) gets no second one from the plugin by itself: the sync says `FAILED` and names it. Choose, then restart:
 
-In `mutationMode: gitops` the plugin writes no budget and `templates/terraform/budgets.tf` creates one for each budget
-file: an existing budget stays next to it. To manage it through the file instead, import it before the first apply
-([`google_billing_budget` import](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/billing_budget#import)):
-`terraform import 'google_billing_budget.gcp_spend["<project-id>"]' billingAccounts/<billing-account-id>/budgets/<budget-id>`,
-and read the plan: what the file does not carry is removed.
+- take it over with `budgets.adopt` (not possible, and not suggested, for one with a spend cap, another currency or
+  another Pub/Sub topic), or
+- accept two budgets, each sending its own e-mails, with `budgets.allowSecond`:
+
+```yaml
+gcpSpendProtection:
+  budgets:
+    allowSecond: [<gcp-project-id>] # or true, for every project
+```
+
+A budget over several projects, over the whole billing account, or on some services or labels does not stand in the way:
+the plugin makes its own, and the sync state, the audit row and the shadow list name it ("alerts may also come from
+budget(s) …"), as far as `budgets.list` with the project's `scope` returns it. Its e-mails reach their recipients next to
+the plugin's.
+
+**One billing account.** The plugin supports one billing account: set `gcpSpendProtection.billingAccountId`. Only that
+account is read and written: in an organization with several, a budget of a project on another account is not seen,
+neither named nor in the way. Without the key, a budget sync says `FAILED` with `CONFIG_INVALID` when gcp-core gives no
+billing account for the project, which is the case of its Google inventory today.
+
+**A mistake in `budgets`** (unknown key, bad value) does not stop Backstage: it stops every budget write of this plugin,
+with an error in the start log, in `GET /api/gcp-spend-protection/v1/health` (`status: degraded`), on the Project spend
+page and in each synced project's state, until it is corrected. An entry naming a project with no saved threshold (a
+typo, or nothing saved yet) is logged at start and shown to FinOps on the page. A restart looks again at once at what
+failed or was listed, and at the projects `adopt` names.
+
+**When gcp-core cannot say.** A budget filtered by project number, when gcp-core gives no number and the listing of the
+project does not confirm it, is neither written nor replaced: the sync says so and retries. When the gcp-core inventory
+fails, nothing is created (and in `gitops` mode no file is proposed).
+
+**Adoption is refused**, with the reason in the project's sync state and nothing written, when the budget does not
+exist, is not on the project's billing account, does not track exactly that project, has a spend cap, or would not
+measure what the plugin shows (the whole monthly spend of the project in the policy's currency): a filter on services,
+labels, subaccounts or folders, a custom, quarterly or yearly period, a credit treatment other than "include all
+credits", another currency, or another Pub/Sub topic. Fix the budget in the console (or keep it apart). It is also
+refused while the project already has a budget of the plugin: delete the one you do not want.
+
+**What a write changes on an adopted budget**, with an update mask naming only that
+([`budgets.patch`](https://docs.cloud.google.com/billing/docs/reference/budget/rest/v1/billingAccounts.budgets/patch)):
+
+- the amount, set to the project's saved threshold (a fixed amount replaces "last period's spend");
+- the Pub/Sub topic of `pubsub.topic`, only if the budget has none;
+- the alert contacts and default recipients, only as set in the plugin (the notification rule is sent whole, with
+  everything read from it).
+
+Its name, filter, period, thresholds (forecasted ones included) and other channels stay. The plugin does not add its
+five thresholds: a budget without any crossed threshold in its rules reports none.
+
+**After adoption**, a hand change to the name or thresholds stays. **The amount saved in Backstage wins**: the next
+sync of the project writes it over an amount changed by hand (the audit row says `900 EUR → 600 EUR`). A filter,
+period or credit change added by hand stays, the amount is then no longer written and the sync says `FAILED`; the same
+for another topic, except that the amount is still written. A spend cap added by hand: nothing is written any more.
+On the plugin's own budget, name, thresholds, amount and topic are restored; its filter is never rewritten.
+
+The plugin never deletes a budget, and has no way to delete a policy. Removing an `adopt` entry does not give the
+budget back: a budget once adopted stays recorded for the project and keeps receiving its amount.
+
+**Before going live**, save the threshold of each project in `mode: shadow`. The project's sync state then says what
+the first live write would do (`go-live would adopt budget <id>: amount 42 EUR → 500 EUR; kept: …`), would create
+(naming the budgets that stay untouched next to it, when `allowSecond` covers the project), or why it refuses or asks for
+a choice (`FAILED`). With `gcpCore.clients.mode: simulated` the text starts with `SIMULATED`: it comes from an empty
+simulator and says nothing of your billing account. Set `gcpCore.clients.mode: google` (shadow mode stays: nothing is
+written). The same text is in the `budget.sync` audit row. The list is made again every 24 hours, and
+on each save. It reads Google, so shadow mode needs `billing.budgets.get` and `.list` too. A project with no saved
+threshold is not listed and nothing of its budgets is written.
+
+**Before going live, try one adoption.** Go live only if this holds on a test budget you made yourself in the Google
+console: with a test project, a budget with its own name, one threshold and one e-mail channel, named in `budgets.adopt`,
+the shadow list announces only the amount (and the topic), and after one live sync the console shows the new amount
+while name, scope (that project alone), period, credits, thresholds and channel are as you made them. Open the budget
+and read each of these; also check that no second budget appeared on the billing account. Then, with a budget over the
+whole billing account in place: **does listing the budgets of a project return the global one?** Save a threshold for a
+project in shadow mode and see whether it is named ("alerts may also come from …"): the API reference does not say, so
+if it is not named, do not count on the plugin to tell you about it. The masked patch and the
+fields the API returns are taken from its documentation and have not been tried against Google by this project.
+
+**Upgrading** from an earlier version: a budget recorded before this one has no proof of where it comes from, so it is
+not written until `budgets.adopt` names it. At start, the backend log and the Project spend page of a FinOps
+administrator list those budgets with the lines to paste (they carry the billing account id); one with a spend cap, gone
+or wider than the project is left out. The sync of each says `FAILED` at its next save. Once named it is an
+adopted budget: only the amount, a missing topic and the contacts are written, so one the plugin had made itself no
+longer follows a change of `pubsub.topic` (change it in the console) or gets its name and thresholds back. The same
+applies to a budget recorded from a GitOps notification before a switch to `mutationMode: api`. An older backend
+instance still rewrites whole budgets: upgrade all instances together.
+
+In `mutationMode: gitops` the plugin writes no budget and `budgets.adopt` is ignored: `templates/terraform/budgets.tf`
+creates one per budget file, next to any existing one. To manage an existing one through the file, import it first
+([`google_billing_budget` import](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/billing_budget#import))
+and read the plan: Terraform removes what its resource does not carry.
 
 ## Phase 3. IAM
 
@@ -180,9 +262,10 @@ it with `roles/billing.viewer` unless `verify_budget = false` (keep that variabl
    import '@backstage/ui/css/styles.css';
    ```
 
-### Alert contacts (optional, `mutationMode: api`)
+### Alert contacts (optional)
 
-Project owners type e-mail addresses in the policy form; the plugin creates the Cloud Monitoring e-mail channels and
+In `mutationMode: gitops` they work differently: see [Alert contacts in gitops mode](#alert-contacts-in-gitops-mode).
+The rest of this section is about `mutationMode: api`. Project owners type e-mail addresses in the policy form; the plugin creates the Cloud Monitoring e-mail channels and
 links them to the project's budget, next to the default billing recipients (the billing account administrators and
 users), which keep receiving the alerts unless FinOps disables them for a project (below).
 
@@ -211,14 +294,15 @@ What to know:
   account the plugin does not know cannot be seen: do not link the plugin's channels there by hand.
 - A channel is found again by its recorded id, not by the address Google reads back (it may be partial). A channel made
   by hand whose address cannot be read is not reused: the plugin creates its own, once.
-- A budget with a spend cap accepts no channel and keeps its default recipients: the sync reports it (`FAILED`) and
-  creates none.
+- A budget with a spend cap is never written ("Budgets that already exist"): the sync reports it (`FAILED`) and
+  creates no channel.
 - A channel problem (quota, permission) leaves the budget's channels as they were, still writes the amount, and shows
   the sync `FAILED`, retried.
 - In shadow mode nothing is created or linked. Contacts apply at the project's next budget sync, that is when its
   policy is saved; a domain you remove stops receiving at that moment too.
 - Removing the `alerts.contacts` keys, or moving to `gitops`, leaves the linked channels on the budgets: the plugin no
-  longer manages them.
+  longer manages them. An address typed in `api` mode is never written to Git after a move to `gitops`: it has to be
+  typed again there.
 - The form shows a channel as not verified or disabled when Monitoring says so (it then receives nothing). The
   official pages read do not say that e-mail channels need verification.
 - A recipient without a billing or project viewer role gets the e-mail but cannot open the budget.
@@ -242,9 +326,20 @@ Who may use them is the plugin's proposal, not yet an operator decision (`docs/D
   It is refused without a contact or channel that can work, and the same reference asks that a budget with thresholds
   keeps at least one e-mail option. The plugin writes it only while one of the project's channels exists, is enabled and
   is not `UNVERIFIED`. Removing the last contact and channel removes the wish too.
-- **It never stays off with nobody else to alert.** Each `budget-sync` run compares, saved or not, what the budget of
+- **Turned off by someone else** (in the console, by another tool): the plugin did not do it and does not take it over,
+  even if FinOps asks for the same later on an adopted budget. When it knows no alert recipient of that budget that
+  works:
+  - on an **adopted** budget (`budgets.adopt`) it never turns them back on;
+  - on a budget **it created**, it turns them back on only when it is sure no one is left: the budget has no channel, or
+    every channel on it is an e-mail channel of the channel project and none works. A channel it cannot see (another
+    project) is unknown, not absent: it leaves them off.
+
+  Where it leaves them off, the sync says `FAILED` and asks you to choose: turn them back on in the console, or add a
+  contact or channel that works. A budget with no contact and no channel set in the plugin is only looked at when its
+  project is synced (a save, a restart that names it). This rule is the plugin's proposal.
+- **What the plugin turned off never stays off with nobody else to alert.** Each `budget-sync` run compares, saved or not, what the budget of
   each project with contacts or channels really carries with what is wanted: a channel unlinked in the console, or
-  dropped by an instance of an older version, is linked again. When no channel works (deleted, disabled, not verified),
+  dropped by an instance of an older version, is linked again. When none of the channels the plugin relied on works (deleted, disabled, not verified),
   when Monitoring cannot be read, or once `alerts.contacts` is removed, the defaults come back, the sync says `FAILED`
   with the reason, and they are disabled again at a retry once a channel works. A budget or a Monitoring that cannot be
   read is `FAILED`, never `SYNCED`. Between a change made outside the plugin and the next run
@@ -258,6 +353,39 @@ Who may use them is the plugin's proposal, not yet an operator decision (`docs/D
   (`20261225000000_alert_recipients.js`): with this version's files, run its `down` (Knex, table
   `spend_knex_migrations`) before starting the older one. The `down` forgets the referred channels and the choice to
   disable the defaults.
+
+### Alert contacts in gitops mode
+
+With `mutationMode: gitops`, `alerts.contacts.writeToGit: true` and a non-empty `alerts.contacts.allowedDomains`,
+project owners type e-mail addresses in the policy form (`channelProject` is not used). `writeToGit` is off by default:
+accepted domains alone publish nothing, and the backend says at start that the option exists. The plugin creates no channel and needs no new permission: it writes
+the addresses in the optional `alertContacts` field of the project's budget file (1 to 5, unique), and your Terraform
+creates the channels. Existing channels and the default recipients switch are not offered in this mode.
+
+**Stop and ask** the operator before you set `writeToGit`:
+
+- **the addresses are written to the Git repository** of the budget files: everyone who can read it sees them, and its
+  history keeps them after a removal. The form says so to whoever types them;
+- as in `api` mode, whoever holds `gcp.spend.project.configure` on a project can type any address of these domains,
+  without its owner's consent.
+
+**Upgrade before you set them**, in this order: (1) copy the new `schemas/budget-file.schema.json` into the budgets
+repository (the old copy refuses a file with `alertContacts`); (2) update `templates/terraform/budgets.tf` in your
+pipeline, set `budget_alert_channel_project_id` (Monitoring API enabled) and grant the pipeline the channel role there
+(`docs/iam-permissions.md`; `main.tf` does it with `alert_channel_project_id` and `pipeline_sa_email`); (3) set
+`writeToGit: true` and the domains. Files written before stay valid, and `schemaVersion` stays 1.
+
+What to know:
+
+- A budget takes at most 5 e-mail channels, those your Terraform or a person added to it included: the plugin does not
+  see those, so it can accept 5 addresses that the apply then refuses.
+- The channels of `budgets.tf` are one per distinct address, keyed by a hash so that plans and logs do not print it.
+  The address is in the files and in the Terraform state.
+- A change of the contacts is a change request like a change of the amount: it applies once merged. While one is open,
+  the next change waits.
+- A domain you remove, emptying the list, or `writeToGit: false`, takes the addresses out of the file at the project's
+  next save: the change request shows the removal.
+- Saving contacts here replaces the list kept from `api` mode, if any; the form says how many.
 
 ### Install from GitHub
 
@@ -303,15 +431,16 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 
 1. In the **root** `package.json`, add these lines to `resolutions` (keep yours). The packages refer to each other by
    version numbers that no registry has; without these lines `yarn install` fails on the first missing one. The
-   gcp-core commit must be the one of the root `package.json` of this repository at `<sha>` (with several plugins of
-   the suite, install commits that pin the same one):
+   gcp-core commit must be the one of the root `package.json` of this repository at `<sha>`. With several plugins of
+   the suite whose commits pin different gcp-core commits, use the newest of those gcp-core commits on every gcp-core
+   line:
 
 ```json
   "resolutions": {
-    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=1c2392f817414ce90439ce665e1d963b814e9332",
-    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=1c2392f817414ce90439ce665e1d963b814e9332",
-    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=1c2392f817414ce90439ce665e1d963b814e9332",
-    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=1c2392f817414ce90439ce665e1d963b814e9332",
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=7f3f283e21e5932024d295ccae680f09b0152825",
+    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=7f3f283e21e5932024d295ccae680f09b0152825",
+    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=7f3f283e21e5932024d295ccae680f09b0152825",
+    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=7f3f283e21e5932024d295ccae680f09b0152825",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection&commit=<sha>",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection-backend&commit=<sha>",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection-common&commit=<sha>",
@@ -322,7 +451,7 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 2. In `packages/backend/package.json`, add to `dependencies`:
 
 ```json
-    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=1c2392f817414ce90439ce665e1d963b814e9332",
+    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=7f3f283e21e5932024d295ccae680f09b0152825",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection-backend&commit=<sha>"
 ```
 
@@ -438,8 +567,9 @@ applies budgets. **Do**:
 
 One change request per project is open at a time: a save made while it is open waits and is proposed once it is
 merged or closed (ADR 0006, proposed, #38); the page shows the state and the link. Each attempt opens its own branch
-(`gcp-spend/<project-id>-<epoch ms>`). The project id is written byte for byte in the title, commit message and
-description (`my-project-123456` included), so it can be copied and searched, unless a forge would read part of it
+(`gcp-spend/<project-id>-<epoch ms>`). The commit message is the title, then a `Gcp-Core-Request: <random id>` line
+that gcp-core adds (a pipeline rule on commit messages has to accept it). The project id is written byte for byte in
+the title, commit message and description (`my-project-123456` included), so it can be copied and searched, unless a forge would read part of it
 as a reference: a `gh-<digits>` or `gl-<digits>` word, or a prefix you list in gcp-core's
 `gcpCore.referencePrefixes` (`*`: every digit run after a hyphen), gets a zero-width space before its digits. The requester e-mail of the "Requested by" line follows the same rule.
 A change request of the latest save **closed without merge** ends in `REFUSED`:
@@ -448,6 +578,16 @@ the next save of the project proposes again. A change
 request opened by a run that could not record it is named in the backend log (it stays open; close it by hand) and
 the next attempt, after the retry delay (5 minutes, doubling up to 6 hours: each attempt is counted before it
 writes), opens a new one.
+
+**The file belongs to the plugin**: saving a budget proposes the whole file again, so it proposes to overwrite edits
+made by hand in it. They show as reverted in the diff of the change request: read it before you merge, and keep your own
+settings in your IaC, not in the file.
+
+**A branch left behind**: when a write fails and gcp-core cannot tell that no branch it created remains, the project's
+state (`FAILED`), the backend log and the audit row say that one may have been left, in which repository, under the
+prefix `gcp-spend/` for that project, and why the write failed. Look at the branches `gcp-spend/<project-id>-…` and at
+their change requests, if any, and delete what is left. The write is retried
+on a new branch in the meantime.
 
 ## Phase 6. Verify, in shadow mode
 
@@ -462,10 +602,8 @@ writes), opens a new one.
 - The `budget-sync` job runs on `budgetSync.scheduleCron` (default every 10 minutes, one instance at a time). In shadow
   mode it writes nothing and audits `budget.sync` as `shadow_skip` (state `SHADOW`). In `mode: active` with
   `mutationMode: api` it creates or updates one budget per project (state `SYNCED`; a failure is retried with a
-  growing delay, 5 minutes up to 6 hours; before creating it looks for the project's budget by display name,
-  `gcp-spend-protection <project-id>`, so a budget whose name could not be recorded is adopted, never duplicated;
-  it updates a budget only when it is on the resolved billing account and tracks that one project, otherwise it
-  leaves that budget untouched and creates the project's own);
+  growing delay, 5 minutes up to 6 hours). Which budget it may write, and what of it, is in phase 2 › "Budgets that
+  already exist";
   with `mutationMode: gitops` it opens one change request (state `AWAITING_MERGE`, then `SYNCED` once merged,
   `REFUSED` once closed without merge; a GitOps provider error is `FAILED`, retried with the same delays, and named
   in the job run). A change request is audited twice, in two logs: `budget.sync` in `spend_audit_log` (the plugin's
