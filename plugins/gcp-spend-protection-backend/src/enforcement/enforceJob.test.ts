@@ -926,6 +926,30 @@ describeWithPostgres('hard-cap enforcement on PostgreSQL 16', () => {
       ]);
     });
 
+    it('is mailed after the fifth failure, also with the spend under the cap', async () => {
+      await policy();
+      const { lift } = failing();
+      await runEnforcement(setup().deps);
+      const { deps, at, notifications } = setup({
+        lift,
+        spend: { [PROJECT]: 1 },
+      });
+      const unconfirmed = () =>
+        notifications.outbox.filter(m => m.text.includes('not confirmed'))
+          .length;
+      await liftIt(deps);
+      for (let i = 1; i < 4; i++) {
+        at(later(i * 400));
+        await runEnforcement(deps);
+      }
+      expect(unconfirmed()).toBe(0);
+      for (let i = 4; i < 8; i++) {
+        at(later(i * 400));
+        await runEnforcement(deps);
+      }
+      expect(unconfirmed()).toBe(1);
+    });
+
     it('holds back the next cap out loud: logged each run, mailed once a month', async () => {
       await policy();
       const { lift } = failing();

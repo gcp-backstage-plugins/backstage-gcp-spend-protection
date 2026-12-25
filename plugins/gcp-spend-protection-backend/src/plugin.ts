@@ -321,11 +321,21 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
         const capShadowMode =
           config?.mode !== 'active' || deps.gcpCore.settings.shadowMode;
         const simulatedSpend = deps.gcpCore.settings.clientsMode !== 'google';
-        const environmentOf = async (projectId: string) =>
-          (await lookupProject(projectId))?.environment;
+        // gcp-core copies its whole inventory at each read: one request, or one run of the job, reads it once.
+        const readEnvironments = () => {
+          let snapshot: Promise<Map<string, string | undefined>> | undefined;
+          return async (projectId: string) => {
+            snapshot ??= deps.gcpCore.inventory
+              .listProjects()
+              .then(
+                found => new Map(found.map(p => [p.projectId, p.environment])),
+              );
+            return (await snapshot).get(projectId);
+          };
+        };
         const enforcement = {
           ...createEnforcementView({
-            environmentOf,
+            readEnvironments,
             logger,
             store,
             caps,
@@ -350,6 +360,8 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                 audit,
                 logger,
                 now: () => new Date(),
+                notifications: deps.gcpCore.notifications,
+                recipients: config?.notifications.finopsRecipients ?? [],
               },
               options,
             ),
@@ -553,7 +565,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                   shadowMode: capShadowMode,
                   simulatedSpend,
                   audit,
-                  environmentOf,
+                  environmentOf: readEnvironments(),
                   notifications: deps.gcpCore.notifications,
                   recipients: config.notifications.finopsRecipients,
                   logger,

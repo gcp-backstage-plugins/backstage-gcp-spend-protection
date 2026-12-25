@@ -527,25 +527,11 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
     );
     const capViews = await deps.enforcement?.projects(
       [...policies.values()],
-      ids,
-    );
-    const blockers = new Map(
-      deps.enforcement
-        ? await Promise.all(
-            list.map(
-              async p =>
-                [
-                  p.projectId,
-                  await deps.enforcement!.saveBlocker(
-                    p.projectId,
-                    p.environment ??
-                      policies.get(p.projectId)?.environment ??
-                      null,
-                  ),
-                ] as const,
-            ),
-          )
-        : [],
+      list.map(p => ({
+        projectId: p.projectId,
+        environment:
+          p.environment ?? policies.get(p.projectId)?.environment ?? null,
+      })),
     );
     const summaries: ProjectSummary[] = [];
     for (const p of [...list].sort((a, b) =>
@@ -629,9 +615,6 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         dailySpend,
         topServices: top[p.projectId] ?? [],
         ...capViews?.get(p.projectId),
-        ...(blockers.get(p.projectId)
-          ? { hardCapBlocker: blockers.get(p.projectId)! }
-          : {}),
         ...(deps.contacts && readsAddresses(p)
           ? recipientsOf(contacts.get(p.projectId))
           : {}),

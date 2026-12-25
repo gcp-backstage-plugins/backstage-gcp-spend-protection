@@ -488,8 +488,12 @@ gcp-core, `gcpCore.inventory.cacheTtlSeconds`), with the environment's policy as
 at the amount the owner confirmed: nothing is capped, and the page and the log say so, when the inventory does not give
 the project an environment or gives another one than the policy was saved in, when the saved margin is above today's
 `maxHardCapMarginPct`, or, for a policy FinOps did not save, when the amount is below today's
-`minSelfServiceThreshold` or the environment became `hard_admin_only`, or when the billing export's currency is not the
-policy's. Save the policy again (FinOps where it says so). A lowered self-service ceiling changes no confirmed amount
+`minSelfServiceThreshold` or the environment became `hard_admin_only`. Save the policy again (FinOps where it says so).
+Nothing is capped either when the billing export's currency is not the policy's, and **saving again does not change a
+policy's currency**: it keeps the one of its first save. Set `gcpSpendProtection.currency` to the billing account's; for
+a policy already saved in another one, clear it on the plugin's database
+(`UPDATE spend_project_policies SET currency = NULL WHERE project_id = '<project-id>'`), then save the policy with the
+amount in the new currency. A lowered self-service ceiling changes no confirmed amount
 and stops nothing. The drawer warns before a save the inventory would not follow, and the backend says at start when no
 project of the inventory has an environment. **With an access
 resolver that takes environments from elsewhere than the inventory** (catalog annotations, say), give the inventory the
@@ -512,7 +516,8 @@ force stays until it is lifted. The states are in
 environment is `hard_admin_only`, or cannot be read, only `gcp.spend.admin.manage` lifts.** There is no button on the
 page yet. The provider receives the state it returned when it capped. **Until the provider answers `lifted`, the page
 says `lift not confirmed`, not `capped`**, and the job asks again with the same `capId`, up to 5 times. Such a cap holds
-back the next one: each run that would cap logs it, the page says it, and `finopsRecipients` are mailed once a month.
+back the next one: each run that would cap logs it, the page says it, and `finopsRecipients` are mailed once a month;
+they are also mailed after the fifth failed lift, whatever the spend.
 Check the project, then lift again or release. Once a lift is asked, no `enforce` is sent again
 for that cap, even when the lift fails. A lift holds, for the month of the cap and the month it is made in, until the
 cap amount is raised. A cap the plugin really applied is lifted even if it has gone back to shadow mode since. Asking

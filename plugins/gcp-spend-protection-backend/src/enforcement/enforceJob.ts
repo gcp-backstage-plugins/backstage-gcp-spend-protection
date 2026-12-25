@@ -265,7 +265,10 @@ function keptState(
   return undefined;
 }
 
-async function tellFinOps(deps: EnforcementDeps, cap: Cap) {
+async function tellFinOps(
+  deps: Pick<EnforcementDeps, 'notifications' | 'recipients' | 'logger'>,
+  cap: Cap,
+) {
   if (!deps.recipients.length) return;
   const state = cap.liftRequestedAt && cap.status !== 'lifted';
   const what = {
@@ -703,6 +706,8 @@ type LiftDeps = Pick<
   | 'logger'
   | 'now'
   | 'providerTimeoutMs'
+  | 'notifications'
+  | 'recipients'
 >;
 
 /**
@@ -864,6 +869,10 @@ async function liftOne(
       },
       { action: 'lift', status: 'failed', actor: auditActor, actions, error },
     );
+    // The job asks no more: said once, whether or not the project is near its next cap.
+    if (inForce && asked.liftAttempts === MAX_ATTEMPTS) {
+      await tellFinOps(deps, { ...asked, error });
+    }
     return { reason: refusal.reason };
   }
   // Nothing was in force: the provider was asked again, and no hold changes.

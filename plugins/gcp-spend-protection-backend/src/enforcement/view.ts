@@ -36,6 +36,11 @@ export interface ProjectCapView {
   hardCap?: HardCapStatus;
   /** The record in force, else this month's latest; null when there is none. */
   cap: CapView | null;
+  /**
+   * Why a hard cap saved now would never be applied: the inventory, which the job asks, gives the project no
+   * environment or another one than the save uses. Absent when it would.
+   */
+  hardCapBlocker?: 'environment_unknown' | 'environment_changed';
 }
 
 export interface EnforcementView {
@@ -43,25 +48,19 @@ export interface EnforcementView {
   installation(): Promise<HardCapStatus>;
   projects(
     policies: ProjectPolicy[],
-    projectIds: string[],
+    /** With the environment a save of each would use. */
+    listed: Array<{ projectId: string; environment: string | null }>,
   ): Promise<Map<string, ProjectCapView>>;
   /** Key paths of `enforcement` that are wrong: no new cap meanwhile. */
   problems(): readonly string[];
   /** Whether someone who is not FinOps may lift: not where the environment is `hard_admin_only`, or not known. */
   ownerMayLift(projectId: string): Promise<boolean>;
-  /**
-   * Why a hard cap saved now would never be applied: the inventory, which the job asks, gives the project no
-   * environment or another one than the save uses. Null when it would.
-   */
-  saveBlocker(
-    projectId: string,
-    environment: string | null,
-  ): Promise<'environment_unknown' | 'environment_changed' | null>;
 }
 
 export function createEnforcementView(deps: {
   store: Pick<SpendStore, 'getState' | 'getPolicy'>;
-  environmentOf: EnforcementDeps['environmentOf'];
+  /** A reader of environments for one request: the inventory is read at most once through it. */
+  readEnvironments: () => EnforcementDeps['environmentOf'];
   logger: EnforcementDeps['logger'];
   caps: Pick<CapStore, 'list'>;
   /** Undefined without a configuration: nothing is enforced. */
@@ -98,7 +97,7 @@ export function createEnforcementView(deps: {
       const saved = (await deps.store.getPolicy(projectId))?.environment;
       let current: string | undefined;
       try {
-        current = await deps.environmentOf(projectId);
+        current = await deps.readEnvironments()(projectId);
       } catch {
         return false;
       }
@@ -112,20 +111,26 @@ export function createEnforcementView(deps: {
         !adminOnly(saved)
       );
     },
-    async saveBlocker(projectId, environment) {
-      let current: string | undefined;
-      try {
-        current = await deps.environmentOf(projectId);
-      } catch {
-        current = undefined;
-      }
-      if (!current) return 'environment_unknown';
-      return environment === current ? null : 'environment_changed';
-    },
     async installation() {
       return hardCapStatus((await read()).of(defaultProvider));
     },
-    async projects(policies, projectIds) {
+    async projects(policies, listed) {
+      const projectIds = listed.map(p => p.projectId);
+      const environmentOf = deps.readEnvironments();
+      const reader = { environmentOf, logger: deps.logger };
+      const blockers = new Map(
+        await Promise.all(
+          listed.map(async ({ projectId, environment }) => {
+            const current = await environmentOf(projectId).catch(
+              () => undefined,
+            );
+            let blocker: ProjectCapView['hardCapBlocker'];
+            if (!current) blocker = 'environment_unknown';
+            else if (current !== environment) blocker = 'environment_changed';
+            return [projectId, blocker] as const;
+          }),
+        ),
+      );
       const { check, now, of } = await read();
       const { periodKey } = monthProgress(now);
       const all = projectIds.length ? await deps.caps.list(projectIds) : [];
@@ -138,7 +143,7 @@ export function createEnforcementView(deps: {
               async p =>
                 [
                   p.projectId,
-                  await environmentGapNow(deps, config, p),
+                  await environmentGapNow(reader, config, p),
                 ] as const,
             ),
         ),
@@ -169,6 +174,7 @@ export function createEnforcementView(deps: {
             id,
             {
               ...(hardCap ? { hardCap } : {}),
+              ...(blockers.get(id) ? { hardCapBlocker: blockers.get(id) } : {}),
               cap: shown
                 ? {
                     status:
