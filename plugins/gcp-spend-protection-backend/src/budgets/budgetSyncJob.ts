@@ -1596,8 +1596,11 @@ async function syncGitOps(
       details.preview = preview?.status ?? 'not checked';
       if (preview?.status === 'refused') {
         const { reason, code, message, paths } = preview.refusal!;
-        // The error filter hides a long path in a message: it is said apart. A path of the configured repository.
-        const file = paths?.length ? paths.join(', ') : path;
+        // The error filter hides a long path in a message: it is said apart, as it is, only when it is the budget file
+        // or a directory above it. A provider of the adopter may name anything there: the filtered message says the rest.
+        const file = (paths?.length ? paths : [path])
+          .filter(p => p === path || path.startsWith(`${p}/`))
+          .join(', ');
         const error = `${errorSummary(
           withoutContacts(
             new GcpCoreError(
@@ -1606,13 +1609,13 @@ async function syncGitOps(
             ),
             alertContacts,
           ),
-        )} (file: ${file})`;
+        )}${file ? ` (file: ${file})` : ''}`;
         await deps.audit.append({
           actor: ACTOR,
           action: 'budget.sync',
           target: target.projectId,
           dryRun: true,
-          details: { ...details, reason, file },
+          details: { ...details, reason, ...(file ? { file } : {}) },
         });
         return { status: 'FAILED', error };
       }

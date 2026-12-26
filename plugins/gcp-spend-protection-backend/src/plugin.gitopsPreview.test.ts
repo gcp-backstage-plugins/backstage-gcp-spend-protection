@@ -52,6 +52,9 @@ describeWithPostgres('the GitOps shadow run', () => {
     forge?: number;
     /** What stands for the preview: the built-in one, none, or an adopter's that throws. */
     preview?: 'none' | 'throws' | 'quotes' | 'linked' | 'no_change';
+    /** The paths the refusal of `linked` names, over the budget file. */
+    paths?: string[];
+    pathTemplate?: string;
     /** No `gcpCore.gitops.provider`: gcp-core's own default, its simulator. */
     simulated?: boolean;
   }
@@ -134,7 +137,7 @@ describeWithPostgres('the GitOps shadow run', () => {
                       reason: 'symlink' as const,
                       code: 'INVALID_REQUEST' as const,
                       message: `${FILE} is a symbolic link`,
-                      paths: [FILE],
+                      paths: opts.paths ?? [FILE],
                     },
                   }),
                 }
@@ -192,7 +195,13 @@ describeWithPostgres('the GitOps shadow run', () => {
               mode: opts.mode ?? 'shadow',
               mutationMode: 'gitops',
               currency: 'EUR',
-              gitops: { repository: 'platform/budgets' },
+              gitops: {
+                repository: 'platform/budgets',
+                // Where `FILE` is: a path long enough for the error filter to hide it in a message.
+                pathTemplate:
+                  opts.pathTemplate ??
+                  'terraform/billing/budgets/{projectId}.json',
+              },
               alerts: {
                 contacts: {
                   allowedDomains: ['example.com'],
@@ -342,6 +351,61 @@ describeWithPostgres('the GitOps shadow run', () => {
       action: 'budget.sync',
     });
     expect(row.dry_run).toBe(true);
+    await t.backend.stop();
+  });
+
+  it('shows a parent directory of the budget file as it is', async () => {
+    const parent = 'terraform/billing/budgets-of-all-the-projects';
+    const t = await start({
+      preview: 'linked',
+      paths: [parent],
+      pathTemplate: `${parent}/{projectId}.json`,
+    });
+    const { error } = await t.saveAndSync();
+    expect(error).toContain(`file: ${parent}`);
+    await t.backend.stop();
+  });
+
+  it('filters a path that is neither the budget file nor above it', async () => {
+    const address = 'somebody.else@example.net';
+    const token = 'glpat-0123456789abcdefghij0123456789';
+    const t = await start({
+      preview: 'linked',
+      paths: [`notes/${address}`, `keys/${token}`, `${FILE}.bak/${token}`],
+    });
+    const { error } = await t.saveAndSync();
+    const said =
+      error +
+      t.logged() +
+      JSON.stringify(await t.audited()) +
+      (await t.view()).budgetSync.lastError;
+    expect(said).not.toContain(address);
+    expect(said).not.toContain(token);
+    expect(error).toContain('refused (symlink)');
+    expect(error).not.toContain('(file: ');
+    expect((await t.audited())[0]).not.toHaveProperty('file');
+    await t.backend.stop();
+  });
+
+  it('with gcp-core in shadow mode, still looks at an open request', async () => {
+    const t = await start();
+    await t.saveAndSync();
+    await knex('spend_budget_sync').update({
+      status: 'AWAITING_MERGE',
+      next_attempt_at: new Date(0),
+      change_request_json: JSON.stringify({
+        repository: 'platform/budgets',
+        id: '7',
+        url: 'https://git.example.com/mr/7',
+        branch: 'b',
+      }),
+      change_request_for: knex.ref('requested_at'),
+    });
+    t.calls.length = 0;
+    await t.sync();
+    expect(t.calls).toEqual([
+      { method: 'GET', path: `${FORGE}/merge_requests/7` },
+    ]);
     await t.backend.stop();
   });
 
