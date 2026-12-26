@@ -810,13 +810,13 @@ With `gitops.writeHardCap: true` (see below), the file of a project with a hard 
 ```json
 "capMode": "HARD",
 "hardCapMarginPct": 20,
-"capEnforcement": { "provider": "webhook", "asOf": "2026-12-26", "appliesTo": "project", "note": "Not enforced by this file: …" }
+"capEnforcement": { "provider": "webhook", "appliesTo": "project", "note": "Not enforced by this file: …" }
 ```
 
 - In shadow mode nothing is written: the preview, and the audit row, say the cap as the live change request would.
 - **The file enforces nothing.** `budgets.tf` creates an alerts-only budget from it and ignores these fields; never
   build a cap from them. The plugin alone enforces: through `webhook` for an external system, or a Google mode.
-- `capEnforcement.provider` is who would act **as configured on the day `asOf`** (a snapshot, never updated by itself): `none` with simulated clients, with
+- `capEnforcement.provider` is who would act **as configured when the file was written** (never updated by itself; Git dates the file): `none` with simulated clients, with
   `dry-run`, a provider not available or misconfigured, no billing export (except Google spend caps), a project the
   allow-list, a label or its environment keeps out. `appliesTo: each-service` for Google spend caps: the project total
   is not capped. Whether a cap is enforced now is on the plugin's page only.
@@ -841,8 +841,7 @@ these fields existed, and a backend log line at start says how many hard caps th
 
 Neither turning it on nor off opens a change request by itself. A project's file changes at its next save, or when a
 sync that had not succeeded runs again: with the fields when on, without them when off. `schemaVersion` stays 1, and
-your Terraform module of today keeps working. `capEnforcement.asOf` is the day the file was written: a later save of the
-same values proposes the new day. Changelog: "`gitops.writeHardCap` adds `capMode`, `hardCapMarginPct` and
+your Terraform module of today keeps working. Changelog: "`gitops.writeHardCap` adds `capMode`, `hardCapMarginPct` and
 `capEnforcement` to the budget files of hard-cap projects".
 
 ## Phase 5. CI jobs (GitOps mode only)

@@ -59,6 +59,8 @@ describeWithPostgres('the hard cap in the budget file', () => {
     /** `gitops.writeHardCap`; on in these tests unless said otherwise. */
     write?: boolean | 'absent';
     dev?: object;
+    mutationMode?: 'api';
+    currency?: string;
   }
 
   async function start(options: Options = {}) {
@@ -71,6 +73,8 @@ describeWithPostgres('the hard cap in the budget file', () => {
     const logger = mockServices.logger.mock();
     logger.child.mockReturnValue(logger);
     const commits: any[] = [];
+    /** The budget file on the base branch, once a request was merged. */
+    const merged: { content?: string } = {};
     const requests: any[] = [];
     const gitops = createGitlabGitOpsProvider({
       baseUrl: 'https://gitlab.example.com',
@@ -85,6 +89,18 @@ describeWithPostgres('the hard cap in the budget file', () => {
           [status, json] = [200, { default_branch: 'main' }];
         } else if (pathname === `${FORGE}/repository/branches/main`) {
           [status, json] = [200, { commit: { id: 'base' } }];
+        } else if (
+          pathname.startsWith(`${FORGE}/repository/files/`) &&
+          merged.content
+        ) {
+          [status, json] = [
+            200,
+            {
+              content: Buffer.from(merged.content).toString('base64'),
+              encoding: 'base64',
+              blob_id: 'blob',
+            },
+          ];
         } else if (pathname === `${FORGE}/repository/commits`) {
           commits.push(JSON.parse(init.body!));
           [status, json] = [201, { id: 'abc' }];
@@ -179,8 +195,8 @@ describeWithPostgres('the hard cap in the budget file', () => {
           data: {
             gcpSpendProtection: {
               mode: options.mode ?? 'active',
-              mutationMode: 'gitops',
-              currency: 'EUR',
+              mutationMode: options.mutationMode ?? 'gitops',
+              currency: options.currency ?? 'EUR',
               gitops: {
                 repository: 'platform/budgets',
                 ...(options.write === 'absent'
@@ -259,7 +275,17 @@ describeWithPostgres('the hard cap in the budget file', () => {
         status: string;
         last_error: string | null;
       };
-    return { run, save, proposed, requests, now, status, logger, asked };
+    return {
+      run,
+      save,
+      proposed,
+      requests,
+      now,
+      status,
+      logger,
+      asked,
+      merged,
+    };
   }
 
   const PLAIN = buildBudgetFile({
@@ -287,13 +313,27 @@ describeWithPostgres('the hard cap in the budget file', () => {
     );
   });
 
-  const today = () => new Date().toISOString().slice(0, 10);
-
-  it('dates what it says of the enforcement', async () => {
-    const { run, save, proposed } = await start();
+  it('opens no change request for the same values saved another day', async () => {
+    const { run, save, proposed, requests, status, merged } = await start();
     await save();
     await run();
-    expect(proposed().file.capEnforcement.asOf).toBe(today());
+    merged.content = proposed().content;
+    await knex('spend_budget_sync').del();
+    jest.useFakeTimers({
+      now: Date.now() + 3 * 86_400_000,
+      doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval'],
+    });
+    try {
+      await save();
+      await run();
+    } finally {
+      jest.useRealTimers();
+    }
+    expect((await status()).status).toBe('SYNCED');
+    expect(requests).toHaveLength(1);
+    expect(proposed().file.capEnforcement.note).toContain(
+      'as configured when this file was written',
+    );
   });
 
   describe('with gitops.writeHardCap off, the default', () => {
@@ -373,13 +413,66 @@ describeWithPostgres('the hard cap in the budget file', () => {
 
   it.each([
     ['the budget below the minimum', { minSelfServiceThreshold: 1000 }],
-    ['the margin above the maximum', { maxHardCapMarginPct: 10 }],
+    [
+      'the margin above the maximum',
+      { maxHardCapMarginPct: 10, defaultHardCapMarginPct: 5 },
+    ],
   ])('says none with %s of its environment', async (_n, dev) => {
     const before = await start();
     await before.save();
     const { run, proposed } = await start({ dev });
     await run();
     expect(proposed().file.capEnforcement.provider).toBe('none');
+  });
+
+  it.each([
+    [false, 'none'],
+    [true, 'webhook'],
+  ])(
+    'applies the self-service limits unless FinOps saved the cap (saved by FinOps: %s)',
+    async (byAdmin, provider) => {
+      const before = await start();
+      await before.save();
+      await knex('spend_project_policies').update({ saved_by_admin: byAdmin });
+      const { run, proposed } = await start({
+        dev: { allowedCapModes: 'hard_admin_only' },
+      });
+      await run();
+      expect(proposed().file.capEnforcement.provider).toBe(provider);
+    },
+  );
+
+  it('words the native cap to the cent Google arms, whatever the provider', async () => {
+    const { run, save, proposed } = await start();
+    await save('HARD', 500.01);
+    await run();
+    expect(proposed().description).toContain('600.01 EUR (the budget + 20 %)');
+  });
+
+  it('words the amount Google arms in a currency without cents', async () => {
+    const { run, save, proposed } = await start({
+      currency: 'JPY',
+      billingExport: false,
+      enforcement: {
+        defaultProvider: 'gcp-native-spend-cap',
+        nativeSpendCap: {
+          services: ['AEFD-7695-64FA'],
+          environments: ['dev'],
+        },
+      },
+    });
+    await save('HARD', 501);
+    await run();
+    expect(proposed().description).toContain('602 JPY');
+  });
+
+  it('says nothing at start of hard caps in api mode', async () => {
+    const first = await start({ write: false });
+    await first.save();
+    const api = await start({ write: false, mutationMode: 'api' });
+    expect(
+      api.logger.info.mock.calls.filter(c => /writeHardCap/.test(c[0])),
+    ).toEqual([]);
   });
 
   it('words the amount Google arms, rounded up', async () => {

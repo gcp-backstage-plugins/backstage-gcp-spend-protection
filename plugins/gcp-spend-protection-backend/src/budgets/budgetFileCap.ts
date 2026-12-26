@@ -27,7 +27,6 @@ export interface BudgetFileCapDeps {
   providers: ProviderRegistry;
   /** gcp-core's clients are simulated. */
   simulated: boolean;
-  now: () => Date;
 }
 
 /** The provider that would act on a hard cap of this project; `none` when anything keeps it from being capped. */
@@ -83,7 +82,6 @@ export const budgetFileCap = (
     ? {
         marginPct: policy.hardCapMarginPct,
         provider: actingProvider(deps, policy, project),
-        asOf: deps.now().toISOString().slice(0, 10),
       }
     : undefined;
 

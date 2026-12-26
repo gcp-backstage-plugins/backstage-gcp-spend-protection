@@ -145,7 +145,7 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   of #122, 2026-12-25. Status: proposed.
 - 2026-12-25 · `budget-file.cap-enforcement` · Next to the stored mode and margin, the budget file of a hard cap says
   who would act (`capEnforcement`: a provider or `none`), so that no reader takes the file for an enforcement; the
-  decision of 2026-12-23 named mode and margin only. It is a snapshot with its day (`asOf`), and the fields are written
+  decision of 2026-12-23 named mode and margin only. It says the configuration when the file was written (no date: Git has it), and the fields are written
   only with `gitops.writeHardCap`, off by default, so that no upgrade breaks a schema copy (#96). Source: Agent proposal, 2026-12-25. Status: proposed.
 - 2026-12-25 · `budget-file.writer` · The plugin alone writes the file and never reads it: a hand change is overwritten
   at the next save, the file of a removed project is left to a person, no change request is opened by an upgrade or a

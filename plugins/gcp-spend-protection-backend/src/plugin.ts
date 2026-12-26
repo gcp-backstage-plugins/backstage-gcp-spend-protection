@@ -711,7 +711,6 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                     config.gitops.writeHardCap
                       ? budgetFileCap(
                           {
-                            now: () => new Date(),
                             config,
                             providers,
                             simulated: simulatedSpend,
