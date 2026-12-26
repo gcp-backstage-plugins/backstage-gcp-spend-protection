@@ -849,7 +849,8 @@ In `gitops` mode with `writeHardCap: true`. "Cap" is the whole setting: hard or 
 | The switch is turned off, or `api` mode (at the next start) | a cap that **waited applies**; a cap **refused in Git does not**: the one before stays until the next save | each is logged and audited |
 | The project leaves the inventory | nothing new is capped | as for any project |
 
-**To stop a cap at once**, lift it (no merge): an owner with configure access to the project, or FinOps; only FinOps
+**To stop a cap at once**, lift it (no merge): **Lift the cap**, at the top of the project's panel on `/gcp-spend`, which
+asks why; or the API. Who may: an owner with configure access to the project, or FinOps; only FinOps
 where the environment keeps hard caps to FinOps (`POST /api/gcp-spend-protection/v1/projects/<gcp-project-id>/lift-cap`).
 
 Every mode follows: a Google spend cap is armed, changed or removed only after the merge (written directly at Google by
