@@ -23,7 +23,8 @@ Whatever the commit you come from:
 2. Turn `disableDefaultRecipients` off on the projects that have it, and let them sync.
 3. Note the amounts changed in Google: an older version writes the saved amount over them.
 4. Stop every backend instance. With the files of the version you leave, undo, **newest first**, each migration the
-   older version does not have, one command each:
+   older version does not have, one command each, from the root of your application (the plugin's database is
+   `backstage_plugin_gcp-spend-protection` by default):
 
    ```sh
    npx knex migrate:down <file>.js --client pg --connection "$SPEND_DATABASE_URL" \
@@ -57,7 +58,7 @@ Whatever the commit you come from:
 - In `gitops` mode with gcp-core in shadow mode, the `budget-sync` job tests the token and the budget file with reads
   only, and says what no read tests (#137).
 - `gitops.writeHardCap`, **off by default**: the budget file of a hard-cap project carries `capMode`,
-  `hardCapMarginPct` and `capEnforcement`, a dated note that enforces nothing (#141).
+  `hardCapMarginPct` and `capEnforcement`, a note of who would act that enforces nothing (#141).
 
 ### Changed
 

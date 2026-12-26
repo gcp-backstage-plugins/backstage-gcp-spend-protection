@@ -532,7 +532,8 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 | `yarn install`: `Packing … failed`, and in that log, `prepack-git: the build of … failed` | The errors are above that line; check the commit you pinned passed CI |
 
 **To try it without cloud access**: configure PostgreSQL (above) and copy `templates/app-config.example.yaml` as it is, with `mode: shadow`: no
-`gcpCore` block is needed, and the backend warns about the keys whose environment variables are unset. The page is at
+`gcpCore` block is needed, and the backend warns about the keys whose environment variables are unset (with an error
+line for a hard-cap provider that lacks its secret or services: nothing is capped in shadow mode). The page is at
 `/gcp-spend` and answers once the signed-in user's `User` entity has `spec.profile.email`; with guest sign-in, also set
 `auth.providers.guest.userEntityRef` to that entity (the guest of a new application is `user:default/guest` in
 `examples/org.yaml`, with no e-mail). It lists simulated projects, with no spend.
