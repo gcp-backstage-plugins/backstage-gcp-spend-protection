@@ -76,6 +76,9 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   not `capped`, with the reason (#24). Source: Agent proposal from the review of #129, 2026-12-25. Status: proposed.
 - 2026-12-25 · `enforcement.workload-stop-kept-kinds` · VMs with a resource policy (instance schedules) and Dataproc
   nodes are left up and named (#24). Source: Agent proposal from the review of #129, 2026-12-25. Status: proposed.
+- 2026-12-26 · `enforcement.workload-start-limit` · A VM that cannot be started at a lift (capacity, quota, permission)
+  is asked again for 7 days at most, then stays off with a mail and the lift ends; a VM that got the exclusion label
+  since the cap is not started (#24). Source: Agent proposal, 2026-12-26. Status: proposed.
 - 2026-12-25 · `enforcement.workload-stop-stays-off` · A VM the cap may have stopped that stays off is never `lifted`:
   the lift stays not confirmed, names it and says what to do, until somebody starts it or FinOps releases the cap; no
   new cap meanwhile (#24). Source: Agent proposal from the review of #129, 2026-12-25. Status: proposed.

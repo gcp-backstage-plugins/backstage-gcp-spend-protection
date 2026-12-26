@@ -733,12 +733,15 @@ At the crossing (billing export, as for `webhook`), for a project listed now:
   visible, many VMs), the lift answers `202`, the page says `lift not confirmed`, and the job goes on every minute.
 - **A VM that stays off is never `lifted`** (proposed): when nothing proves that the cap stopped it (proof missed, stop
   refused or failed and the VM off all the same), it is not started. The page and a mail to FinOps name it and say what
-  to do: start it in Compute Engine if it should run (the plugin sees it within the hour and ends the lift), or FinOps
+  to do: start it in Compute Engine if it should run (the next pass, within 5 minutes, ends the lift), or FinOps
   releases the cap (`{"release": true}`).
-- **No capacity or quota** to start a VM: tried again after 5 minutes, then twice as long each time, at most every
-  6 hours, without end; the mail names the VMs. Free capacity and start them, or release.
-- **Mails**: the end of a lift (what runs again, what was left and why), and what a person has to do, once each time it
-  changes. A call that Google refuses (permissions) is tried five times, then FinOps is mailed with the names.
+- **A start that fails** (no capacity, quota, a permission missing): tried again after 5 minutes, then twice as long
+  each time, at most every 6 hours; the others are started meanwhile. The mail and the page name each VM and the reason.
+  **After 7 days** the VM stays off: the plugin stops asking, says so in a mail, and the lift ends (proposed).
+- A VM that got the exclusion label since the cap is not started, and is named as left as it is (proposed).
+- **Mails**: the end of a lift (what runs again, what was left and why), and what a person has to do, once per VM and
+  state. Another refused call (a list or a read) is tried five times, then FinOps is mailed with the error: the plugin
+  does not ask again by itself. A cap first under way is mailed once it is applied or goes wrong.
 - While a lift is not confirmed, no new cap is applied to the project.
 - The state before is in `spend_workload_stops`: keep it in the database backups.
 

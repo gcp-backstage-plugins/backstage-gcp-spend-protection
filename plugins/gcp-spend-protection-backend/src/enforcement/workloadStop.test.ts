@@ -137,9 +137,9 @@ describe('a lift and the operations', () => {
     const result = await lift();
     expect(result).toMatchObject({
       status: 'failed',
-      retryAfterSeconds: 3600,
+      retryAfterSeconds: 300,
     });
-    expect(result.report).toContain('web stay off');
+    expect(result.report).toContain('web stays off');
     expect(google.calls).toEqual([]);
   });
 
@@ -355,4 +355,3 @@ describe('what the reviewers found untested', () => {
     expect([...rows.values()][0].state).toBe('left');
   });
 });
-

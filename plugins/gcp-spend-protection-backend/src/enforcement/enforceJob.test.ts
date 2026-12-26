@@ -2,9 +2,11 @@ import { mockServices } from '@backstage/backend-test-utils';
 import {
   createInMemoryAuditLog,
   createSimulatedNotificationProvider,
+  withAdvisoryLock,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { readSpendProtectionConfig } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import type { GcpSpendEnforcementProvider } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-node';
+import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { Knex } from 'knex';
 import { createCapStore } from '../store/CapStore';
 import { applyMigrations } from '../store/migrations';
@@ -13,7 +15,12 @@ import {
   createTestDatabase,
   describeWithPostgres,
 } from '../store/testDatabase';
-import { EnforcementDeps, liftProjectCap, runEnforcement } from './enforceJob';
+import {
+  EnforcementDeps,
+  followLifts,
+  liftProjectCap,
+  runEnforcement,
+} from './enforceJob';
 import { createProviderRegistry } from './providers';
 
 const T0 = new Date('2026-11-16T12:00:00Z');
@@ -1130,5 +1137,110 @@ describeWithPostgres('hard-cap enforcement on PostgreSQL 16', () => {
     await until(async () => (await caps())[0].status === 'enforced');
     await runEnforcement(deps);
     expect(calls.lift).toHaveLength(6);
+  });
+
+  describe('who is told of each answer (#24, review 3)', () => {
+    type Answer = Awaited<
+      ReturnType<GcpSpendEnforcementProvider['enforceCap']>
+    >;
+    const answers: Record<string, () => Promise<Answer>> = {
+      'under way': async () => ({
+        status: 'failed',
+        actions: [],
+        error: 'web: still shutting down',
+        nothingApplied: false,
+        pending: true,
+      }),
+      enforced: async () => ({ status: 'enforced', actions: ['stopped: web'] }),
+      partial: async () => ({
+        status: 'failed',
+        actions: [],
+        error: 'web: FORBIDDEN',
+        nothingApplied: false,
+      }),
+      failed: async () => ({
+        status: 'failed',
+        actions: [],
+        error: 'web: FORBIDDEN',
+        nothingApplied: true,
+      }),
+      unknown: async () => {
+        throw new GcpCoreError('UPSTREAM_UNAVAILABLE', 'web: lost');
+      },
+    };
+    const applied = /the hard cap was applied/;
+    const unsure = /not confirmed.*web/s;
+    const table: Array<[string, RegExp | null, RegExp | null]> = [
+      // answer, told at the first run, told after "under way"
+      ['under way', null, null],
+      ['enforced', applied, applied],
+      ['partial', unsure, unsure],
+      ['failed', /could not be applied.*web: FORBIDDEN/s, unsure],
+      ['unknown', unsure, unsure],
+    ];
+    const cases = table.flatMap(([name, first, after]) => [
+      { name, before: [], restart: false, expected: first },
+      { name, before: ['under way'], restart: false, expected: after },
+      { name, before: ['under way'], restart: true, expected: after },
+    ]);
+
+    it.each(cases)(
+      '$name after $before (restart: $restart)',
+      async ({ name, before, restart, expected }) => {
+        await policy();
+        let answer = '';
+        const enforce = () => answers[answer]();
+        let current = setup({ enforce });
+        const told: string[] = [];
+        let time = 0;
+        const run = async (next: string) => {
+          answer = next;
+          time += 400;
+          current.at(later(time));
+          current.deps.bigQuery = setup({
+            exportTime: later(time - 60),
+          }).deps.bigQuery;
+          const from = current.notifications.outbox.length;
+          await runEnforcement(current.deps);
+          return current.notifications.outbox.slice(from);
+        };
+        for (const step of before) told.push(...(await run(step)).map(String));
+        expect(told).toEqual([]);
+        if (restart) current = setup({ enforce });
+        const mails = await run(name);
+        expect(mails).toHaveLength(expected ? 1 : 0);
+        for (const mail of mails) {
+          expect(mail).toMatchObject({ to: ['finops@example.com'] });
+          expect(mail.text).toMatch(expected!);
+        }
+        // The same answer again tells nothing.
+        expect(await run(name)).toEqual([]);
+      },
+    );
+  });
+
+  describe('following a stop under way', () => {
+    it('follows only a cap in force, and not while the project is busy', async () => {
+      await policy();
+      const followed: string[] = [];
+      const { deps } = setup();
+      const provider = deps.providers.get('custom-test')!;
+      provider.followCap = async projectId => {
+        followed.push(projectId);
+      };
+      await runEnforcement(deps);
+      await followLifts(deps);
+      expect(followed).toEqual([PROJECT]);
+      await withAdvisoryLock(knex, `gcp-spend-protection:cap:${PROJECT}`, () =>
+        followLifts(deps),
+      );
+      expect(followed).toEqual([PROJECT]);
+      await liftProjectCap(deps, {
+        projectId: PROJECT,
+        actor: 'finops@example.com',
+      });
+      await followLifts(deps);
+      expect(followed).toEqual([PROJECT]);
+    });
   });
 });

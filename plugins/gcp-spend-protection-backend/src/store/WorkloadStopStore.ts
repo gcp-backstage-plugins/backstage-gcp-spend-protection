@@ -7,12 +7,7 @@ export type StopKind = 'vm' | 'run';
  * `planned`: saved, the call may or may not have been made. `stopped`: accepted, or read back as stopped. `refused`:
  * Google refused the call, nothing changed. `restored`: running again. `left`: left as it is, and said why.
  */
-export type StopState =
-  | 'planned'
-  | 'stopped'
-  | 'refused'
-  | 'restored'
-  | 'left';
+export type StopState = 'planned' | 'stopped' | 'refused' | 'restored' | 'left';
 
 export interface VmBefore {
   v: 1;
@@ -43,6 +38,9 @@ export interface WorkloadStop {
   startAskedAt?: Date | null;
   startFailures?: number;
   startAfter?: Date | null;
+  startFailedSince?: Date | null;
+  /** Why it is not running again: a start that failed, or a start the plugin will not ask. */
+  startError?: string | null;
   /** No operation will ever prove this stop. */
   unprovable?: boolean;
   /** When the last stop was asked. */
@@ -100,6 +98,10 @@ export function createWorkloadStopStore(knex: Knex): WorkloadStopStore {
         startAskedAt: r.start_asked_at ? new Date(r.start_asked_at) : null,
         startFailures: r.start_failures,
         startAfter: r.start_after ? new Date(r.start_after) : null,
+        startFailedSince: r.start_failed_since
+          ? new Date(r.start_failed_since)
+          : null,
+        startError: r.start_error,
         unprovable: r.unprovable,
         askedAt: r.asked_at ? new Date(r.asked_at) : null,
         updatedAt: new Date(r.updated_at),
@@ -120,6 +122,8 @@ export function createWorkloadStopStore(knex: Knex): WorkloadStopStore {
           start_asked_at: stop.startAskedAt ?? null,
           start_failures: stop.startFailures ?? 0,
           start_after: stop.startAfter ?? null,
+          start_failed_since: stop.startFailedSince ?? null,
+          start_error: stop.startError ?? null,
           unprovable: stop.unprovable ?? false,
           asked_at: stop.askedAt,
           updated_at: stop.updatedAt,

@@ -23,6 +23,9 @@ exports.up = async function up(knex) {
     // Failed starts, and when the next one may be asked.
     t.integer('start_failures').notNullable().defaultTo(0);
     t.timestamp('start_after', { useTz: true });
+    // Since when its starts fail, and why it is not running again (shown and mailed).
+    t.timestamp('start_failed_since', { useTz: true });
+    t.text('start_error');
     // No operation will ever prove this stop: it is not looked for anymore.
     t.boolean('unprovable').notNullable().defaultTo(false);
     t.timestamp('asked_at', { useTz: true });
