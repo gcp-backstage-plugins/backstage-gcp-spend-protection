@@ -291,6 +291,8 @@ describeWithPostgres('the hard cap in the budget file', () => {
       expect(said(off.logger)).toEqual([
         expect.stringMatching(/1 project.*hard cap.*do not carry it/),
       ]);
+      const on = await start();
+      expect(said(on.logger)).toEqual([]);
     });
 
     it('says nothing at start when every budget is soft', async () => {
