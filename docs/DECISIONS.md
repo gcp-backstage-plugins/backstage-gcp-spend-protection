@@ -17,6 +17,7 @@ bind this repository are recorded here.
 
 | Date | Scope key | Decision | Source | Status |
 |---|---|---|---|---|
+| 2026-12-26 | `engines.billing-month` | Costs, pacing and alerts follow Google's billing month (midnight US Pacific time) instead of the UTC month. It replaces only that part of `engines.open-points`; the rest of that row stays in force. | Owner, 2026-12-26 (session) | in force |
 | 2026-12-25 | `alerts.recipients-and-channels-access` | Everything open: whoever may set a project may turn off the default e-mails and use an existing channel. Replaces the proposal of 2026-12-24 (#100). | Owner, 2026-12-25 (decision sheet, question 8) | in force |
 | 2026-12-25 | `budgets.second-budget` | A budget made by hand exists: the plugin makes a second one and warns. | Owner, 2026-12-25 (decision sheet, question 9) | in force |
 | 2026-12-25 | `budgets.hand-changed-amount` | Keep Google's amount and signal the difference. Replaces "the saved amount wins". | Owner, 2026-12-25 (decision sheet, question 10) | in force |
@@ -56,9 +57,6 @@ Deviations from the spec that an agent proposes (each with its ADR and a `status
 bind until the operator accepts them; the accepted one moves to the table above as `in force`. Kept outside the
 table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 
-- 2026-12-25 · `engines.billing-month` · Figures, pacing and alerts follow Google's billing month and day (midnight US
-  Pacific time), not the UTC calendar month of `engines.open-points`; the rest of that row stays. Source: Agent proposal
-  from #130, 2026-12-25. Status: proposed.
 - 2026-12-25 · `enforcement.native-arm-ahead` · The Google spend caps are created as soon as a hard cap is saved, before
   the crossing (no call pauses a service on demand), without reading the billing export; the plugin's net-cost crossing
   triggers nothing for this provider (#25). Source: Agent proposal, 2026-12-25. Status: proposed.
