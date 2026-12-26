@@ -1521,8 +1521,10 @@ async function syncGitOps(
     };
   }
   let alertContacts: string[] = [];
+  // With only the plugin's switch on, nothing is sent, not even a read: an open request is looked at once live.
+  const silent = shadow && !deps.coreShadowMode;
   try {
-    if (row.changeRequest) {
+    if (row.changeRequest && !silent) {
       // Whether the request was opened for the latest save, from the save it records (the status may be FAILED
       // after a provider error while polling); rows from before that record fall back to the status.
       const ofLatestSave = row.changeRequestFor
@@ -1584,28 +1586,33 @@ async function syncGitOps(
     };
     // With gcp-core in shadow mode, the token and the target file are tested by reads alone (#126).
     let tested: string | undefined;
-    if (deps.coreShadowMode) {
+    if (deps.coreShadowMode && deps.gitops.id === 'simulated') {
+      // gcp-core's default: it would answer for a repository nobody has read.
+      details.preview = 'simulated';
+      tested =
+        'the Git provider is simulated, nothing was tested: set gcpCore.gitops.provider (gitlab or github)';
+    } else if (deps.coreShadowMode) {
       const preview = await deps.gitops.previewChangeRequest?.(request());
       details.preview = preview?.status ?? 'not checked';
       if (preview?.status === 'refused') {
         const { reason, code, message, paths } = preview.refusal!;
-        const error = errorSummary(
+        // The error filter hides a long path in a message: it is said apart. A path of the configured repository.
+        const file = paths?.length ? paths.join(', ') : path;
+        const error = `${errorSummary(
           withoutContacts(
             new GcpCoreError(
               code,
-              `the GitOps preview refused (${reason})${
-                paths?.length ? ` ${paths.join(', ')}` : ''
-              }: ${message}`,
+              `the GitOps preview refused (${reason}): ${message}`,
             ),
             alertContacts,
           ),
-        );
+        )} (file: ${file})`;
         await deps.audit.append({
           actor: ACTOR,
           action: 'budget.sync',
           target: target.projectId,
           dryRun: true,
-          details: { ...details, reason },
+          details: { ...details, reason, file },
         });
         return { status: 'FAILED', error };
       }

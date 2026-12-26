@@ -23,6 +23,7 @@ import { createTestDatabase, describeWithPostgres } from './store/testDatabase';
 const BASE = '/api/gcp-spend-protection/v1';
 const AUTH = { authorization: 'Bearer mock-user-token' };
 const ACTOR = 'owner@example.com';
+const FILE = 'terraform/billing/budgets/demo-project-001.json';
 const CONTACT = 'typed.person@example.com';
 const PROJECT = 'demo-project-001';
 const FORGE = '/api/v4/projects/platform%2Fbudgets';
@@ -50,7 +51,9 @@ describeWithPostgres('the GitOps shadow run', () => {
     /** Status the forge answers to every read. */
     forge?: number;
     /** What stands for the preview: the built-in one, none, or an adopter's that throws. */
-    preview?: 'none' | 'throws' | 'quotes';
+    preview?: 'none' | 'throws' | 'quotes' | 'linked' | 'no_change';
+    /** No `gcpCore.gitops.provider`: gcp-core's own default, its simulator. */
+    simulated?: boolean;
   }
 
   async function start(opts: Options = {}) {
@@ -121,6 +124,30 @@ describeWithPostgres('the GitOps shadow run', () => {
                   }),
                 }
               : {}),
+            ...(opts.preview === 'linked'
+              ? {
+                  previewChangeRequest: async () => ({
+                    status: 'refused' as const,
+                    files: [],
+                    notChecked: [],
+                    refusal: {
+                      reason: 'symlink' as const,
+                      code: 'INVALID_REQUEST' as const,
+                      message: `${FILE} is a symbolic link`,
+                      paths: [FILE],
+                    },
+                  }),
+                }
+              : {}),
+            ...(opts.preview === 'no_change'
+              ? {
+                  previewChangeRequest: async () => ({
+                    status: 'no_change' as const,
+                    files: [],
+                    notChecked: ['write_access' as const],
+                  }),
+                }
+              : {}),
           };
     const backend = await startTestBackend({
       features: [
@@ -133,7 +160,7 @@ describeWithPostgres('the GitOps shadow run', () => {
           factory({ config }) {
             const core = createGcpCoreService({ config, logger });
             return Object.create(core, {
-              gitops: { value: provider },
+              ...(opts.simulated ? {} : { gitops: { value: provider } }),
               projects: {
                 value: createSimulatedProjectAccessResolver({
                   everyoneReads: false,
@@ -152,7 +179,7 @@ describeWithPostgres('the GitOps shadow run', () => {
                 value: {
                   ...core.settings,
                   shadowMode: coreShadow,
-                  gitopsProvider: 'gitlab',
+                  gitopsProvider: opts.simulated ? 'simulated' : 'gitlab',
                 },
               },
             });
@@ -213,7 +240,11 @@ describeWithPostgres('the GitOps shadow run', () => {
       );
     const logged = () =>
       JSON.stringify([logger.info.mock.calls, logger.warn.mock.calls]);
-    return { backend, calls, opened, saveAndSync, audited, logged };
+    const view = async () =>
+      (await request(server).get(`${BASE}/projects/${PROJECT}`).set(AUTH)).body
+        .project;
+    const sync = () => tasks.get('budget-sync')!();
+    return { backend, calls, opened, saveAndSync, audited, logged, view, sync };
   }
 
   it('reads the repository and writes nothing, and says what no read tests', async () => {
@@ -283,6 +314,68 @@ describeWithPostgres('the GitOps shadow run', () => {
     await t.backend.stop();
   });
 
+  it("says nothing was tested with gcp-core's simulated provider, in the state, the API and the audit", async () => {
+    const t = await start({ simulated: true });
+    const { status, error } = await t.saveAndSync();
+    expect(status).toBe('SHADOW');
+    const api = await t.view();
+    for (const text of [error, api.budgetSync.lastError]) {
+      expect(text).toContain(
+        'the Git provider is simulated, nothing was tested',
+      );
+      expect(text).toContain('gcpCore.gitops.provider');
+      expect(text).not.toMatch(/was read|would be opened/);
+    }
+    expect(await t.audited()).toMatchObject([{ preview: 'simulated' }]);
+    await t.backend.stop();
+  });
+
+  it('shows the path of a refused file, which the error filter hides in a message', async () => {
+    const t = await start({ preview: 'linked' });
+    const { error } = await t.saveAndSync();
+    expect(error).toContain('refused (symlink)');
+    expect(error).toContain(`file: ${FILE}`);
+    expect((await t.view()).budgetSync.lastError).toContain(FILE);
+    expect(await t.audited()).toMatchObject([{ file: FILE }]);
+    expect(t.logged()).toContain(FILE);
+    const [row] = await knex('spend_audit_log').where({
+      action: 'budget.sync',
+    });
+    expect(row.dry_run).toBe(true);
+    await t.backend.stop();
+  });
+
+  it('says that the file already holds the budget', async () => {
+    const t = await start({ preview: 'no_change' });
+    const { error } = await t.saveAndSync();
+    expect(error).toContain('the file already holds this budget');
+    expect(error).not.toContain('would be opened');
+    await t.backend.stop();
+  });
+
+  it("with only the plugin's switch on, reads nothing, not even an open request", async () => {
+    const t = await start({ coreShadow: false });
+    await t.saveAndSync();
+    await knex('spend_budget_sync').update({
+      status: 'AWAITING_MERGE',
+      next_attempt_at: new Date(0),
+      change_request_json: JSON.stringify({
+        repository: 'platform/budgets',
+        id: '7',
+        url: 'https://git.example.com/mr/7',
+        branch: 'b',
+      }),
+      change_request_for: knex.ref('requested_at'),
+    });
+    await t.sync();
+    expect(t.calls).toEqual([]);
+    const [row] = await knex('spend_budget_sync');
+    expect(row.status).toBe('SHADOW');
+    // Kept for when the plugin goes live: it is polled then, never opened twice.
+    expect(row.change_request_json).toMatchObject({ id: '7' });
+    await t.backend.stop();
+  });
+
   it('with gcp-core shadow mode off, calls nothing, and says so at start', async () => {
     const t = await start({ coreShadow: false });
     const { status } = await t.saveAndSync();
@@ -292,6 +385,7 @@ describeWithPostgres('the GitOps shadow run', () => {
     expect(t.logged()).toContain(
       'neither the token nor the budget file is tested',
     );
+    expect(t.logged()).toContain('set gcpCore.shadowMode: true to test them');
     await t.backend.stop();
   });
 

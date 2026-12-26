@@ -809,8 +809,9 @@ does not test **the write rights of the token, nor the rules of the repository**
 rulesets): the first live write does. The token needs the read access of the preview
 ([gcp-core, GitOps](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/a09edd3227109f207fcc7e72d24ff2f1cf2a8817/HOW_TO_INTEGRATE.md)):
 GitLab `read_api`, GitHub Contents read. With `gcpSpendProtection.mode: shadow` and `gcpCore.shadowMode: false`, nothing
-is sent to the provider and nothing is tested; the start log says so. A provider of your own without
-`previewChangeRequest` is said "not checked".
+is sent to the provider, not even a read, and nothing is tested; the start log says so. With no
+`gcpCore.gitops.provider` (gcp-core's simulator), the state says "the Git provider is simulated, nothing was tested". A
+provider of your own without `previewChangeRequest` is said "not checked".
 
 **One gcp-core for all the suite's plugins**, at commit `a09edd3227109f207fcc7e72d24ff2f1cf2a8817` or later: the preview
 starts there. Upgrade the gcp-core lines of your `resolutions` together, for every plugin you install.
