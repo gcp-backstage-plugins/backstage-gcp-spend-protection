@@ -55,6 +55,10 @@ export interface ProjectSpend {
       | 'lift_unconfirmed';
     /** Google spend caps: the services Google paused. */
     pausedServices?: string[];
+    /** While a lift is not confirmed: what it asks of a person. */
+    note?: string;
+    /** Workload stop: resources left running. */
+    keptRunning?: number;
   } | null;
   /** Google's budget holds another amount than the saved one, changed outside Backstage. */
   budgetDifference?: {
@@ -190,3 +194,13 @@ export interface MyRequest {
   createdAt: string;
   decidedAt: string | null;
 }
+
+/** What a workload stop would do to a project now. @public */
+export interface CapPreview {
+  wouldStop: number;
+  /** Count by reason, the temporary public address first. */
+  wouldStayUp: Array<{ reason: string; count: number }>;
+  /** Not everything could be listed. */
+  partial: boolean;
+}
+

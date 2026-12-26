@@ -485,10 +485,10 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 
 ```json
   "resolutions": {
-    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=7f3f283e21e5932024d295ccae680f09b0152825",
-    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=7f3f283e21e5932024d295ccae680f09b0152825",
-    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=7f3f283e21e5932024d295ccae680f09b0152825",
-    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=7f3f283e21e5932024d295ccae680f09b0152825",
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=a09edd3227109f207fcc7e72d24ff2f1cf2a8817",
+    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=a09edd3227109f207fcc7e72d24ff2f1cf2a8817",
+    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=a09edd3227109f207fcc7e72d24ff2f1cf2a8817",
+    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=a09edd3227109f207fcc7e72d24ff2f1cf2a8817",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection&commit=<sha>",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection-backend&commit=<sha>",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection-common&commit=<sha>",
@@ -499,7 +499,7 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 2. In `packages/backend/package.json`, add to `dependencies`:
 
 ```json
-    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=7f3f283e21e5932024d295ccae680f09b0152825",
+    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=a09edd3227109f207fcc7e72d24ff2f1cf2a8817",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection-backend&commit=<sha>"
 ```
 
@@ -552,7 +552,7 @@ A project saved with a **hard** cap asks the plugin to stop its spend once the m
 | `dry-run` | Records and logs the crossing; nothing is stopped |
 | `custom-<name>` | A provider your backend module adds (below); if no module adds it, nothing is capped (the log says so) |
 | `gcp-native-spend-cap` (default) | Arms a Google spend cap on each eligible service you list; Google pauses the service itself (below). Not available until `nativeSpendCap` names services and who may be capped |
-| `reversible-workload-stop` | **Not built yet** (#24): nothing is stopped |
+| `reversible-workload-stop` | Stops the project's running VMs and scales its Cloud Run services to zero; a lift puts back what it stopped (below). Not available until `reversibleWorkloadStop` names resource types and who may be stopped |
 
 The page says `(not enforced)` next to a hard cap, and why in the drawer, whenever a crossing would not stop anything:
 shadow mode, no billing export, simulated gcp-core clients, a provider that is not available or is a dry run, an
@@ -676,6 +676,83 @@ budget, read back within `maxExportAgeHours`; a paused service shows as `capped:
 **Stop and ask** before listing a project or an environment. No call of this provider was made against a real billing
 account when it was written: try it on a sandbox project first.
 
+#### Stopping workloads (`reversible-workload-stop`)
+
+```yaml
+  enforcement:
+    defaultProvider: reversible-workload-stop
+    reversibleWorkloadStop:
+      computeEngine: true
+      cloudRunRegions: [europe-west1] # Cloud Run is listed region by region; empty: left alone
+      # Who may be stopped: a project whose environment or id is listed. Both empty: nobody.
+      environments: [dev, sandbox]
+      projects: []
+      excludeLabel: spend-cap-exempt # on a project, a VM or a service: never stopped
+      maxResources: 100 # per attempt; more makes the cap partial, and it is retried
+```
+
+At the crossing (billing export, as for `webhook`), for a project listed now:
+
+- **Compute Engine**: a running VM is stopped (`instances.stop`) only when it is of a kind that can be stopped and
+  started again; disks and reserved addresses stay, and are still billed. Anything else, or unknown, **stays up and is
+  named**:
+
+  | Left up | Why |
+  |---|---|
+  | Temporary (ephemeral) public IPv4 address, external IPv6 | [released on stop](https://docs.cloud.google.com/compute/docs/instances/instance-lifecycle); **most VMs with a public address** |
+  | TPU, bare metal or unknown machine series | "You can't restart TPU compute instances" ([limitations](https://docs.cloud.google.com/compute/docs/instances/stop-start-instance#limitations)); only the series of the [machine families guide](https://docs.cloud.google.com/compute/docs/machine-resource) are stopped |
+  | Managed instance group, GKE nodes included | [the group may recreate or revert it](https://docs.cloud.google.com/compute/docs/instance-groups/working-with-managed-instances) |
+  | Local SSD, or a disk of unknown type | [data lost on stop](https://docs.cloud.google.com/compute/docs/disks/local-ssd) |
+  | Customer-supplied disk key | the start needs the key |
+  | Spot, preemptible, other non-standard provisioning | [no guaranteed capacity](https://docs.cloud.google.com/compute/docs/instances/create-use-spot) |
+  | Run time limit | [Google stops or deletes it](https://docs.cloud.google.com/compute/docs/instances/limit-vm-runtime) |
+  | Resource policy, [instance schedules](https://docs.cloud.google.com/compute/docs/instances/schedule-instance-start-stop) among them (proposed) | a schedule would act behind the cap |
+  | [Dataproc node](https://docs.cloud.google.com/dataproc/docs/guides/creating-managing-labels) (proposed) | part of a cluster |
+  | Being repaired, or carrying the exclusion label | |
+
+  The drawer says, before a hard cap is saved, how many of this project's VMs would stay up and why.
+- **Cloud Run**: each service is set to manual scaling with 0 instances
+  ([manual scaling](https://docs.cloud.google.com/run/docs/configuring/services/manual-scaling)), with an annotation
+  `gcp-spend-protection/cap` that marks it; requests fail until the lift. Only the scaling mode and the instance count
+  are written, never the minimum or maximum. Jobs and worker pools are not touched.
+- **Quotas** are not overridden: a quota preference cannot be deleted, so it could not be undone.
+- The cap is `capped` only once every planned resource is read back stopped and every list was complete. A stop that is
+  partial, refused, still shutting down (a graceful shutdown can last hours) or listed partially is `cap not confirmed`,
+  retried, and liftable. **A cap that stopped nothing is not a cap** (proposed): the page says not enforced, with why.
+- A cap stops what runs at that moment. What is created or started afterwards keeps running, a deployment pipeline
+  included.
+- **Proof within minutes.** Whose stop it was is read from the stop's operation (`clientOperationId`), and Compute Engine
+  [keeps a completed operation for as little as 1 hour](https://docs.cloud.google.com/compute/docs/instances/viewing-compute-operations)
+  (at most 14 days). The `follow-lifts` job, every minute, saves the proof while the operation is there. A backend that
+  was down for more than an hour after a stop may have missed it.
+- **Lift**: starts the VMs and restores the scaling of what this cap stopped, and nothing else. `lifted` is said once
+  each resource is read back running, or is left as it is and named with the reason: started by somebody since (and
+  perhaps stopped again), rescaled, recreated or deleted. While something is under way (a shutdown, a start not yet
+  visible, many VMs), the lift answers `202`, the page says `lift not confirmed`, and the job goes on every minute.
+- **A VM that stays off is never `lifted`** (proposed): when nothing proves that the cap stopped it (proof missed, stop
+  refused or failed and the VM off all the same), it is not started. The page and a mail to FinOps name it and say what
+  to do: start it in Compute Engine if it should run (the next pass, within 5 minutes, ends the lift), or FinOps
+  releases the cap (`{"release": true}`).
+- **A start that fails** (no capacity, quota, a permission missing): tried again after 5 minutes, then twice as long
+  each time, at most every 6 hours; the others are started meanwhile. The mail and the page name each VM and the reason.
+  **After 7 days** the VM stays off: the plugin stops asking, says so in a mail, and the lift ends (proposed).
+- A VM that got the exclusion label since the cap is not started, and is named as left as it is (proposed).
+- **Mails**: the end of a lift (what runs again, what was left and why), and what a person has to do, once per VM and
+  state. Another refused call (a list or a read) is tried five times, then FinOps is mailed with the error: the plugin
+  does not ask again by itself. A cap first under way is mailed once it is applied or goes wrong.
+- While a lift is not confirmed, no new cap is applied to the project.
+- The state before is in `spend_workload_stops`: keep it in the database backups.
+
+#### Going back to an earlier version
+
+**Lift every cap first** and wait until no project says `lift not confirmed`: the earlier version does not know these
+caps. The `down` migration of this version drops `spend_workload_stops`, that is the saved state of what was stopped:
+after it, what was not restored has to be restored by hand. Google spend caps stay armed at Google whatever version runs:
+save the projects as soft caps and let a run pass first.
+
+**Stop and ask** before listing a project or an environment, and never list production by default. No call of this
+provider was made against a real project when it was written: try it on a sandbox first.
+
 #### Webhook contract
 
 ```yaml
@@ -798,6 +875,21 @@ applies budgets. **Do**:
 4. Configure gcp-core's GitOps provider with a token scoped to that repository (push branches, open merge requests,
    never merge). **Outputs**: a test merge request validated by CI. **Stop and ask** before giving the provider any
    right beyond that repository.
+
+**What shadow mode tests in `gitops` mode.** With `gcpCore.shadowMode: true`, each save is tried with gcp-core's
+preview of the change request, which only reads: the token, the repository, the target branch and the budget file. The
+project's sync state says `SHADOW` with what was read, or `FAILED` with the reason of the refusal (`unauthorised`,
+`forbidden`, `not_found`, `symlink`…), retried like any failed sync; the `budget.sync` audit row carries it. A read
+does not test **the write rights of the token, nor the rules of the repository** (protected branches, push rules,
+rulesets): the first live write does. The token needs the read access of the preview
+([gcp-core, GitOps](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/a09edd3227109f207fcc7e72d24ff2f1cf2a8817/HOW_TO_INTEGRATE.md)):
+GitLab `read_api`, GitHub Contents read. With `gcpSpendProtection.mode: shadow` and `gcpCore.shadowMode: false`, nothing
+is sent to the provider, not even a read, and nothing is tested; the start log says so. With no
+`gcpCore.gitops.provider` (gcp-core's simulator), the state says "the Git provider is simulated, nothing was tested". A
+provider of your own without `previewChangeRequest` is said "not checked".
+
+**One gcp-core for all the suite's plugins**, at commit `a09edd3227109f207fcc7e72d24ff2f1cf2a8817` or later: the preview
+starts there. Upgrade the gcp-core lines of your `resolutions` together, for every plugin you install.
 
 One change request per project is open at a time: a save made while it is open waits and is proposed once it is
 merged or closed (ADR 0006, proposed, #38); the page shows the state and the link. Each attempt opens its own branch

@@ -45,6 +45,8 @@ url-host  schemas/*.schema.json  json-schema.org  # `$schema` of the generated s
 url-host  plugins/gcp-spend-protection-common/src/engine/budget.test.ts  json-schema.org  # the test pins the `$schema` draft 2020-12 identifier
 url-host  plugins/gcp-spend-protection-backend/src/budgets/budgetsClient*  billingbudgets.googleapis.com  # the Cloud Billing Budget API endpoint (official REST reference cited in budgetsClient.ts), and its test
 url-host  plugins/gcp-spend-protection-backend/src/budgets/notificationChannelsClient*  monitoring.googleapis.com  # the Cloud Monitoring API endpoint (official REST reference cited in notificationChannelsClient.ts), and its test
+url-host  plugins/gcp-spend-protection-backend/src/enforcement/workloadClients.ts  compute.googleapis.com  # the Compute Engine API endpoint (discovery document cited in workloadClients.ts)
+url-host  plugins/gcp-spend-protection-backend/src/enforcement/workloadClients.ts  run.googleapis.com  # the Cloud Run Admin API endpoint (discovery document cited in workloadClients.ts)
 # The same synthetic fixture ids in the frontend's RTL tests and their shared fixture module.
 gcp-project-id  plugins/*.test.tsx  demo-project-001  # synthetic test fixture project id
 gcp-project-id  plugins/*.test.tsx  demo-project-002  # synthetic test fixture project id

@@ -5,3 +5,4 @@ export {
   SPEND_CAP_SERVICES,
   type NativeSpendCapConfig,
 } from './nativeSpendCap';
+export { type WorkloadStopConfig } from './workloadStop';

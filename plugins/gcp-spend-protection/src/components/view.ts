@@ -65,7 +65,9 @@ export function capState(p: ProjectSpend): string | null {
   if (p.cap?.status === 'lift_unconfirmed') return 'lift not confirmed';
   if (p.cap?.status === 'enforced') {
     const paused = p.cap.pausedServices;
-    return paused?.length ? `capped: ${paused.join(', ')} paused` : 'capped';
+    if (paused?.length) return `capped: ${paused.join(', ')} paused`;
+    const kept = p.cap.keptRunning;
+    return kept ? `capped: ${kept} resource(s) left running` : 'capped';
   }
   if (p.cap?.status === 'unknown' || p.cap?.status === 'applying') {
     return 'cap not confirmed';
@@ -178,7 +180,7 @@ export function hardCapImpact(provider: string, amount: string): string {
     case 'gcp-native-spend-cap':
       return `Each eligible service of the project that your organization selected (among Gemini API, Gemini Enterprise Agent Platform, Cloud Run, Cloud Run functions) gets its own Google spend cap of ${amount}: Google pauses that service when its own gross cost (before discounts and credits) reaches ${amount}, until the next month or a lift. The project total is not capped: several services can each spend up to ${amount}. Other services, such as virtual machines and storage, keep running and accruing charges.${never}`;
     case 'reversible-workload-stop':
-      return `When the month-to-date spend reaches ${amount}, the project's Cloud Run services are scaled to zero instances (manual scaling) until the cap is lifted; requests fail meanwhile.${never}`;
+      return `When the month-to-date spend reaches ${amount}, the project's running virtual machines are stopped and its Cloud Run services are scaled to zero instances, as far as your organization switched each on, until the cap is lifted; requests fail meanwhile. Resources that cannot be restored exactly (managed groups and Kubernetes nodes, Local SSD, Spot, temporary external address…) keep running, and so does everything else, storage included. Nothing is deleted.${never}`;
     case 'webhook':
       return `When the month-to-date spend reaches ${amount}, your organization's enforcement webhook is called to stop the project's workloads.${never}`;
     case 'dry-run':

@@ -113,9 +113,8 @@ gcpSpendProtection:
   enforcement:
     # gcp-native-spend-cap | reversible-workload-stop | webhook | dry-run (ADR 0003). Billing unlinking: never.
     defaultProvider: gcp-native-spend-cap
-    # reversible-workload-stop is not built yet: with it nothing is stopped, and the page says so.
-    # gcp-native-spend-cap does nothing until nativeSpendCap names services AND who may be capped. webhook and
-    # custom-<name> need billingExport.enabled.
+    # gcp-native-spend-cap and reversible-workload-stop do nothing until their section names what AND who may be
+    # capped. reversible-workload-stop, webhook and custom-<name> need billingExport.enabled.
     # A mistake in this section does not stop the backend: no new cap until it is corrected, lifts keep working.
     # maxExportAgeHours: 24 # an export older than this caps nothing
     # maxCapsPerRun: 5
@@ -125,6 +124,13 @@ gcpSpendProtection:
     #   environments: [] # a project whose environment or id is listed may be capped
     #   projects: [<gcp-project-id>]
     #   excludeLabel: spend-cap-exempt
+    # reversibleWorkloadStop: # HOW_TO_INTEGRATE.md > Stopping workloads
+    #   computeEngine: false
+    #   cloudRunRegions: []
+    #   environments: []
+    #   projects: []
+    #   excludeLabel: spend-cap-exempt
+    #   maxResources: 100
     webhook: # HOW_TO_INTEGRATE.md > Hard caps
       url: https://soar.example.com/hooks/spend-cap
       allowedHosts: # exact host names the url may name; a public address only
