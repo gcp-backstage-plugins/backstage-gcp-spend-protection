@@ -293,6 +293,15 @@ describeWithPostgres('the hard cap in the budget file', () => {
       ]);
     });
 
+    it('says nothing at start when every budget is soft', async () => {
+      const first = await start({ write: false });
+      await first.save('SOFT');
+      const again = await start({ write: false });
+      expect(
+        again.logger.info.mock.calls.filter(c => /writeHardCap/.test(c[0])),
+      ).toEqual([]);
+    });
+
     it('turning it on or off opens no request: a file changes at its next save or retry', async () => {
       const off = await start({ write: false });
       await off.save();
