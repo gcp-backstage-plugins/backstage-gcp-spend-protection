@@ -59,7 +59,7 @@ grant, only for what you switch on: [docs/iam-permissions.md](docs/iam-permissio
 A hard cap is not a hard limit on the bill:
 
 - **It may not apply when you save it**: with `gitops.writeHardCap`, it waits for the merge of the budget file
-  ([when a saved cap takes effect](HOW_TO_INTEGRATE.md#when-a-saved-cap-takes-effect)).
+  (the table "When a saved cap takes effect" in the [playbook](HOW_TO_INTEGRATE.md)).
 
 - **Nothing is enforced by default**: the plugin starts in shadow mode, with the `dry-run` provider.
 - **The workload stop leaves a lot running.** It stops Compute Engine VMs and Cloud Run services only, and leaves up

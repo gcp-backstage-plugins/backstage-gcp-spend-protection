@@ -63,7 +63,7 @@ Whatever the commit you come from:
   `hardCapMarginPct` and `capEnforcement`, a note of who would act that enforces nothing (#141). With it on, **a hard
   cap (new, raised, lowered, another margin, turned soft) takes effect when its change request is merged**; until then
   the previous one stays. A lift is immediate
-  ([when a saved cap takes effect](HOW_TO_INTEGRATE.md#when-a-saved-cap-takes-effect)) (#141).
+  (the table "When a saved cap takes effect" in the [playbook](HOW_TO_INTEGRATE.md)) (#141).
 
 ### Changed
 
