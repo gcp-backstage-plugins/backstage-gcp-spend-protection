@@ -47,38 +47,53 @@ export function splitLinks(
     .filter(part => part.text);
 }
 
-const CHANGE_BADGE = {
+const CHANGE_BADGE: Record<string, string> = {
   waiting: 'waits for merge',
   refused: 'not applied',
   differs: 'file differs',
-} as const;
+};
 
-/** What the page says of a saved cap that is not in force; null when the saved one is (#96). */
+type CapFigure = { capMode: 'SOFT' | 'HARD'; capAmount: number | null };
+
+/** What the page says of a saved cap that is not in force, or of an open request that carries another (#96). */
 export function capChangeText(
   p: ProjectSpend,
   currency: string | null,
 ): string | null {
   const change = p.capChange;
   if (!change) return null;
-  const { capMode, capAmount } = change.inForce;
-  const held =
+  const figure = ({ capMode, capAmount }: CapFigure) =>
     capMode === 'HARD' && capAmount !== null
       ? `a hard cap of ${formatMoney(capAmount, currency)}`
       : 'no hard cap';
+  const { openRequest } = change;
+  let other = '';
+  if (openRequest) {
+    const does =
+      openRequest.onMerge === 'applies'
+        ? 'merging it applies that'
+        : 'merging it applies nothing, a later save cancelled it';
+    other = `Another change request is still open and carries ${figure(
+      openRequest.carries,
+    )}: ${does}.`;
+  }
+  const held = figure(change.inForce);
+  let text = '';
   if (change.state === 'refused') {
-    return `Not applied: the change request was closed without a merge. The cap stays: ${held}.`;
+    text = `Not applied: the change request was closed without a merge. The cap stays: ${held}.`;
+  } else if (change.state === 'differs') {
+    text = `The budget file differs from what was saved (${change.detail}). The cap stays: ${held}.`;
+  } else if (change.state === 'waiting') {
+    let waits = 'Waits for a merge: its change request is not opened yet.';
+    if (change.changeRequestUrl) {
+      waits = 'Waits for the merge of the change request.';
+    } else if (openRequest) {
+      waits =
+        'Waits for a merge: proposed once the open change request is merged or closed.';
+    }
+    text = `${waits} Until then: ${held}.`;
   }
-  if (change.state === 'differs') {
-    return `The budget file differs from what was saved (${change.detail}). The cap stays: ${held}.`;
-  }
-  let waits = 'Waits for a merge: its change request is not opened yet.';
-  if (change.changeRequestUrl) {
-    waits = 'Waits for the merge of the change request.';
-  } else if (change.earlierRequestUrl) {
-    waits =
-      'Waits for a merge: proposed once the open change request is merged or closed.';
-  }
-  return `${waits} Until then: ${held}.`;
+  return [text, other].filter(Boolean).join(' ');
 }
 
 /**
@@ -90,7 +105,8 @@ export function capBadge(p: ProjectSpend, shadowMode: boolean): string {
   const hard = p.policy.capMode === 'HARD';
   const label = hard ? `Hard +${p.hardCapMarginPct ?? 0}%` : 'Soft';
   // Saved, and not what is in force: never read as in force.
-  if (p.capChange) return `${label} (${CHANGE_BADGE[p.capChange.state]})`;
+  const changed = p.capChange && CHANGE_BADGE[p.capChange.state];
+  if (changed) return `${label} (${changed})`;
   if (hard && p.hardCap?.enforced) return label;
   if (shadowMode) return `${label} (shadow)`;
   return hard ? `${label} (not enforced)` : label;
@@ -137,6 +153,7 @@ const NOT_ENFORCED: Record<string, string> = {
   excluded: 'the project is excluded from caps by a label',
   not_armed: 'the Google spend caps of this project are not set up yet',
   waits_for_merge: 'it waits for the merge of its change request',
+  merge_refused: 'its change request was closed without a merge',
   by_hand:
     'a Google spend cap was changed or removed outside this page; save again to set it up',
 };

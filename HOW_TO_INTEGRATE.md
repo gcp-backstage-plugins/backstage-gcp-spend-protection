@@ -832,29 +832,33 @@ With `gitops.writeHardCap: true` (see below), the file of a project with a hard 
 
 In `gitops` mode with `writeHardCap: true`. "Cap" is the whole setting: hard or soft, budget amount and margin.
 
-| What happens | The cap in force | The page, the API and the audit say |
+| What happens | The cap in force | The page, the API, the audit and the mails |
 | --- | --- | --- |
 | A hard cap is saved: new, raised, lowered, another margin, or turned soft | the previous one | waits for the merge of the change request, with its link |
-| The request is merged (gcp-core's `getChangeRequestState`; the file is then read) | the saved one | in force |
-| The file already holds what was saved | the saved one, at once | in force |
-| The request is closed without a merge | the previous one | not applied; a mail to FinOps. Save again to propose it |
-| Saved again while a request is open | the previous one; once merged, the older save's, until the newer one is merged | waits, with the open request |
-| The merged file holds other values than saved (edited in the request or later) | the previous one; never a value nobody saved | the file differs; a mail to FinOps. Save again, or set the file back |
+| The request is merged (gcp-core's `getChangeRequestState`; the file is then read) | the saved one | now in force: audit row and mail |
+| The file already holds what was saved | the saved one, at once | now in force |
+| The request is closed without a merge | the previous one | not applied; a mail to FinOps. It is read again at each run: reopened, it waits again; merged after all, it applies, unless a newer cap was merged meanwhile |
+| A newer save is **soft, or the cap in force**, while a request is open | the previous one | the open request is shown with "merging it applies nothing"; its merge is told and applies nothing (proposed) |
+| Another newer save while a request is open | once that request is merged, its cap, until the newer one is merged | the open request is shown with what its merge applies |
+| The merged file holds other values than saved (edited in the request or later) | the previous one; never a value nobody saved | the file differs; a mail to FinOps. Save again, or set the file back to the saved values: seen at the next run |
 | The Git host is down, a restart, several replicas | unchanged until the merge is read, once | waits |
 | A lift | lifted at once, no merge, and it holds | lifted |
 | Shadow mode | nothing is enforced or proposed; dry runs tell the saved cap | shadow; live, the caps saved meanwhile wait for a merge |
 | `writeHardCap` off, or `api` mode | the saved one, at once | a hard cap applies as soon as it is saved |
 | The switch is turned on | caps saved before stay in force | unchanged |
-| The switch is turned off (at the next start) | the saved one, what waited included | applies when saved |
+| The switch is turned off, or `api` mode (at the next start) | a cap that **waited applies**; a cap **refused in Git does not**: the one before stays until the next save | each is logged and audited |
 | The project leaves the inventory | nothing new is capped | as for any project |
+
+**To stop a cap at once**, lift it (no merge): an owner with configure access to the project, or FinOps; only FinOps
+where the environment keeps hard caps to FinOps (`POST /api/gcp-spend-protection/v1/projects/<gcp-project-id>/lift-cap`).
 
 Every mode follows: a Google spend cap is armed, changed or removed only after the merge (written directly at Google by
 API, not through Git); the workload stop, the webhook and `dry-run` act on the cap in force. Pacing, alerts and the
 Cloud Billing budget file follow the saved amount. A later change of the file is looked for once a day.
 
-**To go back** to a version without `20261231000000_cap_gate.js`: that version applies every saved cap at once. Merge or
-save back what waits first, stop every instance, then undo the migration as for the others
-(`npx knex migrate:down 20261231000000_cap_gate.js …`).
+**To go back** to a version without `20261231000000_cap_gate.js`: **that version applies every saved cap at once, the
+ones refused in Git included.** Merge, or save back what waits or was refused, stop every instance, then undo the
+migration as for the others (`npx knex migrate:down 20261231000000_cap_gate.js …`).
 
 - A project turned back to a soft budget gets a change request that removes the three fields. A soft budget's file is
   what it was before.

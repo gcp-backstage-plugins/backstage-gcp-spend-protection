@@ -135,8 +135,15 @@ export function PolicyDrawer(props: {
   const currency = project.policy?.currency ?? settings.currency;
   const money = (v: number) => formatMoney(v, currency);
   const requestLink = safeHref(
-    project.capChange?.changeRequestUrl ?? project.capChange?.earlierRequestUrl,
+    project.capChange?.changeRequestUrl ?? project.capChange?.openRequest?.url,
   );
+  /** A cap that stops the project, or would at its crossing, whatever the form now says. */
+  const capHolds =
+    project.capChange?.inForce.capMode === 'HARD' ||
+    !!project.hardCap?.enforced ||
+    ['applying', 'enforced', 'unknown', 'lift_unconfirmed'].includes(
+      project.cap?.status ?? '',
+    );
 
   const [threshold, setThreshold] = useState(
     String(
@@ -386,6 +393,18 @@ export function PolicyDrawer(props: {
                 </Link>
               )}
             </Flex>
+          )}
+          {capMode === 'SOFT' && capHolds && (
+            <Alert
+              status="warning"
+              title={`A hard cap is in force on this project${
+                settings.capAppliesOn === 'merge'
+                  ? ', and turning it soft waits for the merge of the change request'
+                  : ''
+              }. To stop it at once, lift the cap: an owner with configure access to this project can, or FinOps (only FinOps where the environment keeps hard caps to FinOps). There is no button yet: POST /api/gcp-spend-protection/v1/projects/${
+                project.projectId
+              }/lift-cap.`}
+            />
           )}
           {project.cap?.note && (
             <Alert status="warning" title={project.cap.note} />

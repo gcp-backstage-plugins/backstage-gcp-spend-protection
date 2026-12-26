@@ -137,10 +137,11 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   `hard_admin_only`, needs a new save; a lowered ceiling changes nothing. Source: Agent proposal from the second review
   of #122, 2026-12-25. Status: proposed.
 - 2026-12-26 · `budget-file.cap-merge-details` · How the cap waits for the merge (`budget-file.cap-merge`): the whole cap
-  setting waits (mode, budget amount, margin); a merged request applies what it carried even when a newer save is
-  queued; a merged or later file that differs is never applied and is said; shadow mode tells the saved cap; with
-  `writeHardCap` off or in `api` mode a cap applies when saved, and turning the switch off applies what waited; a
-  `capEnforcement` note carries no date (#96). Source: Agent proposal, 2026-12-26. Status: proposed.
+  setting waits (mode, budget amount, margin); a newer save that is soft, or the cap in force, cancels the requests
+  still out, whose merge applies nothing; otherwise an older request applies what it carried at its merge; a closed
+  request is read again and applies if merged, unless a newer cap was merged; a file that differs is never applied;
+  shadow mode tells the saved cap; with the wait off a cap that waited applies and one refused in Git does not until
+  the next save; a `capEnforcement` note carries no date (#96). Source: Agent proposal, 2026-12-26. Status: proposed.
 - 2026-12-25 · `budget-file.schema-version` · The budget file keeps `schemaVersion` 1 when an optional field is added
   (`alertContacts`): old files stay valid, and an adopter updates their copy of the schema before the field is used.
   Source: Agent proposal of #99, 2026-12-25. Status: proposed.

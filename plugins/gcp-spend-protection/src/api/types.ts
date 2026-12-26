@@ -45,9 +45,14 @@ export interface ProjectSpend {
   hardCap?: HardCapStatus;
   /** A saved cap that is not the one in force, or a budget file that differs (#96). */
   capChange?: {
-    state: 'waiting' | 'refused' | 'differs';
+    state: 'waiting' | 'refused' | 'differs' | 'open_request';
     changeRequestUrl?: string;
-    earlierRequestUrl?: string;
+    /** An open request that carries something else than saved, and what its merge would do. */
+    openRequest?: {
+      url: string;
+      carries: { capMode: 'SOFT' | 'HARD'; capAmount: number | null };
+      onMerge: 'applies' | 'nothing';
+    };
     detail?: string;
     inForce: { capMode: 'SOFT' | 'HARD'; capAmount: number | null };
   };

@@ -273,16 +273,7 @@ export async function runBudgetSync(
         );
       } else counts.waiting++;
     }
-    if (run.capMerge && !shadow) {
-      // A project with a request open is settled by that request.
-      const settled = (await deps.store.listPolicies()).map(p => p.projectId);
-      const open = new Set(
-        (await deps.outbox.budgetSyncStates(settled))
-          .filter(s => s.status !== 'SYNCED')
-          .map(s => s.projectId),
-      );
-      await run.capMerge.recheck(settled.filter(id => !open.has(id)));
-    }
+    if (run.capMerge && !shadow) await run.capMerge.recheck();
     await mailWaits(run);
     const { removed: channelsRemoved, kept: channelsKept } =
       await cleanUpChannels(run, shadow);
@@ -1715,7 +1706,7 @@ async function syncGitOps(
       await deps.capMerge?.proposed(
         target.projectId,
         capSettingOf(policy),
-        opened.changeRequest.url,
+        opened.changeRequest,
       );
       return { status: 'AWAITING_MERGE', changeRequest: opened.changeRequest };
     }

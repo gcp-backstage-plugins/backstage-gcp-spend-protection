@@ -6,7 +6,11 @@
  * change through the guardrail engine: within policy it is saved and audited, above the ceiling it becomes the
  * project's pending exception request.
  */
-import { capSettingOf, sameCap } from '../store/CapGateStore';
+import {
+  capSettingOf,
+  requestsAfterSave,
+  sameCap,
+} from '../store/CapGateStore';
 import { errorSummary } from '../util/errorSummary';
 import { LoggerService } from '@backstage/backend-plugin-api';
 import type { BasicPermission } from '@backstage/plugin-permission-common';
@@ -1274,15 +1278,33 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
       await deps.writes(async tx => {
         if (deps.settings.capAppliesOn === 'merge') {
           await tx.capGate.lock(projectId);
+          const row = await tx.capGate.get(projectId);
           const inForce =
-            (await tx.capGate.get(projectId))?.inForce ??
-            capSettingOf(await tx.store.getPolicy(projectId));
-          waitsForMerge = !sameCap(inForce, capSettingOf(next));
+            row?.inForce ?? capSettingOf(await tx.store.getPolicy(projectId));
+          const saved = capSettingOf(next);
+          waitsForMerge = !sameCap(inForce, saved);
           await tx.capGate.put(
             projectId,
-            { inForce: waitsForMerge ? inForce : null, problem: null },
+            {
+              inForce: waitsForMerge ? inForce : null,
+              requests: requestsAfterSave(row?.requests ?? [], saved, inForce),
+              problem: null,
+            },
             now,
           );
+        } else if (deps.settings.capAppliesOn === 'save') {
+          // A cap held since the wait was turned off ends with this save.
+          await tx.capGate.lock(projectId);
+          const held = (await tx.capGate.get(projectId))?.inForce;
+          if (held) {
+            await tx.capGate.remove(projectId);
+            await tx.audit.append({
+              actor: who.email,
+              action: 'cap.change.applied',
+              target: projectId,
+              dryRun: false,
+            });
+          }
         }
         await tx.store.upsertPolicy(next);
         if (recipientChange) {

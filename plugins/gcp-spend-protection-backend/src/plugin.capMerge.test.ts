@@ -23,6 +23,7 @@ import { Knex } from 'knex';
 import request from 'supertest';
 import { createSimulatedSpendCapApi } from './enforcement/spendCapSimulator';
 import { gcpSpendProtectionPlugin } from './plugin';
+import { createCapGateStore } from './store/CapGateStore';
 import { createTestDatabase, describeWithPostgres } from './store/testDatabase';
 
 const BASE = '/api/gcp-spend-protection/v1';
@@ -44,6 +45,7 @@ interface Forge {
   lastContent: string;
   merge(i?: number, edited?: object): void;
   close(i?: number): void;
+  reopen(i?: number): void;
   edit(change: object): void;
   fetch(
     u: string,
@@ -72,6 +74,9 @@ function createForge() {
     },
     close(i = forge.requests.length - 1) {
       forge.requests[i].state = 'closed';
+    },
+    reopen(i = forge.requests.length - 1) {
+      forge.requests[i].state = 'opened';
     },
     edit(change: object) {
       forge.file = `${JSON.stringify({
@@ -381,6 +386,11 @@ describeWithPostgres(
           .post(`${BASE}/projects/${PROJECT}/lift-cap`)
           .set(AUTH)
           .send({});
+      const restore = () =>
+        request(server)
+          .post(`${BASE}/projects/${PROJECT}/restore-cap-amount`)
+          .set(AUTH)
+          .send({});
       const settings = async () =>
         (await request(server).get(`${BASE}/settings`).set(AUTH)).body;
       const audited = async () =>
@@ -396,6 +406,7 @@ describeWithPostgres(
         save,
         view,
         lift,
+        restore,
         settings,
         audited,
         mails,
@@ -521,8 +532,12 @@ describeWithPostgres(
       const waiting = await t.view();
       expect(waiting.capChange).toMatchObject({
         state: 'waiting',
-        earlierRequestUrl: t.forge.requests[0].url,
         inForce: { capMode: 'SOFT' },
+        openRequest: {
+          url: t.forge.requests[0].url,
+          carries: { capMode: 'HARD', capAmount: 600 },
+          onMerge: 'applies',
+        },
       });
       expect(waiting.capChange.changeRequestUrl).toBeUndefined();
       t.forge.merge(0);
@@ -720,29 +735,304 @@ describeWithPostgres(
       });
     });
 
-    it('applies nothing on the merge of a request that is not the recorded one', async () => {
-      const t = await start(createForge(), { net: 900 });
-      await t.save();
-      await t.sync();
-      const [row] = await knex('spend_cap_gate');
-      const proposed = JSON.parse(row.proposed_json);
-      await knex('spend_cap_gate').update({
-        proposed_json: JSON.stringify({
-          ...proposed,
-          url: 'https://x.test/mr/9',
-        }),
-      });
-      t.forge.merge();
-      await t.sync();
-      await t.enforce();
-      expect(t.caps).toEqual([]);
-    });
-
     it('tells the saved cap in shadow mode, whatever waits for live', async () => {
       const t = await inForce();
       await t.save('SOFT');
       const shadow = await start(t.forge, { mode: 'shadow' });
       expect((await shadow.view()).hardCap).toBeUndefined();
+    });
+
+    describe('an open request that carries something else than the saved policy', () => {
+      it.each([
+        ['turned soft', ['SOFT', 500, 20]],
+        ['saved back to the cap in force', ['HARD', 500, 20]],
+      ] as const)(
+        'is shown, applies nothing once the newer save is %s, and is told',
+        async (_n, back) => {
+          const t = await inForce();
+          await t.save('HARD', 1000);
+          await t.sync();
+          await t.save(...(back as unknown as ['HARD', number, number]));
+          const url = t.forge.requests[1].url;
+          expect((await t.view()).capChange.openRequest).toEqual({
+            url,
+            carries: { capMode: 'HARD', capAmount: 1200 },
+            onMerge: 'nothing',
+          });
+          t.forge.merge(1);
+          await t.sync();
+          t.now.net = 100_000;
+          await t.enforce();
+          expect(t.caps).toEqual([600]);
+          expect(await t.audited()).toContain('cap.change.cancelled');
+          expect(
+            t.mails.filter(m => m.text.includes(url) && /nothing/.test(m.text)),
+          ).toHaveLength(1);
+        },
+      );
+
+      it('applies nothing of a first cap turned soft before its merge', async () => {
+        const t = await start(createForge(), { net: 900 });
+        await t.save();
+        await t.sync();
+        await t.save('SOFT');
+        expect((await t.view()).capChange).toMatchObject({
+          state: 'open_request',
+          openRequest: { onMerge: 'nothing' },
+        });
+        t.forge.merge();
+        await t.sync();
+        await t.enforce();
+        expect(t.caps).toEqual([]);
+      });
+    });
+
+    it('audits and mails every change of the cap in force', async () => {
+      const t = await inForce();
+      expect(
+        (await t.audited()).filter(a => a === 'cap.change.applied'),
+      ).toHaveLength(1);
+      expect(t.mails.filter(m => /is now in force/.test(m.text))).toHaveLength(
+        1,
+      );
+    });
+
+    describe('a request that may still be merged is read again', () => {
+      const refused = async () => {
+        const t = await inForce();
+        await t.save('HARD', 1000);
+        await t.sync();
+        t.forge.close();
+        await t.sync();
+        return t;
+      };
+
+      it('says it was refused, on the page and on the next cap mail', async () => {
+        const t = await refused();
+        expect((await t.view()).capChange.state).toBe('refused');
+        t.now.net = 100_000;
+        await t.enforce();
+        expect(t.mails.at(-1)!.text).toContain('was closed without a merge');
+        expect(t.mails.at(-1)!.text).not.toContain('waits for the merge');
+      });
+
+      it('a first cap refused reads refused, not waiting', async () => {
+        const t = await start();
+        await t.save();
+        await t.sync();
+        t.forge.close();
+        await t.sync();
+        expect((await t.view()).hardCap).toEqual({
+          enforced: false,
+          reason: 'merge_refused',
+        });
+      });
+
+      it('applies one merged after it was closed', async () => {
+        const t = await refused();
+        t.forge.merge(1);
+        await t.sync();
+        expect((await t.view()).capChange).toBeUndefined();
+        t.now.net = 100_000;
+        await t.enforce();
+        expect(t.caps).toEqual([1200]);
+      });
+
+      it('shows one reopened as waiting, and applies it once merged', async () => {
+        const t = await refused();
+        t.forge.reopen(1);
+        await t.sync();
+        expect((await t.view()).capChange).toMatchObject({
+          state: 'waiting',
+          changeRequestUrl: t.forge.requests[1].url,
+        });
+        t.forge.merge(1);
+        await t.sync();
+        expect((await t.view()).capChange).toBeUndefined();
+      });
+
+      it('reads a reopened request that removes a cap, so that it stops capping', async () => {
+        const t = await inForce();
+        await t.save('SOFT');
+        await t.sync();
+        t.forge.close();
+        await t.sync();
+        t.forge.reopen(1);
+        t.forge.merge(1);
+        await t.sync();
+        t.now.net = 100_000;
+        await t.enforce();
+        expect(t.caps).toEqual([]);
+      });
+
+      it('does not apply one merged after a newer save was merged', async () => {
+        const t = await refused();
+        await t.save('HARD', 700);
+        await t.sync();
+        t.forge.merge(2);
+        await t.sync();
+        t.forge.requests[1].state = 'merged';
+        await t.sync();
+        t.now.net = 100_000;
+        await t.enforce();
+        expect(t.caps).toEqual([840]);
+        // Superseded: it applies nothing, and nothing is left to say of the project.
+        expect((await t.view()).capChange).toBeUndefined();
+        expect(await t.audited()).toContain('cap.change.cancelled');
+      });
+
+      it('applies a first cap once the file is set back to the saved values', async () => {
+        const t = await start(createForge(), { net: 900 });
+        await t.save();
+        await t.sync();
+        t.forge.merge(0, { hardCapMarginPct: 90 });
+        await t.sync();
+        expect((await t.view()).capChange.state).toBe('differs');
+        t.forge.edit({ hardCapMarginPct: 20 });
+        await t.sync();
+        expect((await t.view()).capChange).toBeUndefined();
+        await t.enforce();
+        expect(t.caps).toEqual([600]);
+      });
+    });
+
+    describe.each([
+      ['the switch is turned off', { writeHardCap: false }],
+      ['the plugin moves to api mode', { mutationMode: 'api' as const }],
+    ])('when %s', (_n, off) => {
+      it('keeps the cap before a refused one until the next save, and audits both', async () => {
+        const t = await inForce();
+        await t.save('HARD', 1000);
+        await t.sync();
+        t.forge.close();
+        await t.sync();
+        const then = await start(t.forge, { ...off, net: 100_000 });
+        expect((await then.view()).capChange).toMatchObject({
+          state: 'refused',
+          inForce: { capAmount: 600 },
+        });
+        await then.enforce();
+        expect(then.caps).toEqual([600]);
+        expect(await then.audited()).toContain('cap.change.kept');
+        await then.save('HARD', 1000);
+        expect((await then.view()).capChange).toBeUndefined();
+        expect(
+          (await then.audited()).filter(a => a === 'cap.change.applied'),
+        ).toHaveLength(2);
+      });
+
+      it('applies a cap that waited, logged and audited', async () => {
+        const t = await inForce();
+        await t.save('HARD', 1000);
+        const then = await start(t.forge, { ...off, net: 100_000 });
+        await then.enforce();
+        expect(then.caps).toEqual([1200]);
+        expect(
+          (await then.audited()).filter(a => a === 'cap.change.applied'),
+        ).toHaveLength(2);
+      });
+    });
+
+    it('lifting a Google cap holds what is in force, not what waits', async () => {
+      const google = createSimulatedSpendCapApi();
+      const t = await start(
+        createForge(),
+        { provider: 'gcp-native-spend-cap' },
+        google,
+      );
+      await t.save();
+      await t.sync();
+      t.forge.merge();
+      await t.sync();
+      await t.enforce();
+      google.spend(PROJECT, GEMINI, 700);
+      await t.enforce();
+      await t.save('HARD', 1000);
+      expect((await t.lift()).status).toBe(200);
+      const [cap] = await knex('spend_caps');
+      expect(Number(cap.held_up_to)).toBe(600);
+      // The lift held 600 only: the merged raise arms Google's cap again.
+      await t.sync();
+      t.forge.merge();
+      await t.sync();
+      await t.enforce();
+      const [armed] = await knex('spend_native_caps');
+      expect(armed.state).toBe('armed');
+      expect(
+        ([...google.budgets.values()][0] as any).amount.specifiedAmount.units,
+      ).toBe('1200');
+    });
+
+    it('restores a Google cap changed by hand to what is in force, not to what waits', async () => {
+      const google = createSimulatedSpendCapApi();
+      const t = await start(
+        createForge(),
+        { provider: 'gcp-native-spend-cap' },
+        google,
+      );
+      await t.save();
+      await t.sync();
+      t.forge.merge();
+      await t.sync();
+      await t.enforce();
+      const budget = () => [...google.budgets.values()][0] as any;
+      budget().amount.specifiedAmount.units = '50';
+      await t.enforce();
+      await t.save('HARD', 1000);
+      expect((await t.restore()).status).toBeLessThan(300);
+      expect(budget().amount.specifiedAmount.units).toBe('600');
+    });
+
+    it('applies a cancelled request again once its values are saved again', async () => {
+      const t = await inForce();
+      await t.save('HARD', 1000);
+      await t.sync();
+      await t.save('SOFT');
+      await t.save('HARD', 1000);
+      expect((await t.view()).capChange.changeRequestUrl).toBe(
+        t.forge.requests[1].url,
+      );
+      t.forge.merge(1);
+      await t.sync();
+      expect((await t.view()).capChange).toBeUndefined();
+      expect(await t.audited()).not.toContain('cap.change.cancelled');
+    });
+
+    it('says nothing of a merged file while a request is open', async () => {
+      const t = await inForce();
+      await t.save('HARD', 1000);
+      await t.sync();
+      t.forge.edit({ hardCapMarginPct: 90 });
+      await knex('spend_cap_gate').update({ checked_at: null });
+      await t.sync();
+      expect(t.mails.filter(m => /differs/.test(m.text))).toEqual([]);
+    });
+
+    it('saves a policy only once the merge being recorded is done', async () => {
+      const t = await start();
+      await t.save('SOFT');
+      let saved = false;
+      let release = () => {};
+      const held = new Promise<void>(r => {
+        release = r;
+      });
+      let locked = () => {};
+      const taken = new Promise<void>(r => {
+        locked = r;
+      });
+      const holder = knex.transaction(async trx => {
+        await createCapGateStore(trx).lock(PROJECT);
+        locked();
+        await held;
+      });
+      await taken;
+      const writing = t.save().then(() => {
+        saved = true;
+      });
+      await new Promise(r => setTimeout(r, 300));
+      expect(saved).toBe(false);
+      release();
+      await Promise.all([holder, writing]);
     });
 
     it('caps nothing for a project removed from the inventory', async () => {

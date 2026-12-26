@@ -969,4 +969,39 @@ describe('PolicyDrawer: Google holds another amount (question 10)', () => {
       screen.getByRole('link', { name: 'Open the change request' }),
     ).toHaveAttribute('href', 'https://example.com/mr/1');
   });
+
+  const lift = /To stop it at once, lift the cap.*FinOps.*lift-cap/;
+
+  it.each([
+    ['saved hard and enforced', { hardCap: { enforced: true } }],
+    [
+      'held while a soft cap waits',
+      {
+        capChange: {
+          state: 'waiting' as const,
+          inForce: { capMode: 'HARD' as const, capAmount: 120 },
+        },
+      },
+    ],
+    [
+      'applied',
+      {
+        cap: {
+          status: 'enforced' as const,
+        },
+      },
+    ],
+  ])(
+    'says how to stop a cap at once, and who can, when Soft is chosen (%s)',
+    async (_n, state) => {
+      renderDrawer(fakeApi(), project(state as Partial<ProjectSpend>));
+      expect(await screen.findByText(lift)).toBeInTheDocument();
+    },
+  );
+
+  it('says nothing of lifting when no cap is in force', async () => {
+    renderDrawer(fakeApi(), project());
+    await screen.findByRole('button', { name: /Cap mode/ });
+    expect(screen.queryByText(lift)).not.toBeInTheDocument();
+  });
 });

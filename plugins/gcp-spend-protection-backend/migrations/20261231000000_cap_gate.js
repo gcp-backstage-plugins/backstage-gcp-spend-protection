@@ -10,8 +10,8 @@ exports.up = async function up(knex) {
     t.string('project_id', 64).primary();
     // The cap setting in force while the saved one waits, as JSON; null: the saved one.
     t.text('in_force_json');
-    // The setting the open change request carries, with its link.
-    t.text('proposed_json');
+    // Every change request that may still be merged, open or closed, with the setting it carries.
+    t.text('requests_json');
     // The setting of the last merge taken: what the file is compared with afterwards.
     t.text('merged_json');
     // The last request closed without merge, or a file that differs, said once.
