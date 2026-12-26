@@ -34,6 +34,7 @@ Whatever the commit you come from:
 
    | Migration | Came with | Undoing it forgets |
    |---|---|---|
+   | `20261231000000_cap_gate.js` | #141 | the caps that wait for a merge: **the older version applies every saved cap at once** |
    | `20261230000000_budget_amounts.js` | #127 | what was written to Google and the noted differences |
    | `20261229010000_workload_stops.js` | #129 | **the saved state of what was stopped**: restore by hand what is not restored |
    | `20261229000000_native_spend_caps.js` | #128 | which Google spend caps the plugin armed |
@@ -59,7 +60,10 @@ Whatever the commit you come from:
 - In `gitops` mode with gcp-core in shadow mode, the `budget-sync` job tests the token and the budget file with reads
   only, and says what no read tests (#137).
 - `gitops.writeHardCap`, **off by default**: the budget file of a hard-cap project carries `capMode`,
-  `hardCapMarginPct` and `capEnforcement`, a note of who would act that enforces nothing (#141).
+  `hardCapMarginPct` and `capEnforcement`, a note of who would act that enforces nothing (#141). With it on, **a hard
+  cap (new, raised, lowered, another margin, turned soft) takes effect when its change request is merged**; until then
+  the previous one stays. A lift is immediate
+  ([when a saved cap takes effect](HOW_TO_INTEGRATE.md#when-a-saved-cap-takes-effect)) (#141).
 
 ### Changed
 
@@ -71,7 +75,8 @@ Whatever the commit you come from:
 - The next scan reads its window again and replaces the cached days: a figure may move from one day or month to the one
   before (#134).
 - Before `gitops.writeHardCap: true`, copy the new `schemas/budget-file.schema.json` into your budgets repository: the
-  older copy refuses the new fields (#141).
+  older copy refuses the new fields. Turning it on keeps the caps already saved in force; turning it off applies at once
+  what waited for a merge (#141).
 - Only if you use the workload stop, grant: `compute.instances.list`, `.get`, `.stop`, `.start`,
   `compute.zoneOperations.list`, `compute.addresses.list`; for Cloud Run `run.services.list`, `.get`, `.update`, and
   `iam.serviceAccounts.actAs` on the service accounts you list ([IAM](docs/iam-permissions.md)). Unused, nothing is

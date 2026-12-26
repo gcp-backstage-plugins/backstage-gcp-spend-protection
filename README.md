@@ -58,6 +58,9 @@ grant, only for what you switch on: [docs/iam-permissions.md](docs/iam-permissio
 
 A hard cap is not a hard limit on the bill:
 
+- **It may not apply when you save it**: with `gitops.writeHardCap`, it waits for the merge of the budget file
+  ([when a saved cap takes effect](HOW_TO_INTEGRATE.md#when-a-saved-cap-takes-effect)).
+
 - **Nothing is enforced by default**: the plugin starts in shadow mode, with the `dry-run` provider.
 - **The workload stop leaves a lot running.** It stops Compute Engine VMs and Cloud Run services only, and leaves up
   most VMs with a public address (a temporary one would be lost), managed instance groups (GKE nodes included), Spot
@@ -75,7 +78,8 @@ A hard cap is not a hard limit on the bill:
   ([#129](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/129)).
 - **2026-12-26**: in `gitops` mode, a shadow run tests the token and the budget file with reads only
   ([#137](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/137)).
-- **2026-12-26**: the budget file can carry the hard cap, off until you set `gitops.writeHardCap`
+- **2026-12-26**: the budget file can carry the hard cap, off until you set `gitops.writeHardCap`; with it on, **a hard
+  cap waits for the merge** of its change request (a lift does not)
   ([#141](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/141)).
 - **2026-12-25**: hard caps through your webhook, or Google spend caps per service
   ([#122](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/122),
