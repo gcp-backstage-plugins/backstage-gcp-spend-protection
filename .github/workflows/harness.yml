@@ -90,14 +90,20 @@ jobs:
       actions: read
     uses: francoisgn/belayline-agentic-harness/.github/workflows/flow-report.yml@b4e025a16419123fb398e2db23139d5e261e68ce # v0.10.0-dev
 
-  # Docs + security baseline, if the project does not have it already (otherwise delete these jobs: do not pay twice).
-  # docs:
-  #   if: github.event_name == 'pull_request' && !contains(fromJSON('["edited", "labeled", "unlabeled", "closed"]'), github.event.action)
-  #   permissions:
-  #     contents: read
-  #   uses: francoisgn/belayline-agentic-harness/.github/workflows/docs-security.yml@b4e025a16419123fb398e2db23139d5e261e68ce # v0.10.0-dev
-  #   with:
-  #     gitleaks: false   # already in the security job
+  # Docs baseline. ci.yml already runs markdownlint, actionlint, the README and diagram checks and the relative links
+  # (those also on a push to master, which this job does not see), so they are switched off here (do not pay twice);
+  # this job keeps zizmor, operator decisions, job timeouts and the harness's other workflow checks.
+  docs:
+    if: github.event_name == 'pull_request' && !contains(fromJSON('["edited", "labeled", "unlabeled", "closed"]'), github.event.action)
+    permissions:
+      contents: read
+    uses: francoisgn/belayline-agentic-harness/.github/workflows/docs-security.yml@b4e025a16419123fb398e2db23139d5e261e68ce # v0.10.0-dev
+    with:
+      markdownlint: false   # in ci.yml
+      actionlint: false     # in ci.yml
+      readme: false         # in ci.yml (readme-check + diagrams)
+      doc-links: false      # in ci.yml
+      gitleaks: false       # already in the security job
   security:   # SAST (Semgrep) + SCA (Trivy) + secrets (gitleaks), CI-BUDGET.md §3; the weekly run is the regular CVE check
     if: (github.event_name == 'pull_request' && !contains(fromJSON('["edited", "labeled", "unlabeled", "closed"]'), github.event.action)) || (github.event_name == 'schedule' && github.event.schedule == '47 5 * * 1')
     permissions:
