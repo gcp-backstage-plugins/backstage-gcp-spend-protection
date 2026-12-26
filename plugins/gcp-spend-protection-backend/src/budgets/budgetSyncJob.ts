@@ -1164,30 +1164,36 @@ async function noteDifference(
   }
 }
 
-/** The budgets of one account's listing: by name, and by the project of those that filter on one project alone. */
+/**
+ * The budgets of one account's listing: by name, and by project those that can stand beside a project's own (one project
+ * alone, measuring its whole monthly spend).
+ */
 interface AccountBudgets {
   byName: Map<string, CloudBillingBudget>;
   byProject: Map<string, CloudBillingBudget[]>;
-  /** Those of them filtered on a project number. */
-  numbered: CloudBillingBudget[];
+  /** Whether one of them filters on a project number. */
+  hasNumbered: boolean;
 }
 
 /** One pass over the listing: a run costs its budgets plus its projects, not their product. */
 function indexBudgets(listed: CloudBillingBudget[]): AccountBudgets {
   const index: AccountBudgets = {
-    byName: new Map(),
+    // A budget that moved between two pages of the listing is listed twice.
+    byName: new Map(listed.map(b => [b.name!, b])),
     byProject: new Map(),
-    numbered: [],
+    hasNumbered: false,
   };
-  for (const budget of listed) {
-    index.byName.set(budget.name!, budget);
+  for (const budget of index.byName.values()) {
     const projects = budget.budgetFilter?.projects;
     // A budget over several projects or the whole account is nobody's own (`budgetOwnership`).
     if (projects?.length !== 1) continue;
+    // Checked once here, not once per project: an amount's own currency is never the problem.
+    const currency = budget.amount?.specifiedAmount?.currencyCode ?? '';
+    if (budgetReadingProblems(budget, currency).length) continue;
     const of = index.byProject.get(projects[0]);
     if (of) of.push(budget);
     else index.byProject.set(projects[0], [budget]);
-    if (/^projects\/\d+$/.test(projects[0])) index.numbered.push(budget);
+    if (/^projects\/\d+$/.test(projects[0])) index.hasNumbered = true;
   }
   return index;
 }
@@ -1201,7 +1207,6 @@ async function lookForDoubles(
   deps: RunDeps,
   projectId: string,
   own: CloudBillingBudget,
-  currency: string,
   account: AccountBudgets,
   shadow: boolean,
 ): Promise<void> {
@@ -1210,14 +1215,9 @@ async function lookForDoubles(
     filtered && /^\d+$/.test(filtered)
       ? filtered
       : (await deps.lookupProject(projectId))?.projectNumber;
-  const readable = (b: CloudBillingBudget) =>
-    b.name !== own.name &&
-    !budgetReadingProblems(
-      b,
-      b.amount?.specifiedAmount?.currencyCode ?? currency,
-    ).length;
-  // Without the number, a budget on a number may or may not be this project's: nothing is said.
-  if (!number && account.numbered.some(readable)) return;
+  // Without the number, a budget on a number may or may not be this project's: nothing is said. (The plugin's own
+  // filters on a number only when the number is known.)
+  if (!number && account.hasNumbered) return;
   await noteDoubles(
     deps,
     projectId,
@@ -1225,7 +1225,7 @@ async function lookForDoubles(
       ...(account.byProject.get(`projects/${projectId}`) ?? []),
       ...(number ? account.byProject.get(`projects/${number}`) ?? [] : []),
     ]
-      .filter(readable)
+      .filter(b => b.name !== own.name)
       .map(budgetId),
     shadow,
   );
@@ -1283,14 +1283,9 @@ async function checkAmounts(deps: RunDeps, shadow: boolean): Promise<void> {
         !budgetReadingProblems(budget, currency).length;
       if (budget) {
         // Its own failure leaves the amount to be compared.
-        await lookForDoubles(
-          deps,
-          projectId,
-          budget,
-          currency,
-          listing,
-          shadow,
-        ).catch(e => failed(`${projectId}: budgets beside not looked at`, e));
+        await lookForDoubles(deps, projectId, budget, listing, shadow).catch(
+          e => failed(`${projectId}: budgets beside not looked at`, e),
+        );
       }
       // A save or a request not synced yet: the sync says what happens.
       if (!readable || policy.amountToWrite) continue;

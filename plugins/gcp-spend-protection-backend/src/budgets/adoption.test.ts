@@ -1808,56 +1808,164 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
       });
     }
 
-    it('looks at each budget of the account a few times in a run, not once per project', async () => {
+    let reads = 0;
+    /** A budget of one project whose filter counts how often it is read. */
+    function counted(id: string, project: string, over: object = {}) {
+      hand(id);
+      const budget = budgets.budgets.get(nameOf(id))!;
+      const filter = {
+        ...budget.budgetFilter,
+        projects: [`projects/${project}`],
+        ...over,
+      };
+      Object.defineProperty(budget, 'budgetFilter', {
+        enumerable: true,
+        get: () => {
+          reads++;
+          return filter;
+        },
+      });
+    }
+
+    /** A project whose own budget the plugin recorded and can prove, filtered on the project id. */
+    async function owned(id: string) {
       const installation = installationOf(
         await createChannelStore(knex).installationSecret(),
         'https://portal.example.com',
       ).label;
-      let reads = 0;
-      const counted = (id: string, project: string) => {
-        hand(id);
-        const budget = budgets.budgets.get(nameOf(id))!;
-        const filter = {
-          ...budget.budgetFilter,
-          projects: [`projects/${project}`],
-        };
-        Object.defineProperty(budget, 'budgetFilter', {
-          enumerable: true,
-          get: () => {
-            reads++;
-            return filter;
-          },
-        });
-      };
-      for (const id of ids) {
-        counted(`own-${id}`, id);
-        for (let i = 0; i < 4; i++) counted(`hand-${i}-${id}`, id);
-        await policy(id, nameOf(`own-${id}`));
+      counted(`own-${id}`, id);
+      await policy(id, nameOf(`own-${id}`));
+      for (const name of [null, nameOf(`own-${id}`)]) {
         await store.saveBudgetCreation(
           id,
-          { body: {} as never, installation, adopted: false, name: null },
-          at(clock),
-        );
-        await store.saveBudgetCreation(
-          id,
-          {
-            body: {} as never,
-            installation,
-            adopted: false,
-            name: nameOf(`own-${id}`),
-          },
+          { body: {} as never, installation, adopted: false, name },
           at(clock),
         );
       }
       // The simulator's listing copies: hand the budgets over as they are.
       budgets.listAll = async () => [...budgets.budgets.values()];
+    }
+
+    beforeEach(() => {
+      reads = 0;
+    });
+
+    const told = async () =>
+      (await rows('budget.two_budgets')).map(r => r.details);
+
+    it('looks at each budget of the account a few times in a run, not once per project', async () => {
+      for (const id of ids) {
+        for (let i = 0; i < 4; i++) counted(`hand-${i}-${id}`, id);
+        await owned(id);
+      }
       await run();
-      const told = await rows('budget.two_budgets');
-      expect(told).toHaveLength(ids.length);
-      expect(told[0].details).toEqual({
-        budgets: [0, 1, 2, 3].map(i => `hand-${i}-${told[0].target}`),
+      const details = await rows('budget.two_budgets');
+      expect(details).toHaveLength(ids.length);
+      expect(details[0].details).toEqual({
+        budgets: [0, 1, 2, 3].map(i => `hand-${i}-${details[0].target}`),
       });
       expect(reads).toBeLessThan(25 * budgets.budgets.size);
+    });
+
+    it('does so too without project numbers, beside many budgets filtered on numbers', async () => {
+      for (const id of ids) {
+        for (let i = 0; i < 4; i++) {
+          counted(`part-${i}-${id}`, `${NUMBER}${i}`, {
+            labels: { team: ['a'] },
+          });
+        }
+        await owned(id);
+      }
+      await run();
+      expect(reads).toBeLessThan(25 * budgets.budgets.size);
+    });
+
+    it('without a number, a budget on a number that measures part of the spend does not hide the others', async () => {
+      await owned(ids[0]);
+      counted('part', NUMBER, { labels: { team: ['a'] } });
+      counted('beside', ids[0]);
+      await run();
+      expect(await told()).toEqual([{ budgets: ['beside'] }]);
+    });
+
+    it("a budget over several projects is nobody else's second budget", async () => {
+      await owned(ids[0]);
+      counted('both', ids[0], {
+        projects: [`projects/${ids[0]}`, `projects/${ids[1]}`],
+      });
+      await run();
+      expect(await told()).toEqual([]);
+    });
+
+    it('names once a budget that Google lists on two pages', async () => {
+      await owned(ids[0]);
+      counted('beside', ids[0]);
+      const listed = budgets.listAll.bind(budgets);
+      budgets.listAll = async account => {
+        const page = await listed(account);
+        return [...page, ...page];
+      };
+      await run();
+      expect(await told()).toEqual([{ budgets: ['beside'] }]);
+    });
+
+    const logged = () => JSON.stringify(logger.warn.mock.calls);
+
+    it.each([
+      ['is refused', async () => ({ status: 'failed' as const })],
+      [
+        'throws',
+        async () => {
+          throw new Error('relay down at db.example.com');
+        },
+      ],
+    ])(
+      'a grouped mail that %s is sent again at a later run',
+      async (_n, broken) => {
+        for (const id of ids.slice(0, 2)) {
+          hand(`marked-${id}`, {
+            displayName: `gcp-spend-protection ${id}`,
+            budgetFilter: {
+              projects: [`projects/${id}`],
+              calendarPeriod: 'MONTH',
+              creditTypesTreatment: 'INCLUDE_ALL_CREDITS',
+            },
+          });
+          await policy(id, null);
+          await outbox.queueBudgetSync(id, at(clock));
+        }
+        const send = mail.send.bind(mail);
+        mail.send = broken as unknown as typeof mail.send;
+        expect(await run()).toMatchObject({ failed: 2 });
+        expect(String(logger.warn.mock.calls.map(c => c[0]))).toContain(
+          'budget waits not mailed',
+        );
+        expect(logged()).not.toContain('db.example.com');
+        mail.send = send;
+        await run({ later: 7 * 60 });
+        expect(mail.outbox).toHaveLength(1);
+        for (const id of ids.slice(0, 2)) {
+          expect(mail.outbox[0].text).toContain(`${id}: `);
+        }
+      },
+    );
+
+    it('the subject of the mail of one project names it', async () => {
+      const id = ids[0];
+      hand('marked', {
+        displayName: `gcp-spend-protection ${id}`,
+        budgetFilter: {
+          projects: [`projects/${id}`],
+          calendarPeriod: 'MONTH',
+          creditTypesTreatment: 'INCLUDE_ALL_CREDITS',
+        },
+      });
+      await policy(id, null);
+      await outbox.queueBudgetSync(id, at(clock));
+      await run();
+      expect(mail.outbox.map(m => m.subject)).toEqual([
+        `Budget of ${id} waits for a choice`,
+      ]);
     });
 
     it('mails the projects that wait for a choice together, each once', async () => {
