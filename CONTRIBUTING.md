@@ -16,7 +16,7 @@ Humans and coding agents follow the same path. The agents' rules are in [AGENTS.
 
    | Job | Checks |
    |---|---|
-   | `Repository checks` | markdownlint, actionlint, JSON validity, README standard, diagrams up to date, genericity guard and its tests |
+   | `Repository checks` | markdownlint, actionlint, JSON validity, README standard, diagrams up to date, relative links, genericity guard and its tests |
    | `Node (install, tsc, lint, test, build)` | Node version, `yarn install --immutable`, `yarn tsc`, `yarn lint` (import boundaries of ADR 0001), `yarn test --coverage` against a PostgreSQL 16 service, `yarn build`, `yarn check:generated` |
 
 6. **A draft PR**, `Closes #n`, what was verified and what was not. "Ready for review" when everything is done and
