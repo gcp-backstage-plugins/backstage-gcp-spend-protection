@@ -401,7 +401,7 @@ export function PolicyDrawer(props: {
                 settings.capAppliesOn === 'merge'
                   ? ', and turning it soft waits for the merge of the change request'
                   : ''
-              }. To stop it at once, lift the cap: an owner with configure access to this project can, or FinOps (only FinOps where the environment keeps hard caps to FinOps). There is no button yet: POST /api/gcp-spend-protection/v1/projects/${
+              }. To stop it at once, lift the cap: an owner with configure access to this project can, or FinOps (only FinOps where the environment keeps hard caps to FinOps). A lift works once the project is capped: before that nothing is stopped. There is no button yet: POST /api/gcp-spend-protection/v1/projects/${
                 project.projectId
               }/lift-cap.`}
             />

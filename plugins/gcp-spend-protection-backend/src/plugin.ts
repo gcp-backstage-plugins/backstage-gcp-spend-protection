@@ -69,7 +69,12 @@ import { createChannelStore } from './store/ChannelStore';
 import { createContactsStore } from './store/ContactsStore';
 import { applyMigrations, AUDIT_TABLE } from './store/migrations';
 import { createOutboxStore } from './store/OutboxStore';
-import { createCapGateStore, withCapInForce } from './store/CapGateStore';
+import {
+  capSettingOf,
+  createCapGateStore,
+  refusedRequest,
+  withCapInForce,
+} from './store/CapGateStore';
 import { createCapMerge, releaseCaps } from './budgets/capMerge';
 import {
   createGoogleBudgetsClient,
@@ -468,8 +473,10 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
         const waitingCap = async (projectId: string) => {
           const row = await capGate.get(projectId);
           if (!row?.inForce) return undefined;
-          if (row.problem?.kind === 'closed') {
-            return `A newer cap setting of this project is not applied: ${row.problem.url} was closed without a merge.`;
+          const policy = await store.getPolicy(projectId);
+          const refused = refusedRequest(row.requests, capSettingOf(policy));
+          if (refused) {
+            return `A newer cap setting of this project is not applied: ${refused.ref.url} was closed without a merge.`;
           }
           const open = row.requests.filter(r => r.state === 'open').pop();
           return `A newer cap setting of this project waits for the merge of ${

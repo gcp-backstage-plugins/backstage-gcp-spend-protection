@@ -667,8 +667,8 @@ budget, read back within `maxExportAgeHours`; a paused service shows as `capped:
   Nothing is deleted; remove the leftovers yourself. A paused service stays paused until it is lifted. When the inventory, the Budgets API or the
   `enforcement` section cannot be read, nothing is armed, changed or disarmed.
 - **Shadow mode** creates nothing (it records `cap.native.arm` as skipped) and still turns existing caps into
-  alerts-only budgets. **Before uninstalling the plugin or removing its configuration**, save the projects as soft caps
-  and let a run pass: Google keeps enforcing the budgets that exist.
+  alerts-only budgets. **Before uninstalling the plugin or removing its configuration**, follow
+  [Removing every cap](#removing-every-cap): Google keeps enforcing the budgets that exist.
 - These budgets are written by API, directly at Google, in both `mutationModes`, `gitops` included: they are not in
   your budgets repository, and a lift needs no merge. They are named
   `spend-cap <installation> <service> <project>`; do not adopt them in `budgets.adopt`.
@@ -749,7 +749,23 @@ At the crossing (billing export, as for `webhook`), for a project listed now:
 **Lift every cap first** and wait until no project says `lift not confirmed`: the earlier version does not know these
 caps. The `down` migration of this version drops `spend_workload_stops`, that is the saved state of what was stopped:
 after it, what was not restored has to be restored by hand. Google spend caps stay armed at Google whatever version runs:
-save the projects as soft caps and let a run pass first.
+follow [Removing every cap](#removing-every-cap) first.
+
+#### Removing every cap
+
+Before the plugin goes away, or an older version comes back. With `gitops.writeHardCap` on, a soft save only takes
+effect once merged, so do not stop at the save.
+
+1. On each project with a hard cap, **lift** what is applied and wait until no project says `lift not confirmed`.
+2. Save each of those projects as a soft cap.
+3. With `writeHardCap` on: merge each change request, and wait until no project says `waits for merge`, `not applied`
+   or `file differs`. Or set `writeHardCap: false` and restart: what **waits** then applies at once; save again any
+   project that says `not applied` (a refused save does not apply by itself).
+4. Let a run of `enforce-caps` pass (`enforcement.scheduleCron`, every two hours by default), with `mode: active` or
+   `shadow`: both disarm.
+5. **Check at Google** (Cloud Billing › Budgets & alerts, or `gcloud billing budgets list`): no budget whose name starts
+   with `spend-cap ` of this installation still has a spend cap configured, and no project says
+   `a cap is still armed at Google`. Delete the leftover alerts-only budgets yourself if you do not want them.
 
 **Stop and ask** before listing a project or an environment, and never list production by default. No call of this
 provider was made against a real project when it was written: try it on a sandbox first.

@@ -881,6 +881,28 @@ describeWithPostgres(
         expect(await t.audited()).toContain('cap.change.cancelled');
       });
 
+      it('applies nothing of a request proposed before a merged one, reopened and merged after it (review 5)', async () => {
+        const t = await refused();
+        await t.save('HARD', 700);
+        await t.sync();
+        t.forge.reopen(1);
+        await t.sync();
+        t.forge.merge(2);
+        await t.sync();
+        t.forge.merge(1);
+        await t.sync();
+        t.now.net = 100_000;
+        await t.enforce();
+        expect(t.caps).toEqual([840]);
+        expect((await t.view()).capChange?.state).not.toBe('waiting');
+        const url = t.forge.requests[1].url;
+        expect(
+          t.mails.filter(
+            m => m.text.includes(url) && /applies nothing/.test(m.text),
+          ).length,
+        ).toBeGreaterThan(0);
+      });
+
       it('applies a first cap once the file is set back to the saved values', async () => {
         const t = await start(createForge(), { net: 900 });
         await t.save();
@@ -914,6 +936,11 @@ describeWithPostgres(
         await then.enforce();
         expect(then.caps).toEqual([600]);
         expect(await then.audited()).toContain('cap.change.kept');
+        // Said once, not at every start.
+        const again = await start(t.forge, { ...off, net: 100_000 });
+        expect(
+          (await again.audited()).filter(a => a === 'cap.change.kept'),
+        ).toHaveLength(1);
         await then.save('HARD', 1000);
         expect((await then.view()).capChange).toBeUndefined();
         expect(

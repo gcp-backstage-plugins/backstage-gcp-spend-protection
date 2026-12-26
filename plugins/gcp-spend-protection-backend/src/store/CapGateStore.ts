@@ -23,6 +23,8 @@ export interface CapProblem {
   detail: string;
   /** The saved setting a closed request carried. */
   setting?: CapSetting;
+  /** Said at a start with the wait off: not said again. */
+  kept?: boolean;
 }
 
 export type ChangeRef = Parameters<
@@ -34,8 +36,12 @@ export interface CapRequest {
   setting: CapSetting;
   ref: ChangeRef;
   state: 'open' | 'closed';
-  /** A later save turned the cap soft, or back to the one in force: its merge applies nothing. */
+  /** Its merge applies nothing: a later save turned the cap soft, or back to the one in force. */
   cancelled?: boolean;
+  /** Its merge applies nothing, for good: something proposed after it was merged. */
+  superseded?: boolean;
+  /** When a closed, cancelled one was last read: once a day is enough. */
+  readAt?: string;
 }
 
 export interface CapGateRow {
@@ -185,3 +191,20 @@ export const requestsAfterSave = (
       ? { ...r, cancelled: true }
       : r;
   });
+
+/** Whether the merge of a request applies nothing. */
+export const appliesNothing = (r: CapRequest): boolean =>
+  !!r.cancelled || !!r.superseded;
+
+/** The closed request that carried the saved setting, when nothing open carries it any more: the save was refused. */
+export const refusedRequest = (
+  requests: readonly CapRequest[],
+  saved: CapSetting,
+): CapRequest | undefined => {
+  const same = requests.filter(
+    r => !appliesNothing(r) && sameCap(r.setting, saved),
+  );
+  return same.some(r => r.state === 'open')
+    ? undefined
+    : same.filter(r => r.state === 'closed').pop();
+};
