@@ -1,0 +1,161 @@
+# Changelog
+
+For adopters. There is no release yet: you install a commit of `master` (README › Install), so changes are listed by
+the date they reached `master` (UTC). The plugin has not been tried on a real billing account.
+
+## Before you upgrade
+
+Whatever the commit you come from:
+
+- **Move the `gcp-core` lines** of your `resolutions` with the plugin's (`a09edd3`), `gcp-core-backend` included
+  ([Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github)).
+- **Upgrade every backend instance together.** An older instance next to a newer one writes days in UTC, rewrites a
+  whole budget or a whole notification rule.
+- **Migrations** are additive and run when the backend starts. An older version started on a database that holds a newer
+  one stops **the whole Backstage backend**, every plugin with it: read [To go back](#to-go-back) first.
+- **Start in simulation** (`mode: shadow`), then on a test project. Nothing is enforced by default.
+
+### To go back
+
+> [!WARNING]
+> **Going back to a version without `20261231000000_cap_gate.js` applies every saved hard cap at once, the ones refused
+> in Git included.** Merge, or save back what waits or was refused, before you go back.
+
+1. **Lift every cap first** and wait until no project says `lift not confirmed`
+   ([Going back to an earlier version](HOW_TO_INTEGRATE.md#going-back-to-an-earlier-version)). Save the projects that
+   use Google spend caps as soft caps and let a run pass: those caps stay armed at Google whatever version runs.
+2. Turn `disableDefaultRecipients` off on the projects that have it, and let them sync.
+3. Note the amounts changed in Google: an older version writes the saved amount over them.
+4. Stop every backend instance. With the files of the version you leave, undo, **newest first**, each migration the
+   older version does not have, one command each, from the root of your application (the plugin's database is
+   `backstage_plugin_gcp-spend-protection` by default):
+
+   ```sh
+   npx knex migrate:down <file>.js --client pg --connection "$SPEND_DATABASE_URL" \
+     --migrations-directory node_modules/@gcp-backstage/backstage-plugin-gcp-spend-protection-backend/migrations \
+     --migrations-table-name spend_knex_migrations
+   ```
+
+   | Migration | Came with | Undoing it forgets |
+   |---|---|---|
+   | `20261231000000_cap_gate.js` | #141 | what waits or was refused: **the older version applies every saved cap at once** |
+   | `20261230000000_budget_amounts.js` | #127 | what was written to Google and the noted differences |
+   | `20261229010000_workload_stops.js` | #129 | **the saved state of what was stopped**: restore by hand what is not restored |
+   | `20261229000000_native_spend_caps.js` | #128 | which Google spend caps the plugin armed |
+   | `20261228000000_alert_contacts_git.js` | #123 | which addresses may go to Git |
+   | `20261227000000_spend_caps.js` | #122 | the caps and their history |
+   | `20261226000000_budget_creations.js` | #118 | the proof that a budget is the plugin's |
+   | `20261225000000_alert_recipients.js` | #114 | the existing channels named and the default recipients switch |
+   | `20261224000000_alert_channels.js` | #106 | which channels the plugin created |
+   | `20261223000000_alert_contacts.js` | #106 | the alert contacts |
+
+   Older migrations (`20261209…` to `20261215…`) come with the first versions and are undone the same way.
+
+5. Start the older version. To go back to a version that counted days in UTC, see also the statement in
+   [the playbook](HOW_TO_INTEGRATE.md#phase-6-verify-in-shadow-mode).
+
+## 2026-12-26
+
+### Added
+
+- Hard cap provider `reversible-workload-stop`: stops running VMs and Cloud Run services of the projects you list, and
+  restores exactly those. **Not all of them**: most VMs with a public address, managed instance groups (GKE nodes), Spot
+  VMs and VMs with a local SSD stay up ([playbook](HOW_TO_INTEGRATE.md#stopping-workloads-reversible-workload-stop)) (#129).
+- In `gitops` mode with gcp-core in shadow mode, the `budget-sync` job tests the token and the budget file with reads
+  only, and says what no read tests (#137).
+- `gitops.writeHardCap`, **off by default**: the budget file of a hard-cap project carries `capMode`,
+  `hardCapMarginPct` and `capEnforcement`, a note of who would act that enforces nothing (#141). With it on, **a hard
+  cap (new, raised, lowered, another margin, turned soft) takes effect when its change request is merged**; until then
+  the previous one stays. A lift is immediate
+  (the table "When a saved cap takes effect" in the [playbook](HOW_TO_INTEGRATE.md)) (#141).
+
+### Changed
+
+- **Google's billing month.** A month starts and a day is cut at midnight US Pacific time, not UTC: page, pacing, caps
+  and alerts of a past month (#134).
+
+### To do when you upgrade
+
+- The next scan reads its window again and replaces the cached days: a figure may move from one day or month to the one
+  before (#134).
+- Before `gitops.writeHardCap: true`, copy the new `schemas/budget-file.schema.json` into your budgets repository: the
+  older copy refuses the new fields. Turning it on keeps the caps already saved in force; turning it off (or moving to `api` mode)
+  applies at once what **waited** for a merge; a cap **refused** in Git is not applied, the one before it stays until the
+  next save (#141).
+- Only if you use the workload stop, grant: `compute.instances.list`, `.get`, `.stop`, `.start`,
+  `compute.zoneOperations.list`, `compute.addresses.list`; for Cloud Run `run.services.list`, `.get`, `.update`, and
+  `iam.serviceAccounts.actAs` on the service accounts you list ([IAM](docs/iam-permissions.md)). Unused, nothing is
+  granted (#129).
+
+## 2026-12-25
+
+### Added
+
+- Hard caps: an extension point, the `dry-run` and signed `webhook` providers, and a lift route (#122).
+- Hard cap provider `gcp-native-spend-cap`: one Google spend cap per listed service of the projects you list. It counts
+  **per service**: the project total is not capped and can go well past the amount (#128).
+- In `gitops` mode, alert contacts typed by owners, written to the budget file, off by default (#123).
+
+### Changed
+
+- **A budget made by hand** for a project no longer blocks it: the plugin makes its own next to it, and the page, the
+  audit and the log say that two budgets send alerts (#127).
+- **An amount changed in Google is kept**, shown and mailed to FinOps; before, the saved amount was written over it
+  (#127).
+- **Whoever may save a project's policy** may turn off Google's default e-mails for its budget and use an existing
+  notification channel: nobody who runs the billing account is then told by e-mail that the project overspends (#127).
+- A budget is never adopted by its name (#118).
+- A run handles a large number of projects, and waiting syncs are told in one mail (#135).
+
+### To do when you upgrade
+
+- **Hard caps saved before #122 enforced nothing, and start to act** once a provider is set and the plugin is live: a
+  run stops or calls for every one already past its amount. **List them before you upgrade**, on the plugin's database:
+
+  ```sql
+  SELECT project_id, environment, monthly_threshold, hard_cap_margin_pct, updated_by, updated_at
+    FROM spend_project_policies WHERE cap_mode = 'HARD';
+  ```
+
+  Save as soft caps those that should not act, or stay in `mode: shadow` first: each crossing is then recorded as
+  `dry_run` and nothing is called (#122).
+- **Live before 2026-12-22:** set `gcpCore.shadowMode: false` next to `gcpSpendProtection.mode: active`, or budget writes
+  stop: gcp-core 0.2.0 starts in shadow mode
+  ([playbook](HOW_TO_INTEGRATE.md#going-live-and-upgrading-to-gcp-core-020)) (#94).
+- **`gitops`:** a rule of your budgets repository on commit messages must allow the `Gcp-Core-Request: <random id>`
+  line that gcp-core adds.
+- A budget recorded before #118 has no proof of where it comes from: name it in `budgets.adopt` (the backend log and the
+  Project spend page give the lines) or ask for a second one with `budgets.allowSecond`
+  ([playbook](HOW_TO_INTEGRATE.md#budgets-that-already-exist)).
+- A project whose sync was `PENDING` or `FAILED` still has its saved amount to write, **over an amount changed in
+  Google**: note those amounts before you upgrade (#127).
+- Only if you use Google spend caps, grant on each project that may be capped: `resourcemanager.projects.get`,
+  `billing.resourcebudgets.read`, `.write`, `.configureSpendCap` (#128). The `webhook` and `dry-run` providers need no
+  new permission.
+
+## 2026-12-24
+
+### Added
+
+- Alert contacts in `api` mode: owners type e-mail addresses, the plugin manages the notification channels, off until
+  `alerts.contacts` is set (#106). Existing channels and the switch of the default recipients (#114).
+- Install from GitHub, pinned to a commit (#107).
+
+### Changed
+
+- The screens are drawn with `@backstage/ui`, with statuses in plain words and links to the console (#103, #116).
+
+### To do when you upgrade
+
+- The screens use `@backstage/ui`: in an older or hand-made application, add it to `packages/app` and import
+  `@backstage/ui/css/styles.css` once, or they render without colours or spacing
+  ([playbook, step 4](HOW_TO_INTEGRATE.md#phase-4-install-and-configure-the-backstage-packages)) (#103).
+- Only if you set `alerts.contacts`, grant on the channel project `monitoring.notificationChannels.create`, `.delete`,
+  `.get`, `.list` (#106).
+
+## Up to 2026-12-23
+
+The first state of the plugin: pacing and growth alerts, budget notifications over Pub/Sub, self-service thresholds
+within the environment's guardrails, Cloud Billing budgets or `gitops` budget files. One permission to check if you
+come from before 2026-12-14: with `mutationMode: gitops` and `pubsub.enabled`, the backend needs
+`billing.budgets.list` on the billing account (`pubsub.verifyBudget`, on by default).
