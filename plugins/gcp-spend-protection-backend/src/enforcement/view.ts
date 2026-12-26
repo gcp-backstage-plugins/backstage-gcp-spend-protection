@@ -75,8 +75,8 @@ const capChangeOf = (
   if (!row || !saved) return undefined;
   const { problem, proposed } = row;
   if (!row.inForce && problem?.kind !== 'differs') return undefined;
-  const held = capInForceOn(saved, row.inForce);
-  const inForce = { capMode: held.capMode, capAmount: capAmountOf(held) };
+  const effective = capInForceOn(saved, row.inForce);
+  const inForce = { capMode: effective.capMode, capAmount: capAmountOf(effective) };
   if (problem?.kind === 'differs') {
     return {
       state: 'differs',
