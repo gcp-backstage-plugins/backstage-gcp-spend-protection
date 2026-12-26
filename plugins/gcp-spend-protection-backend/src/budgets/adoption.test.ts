@@ -1784,6 +1784,112 @@ describeWithPostgres('budgets the plugin did not create (#117)', () => {
     });
   });
 
+  describe('many projects (#133)', () => {
+    const ids = Array.from(
+      { length: 40 },
+      (_, i) => `demo-project-${String(100 + i)}`,
+    );
+
+    async function policy(projectId: string, resource: string | null) {
+      clock += 1;
+      await store.upsertPolicy({
+        projectId,
+        environment: 'env-a',
+        monthlyThreshold: 42,
+        currency: 'EUR',
+        capMode: 'SOFT',
+        hardCapMarginPct: null,
+        enforcementProvider: null,
+        pacingEnabled: true,
+        pacingConfig: null,
+        budgetResourceName: resource,
+        updatedBy: 'owner@example.com',
+        updatedAt: at(clock),
+      });
+    }
+
+    it('looks at each budget of the account a few times in a run, not once per project', async () => {
+      const installation = installationOf(
+        await createChannelStore(knex).installationSecret(),
+        'https://portal.example.com',
+      ).label;
+      let reads = 0;
+      const counted = (id: string, project: string) => {
+        hand(id);
+        const budget = budgets.budgets.get(nameOf(id))!;
+        const filter = {
+          ...budget.budgetFilter,
+          projects: [`projects/${project}`],
+        };
+        Object.defineProperty(budget, 'budgetFilter', {
+          enumerable: true,
+          get: () => {
+            reads++;
+            return filter;
+          },
+        });
+      };
+      for (const id of ids) {
+        counted(`own-${id}`, id);
+        for (let i = 0; i < 4; i++) counted(`hand-${i}-${id}`, id);
+        await policy(id, nameOf(`own-${id}`));
+        await store.saveBudgetCreation(
+          id,
+          { body: {} as never, installation, adopted: false, name: null },
+          at(clock),
+        );
+        await store.saveBudgetCreation(
+          id,
+          {
+            body: {} as never,
+            installation,
+            adopted: false,
+            name: nameOf(`own-${id}`),
+          },
+          at(clock),
+        );
+      }
+      // The simulator's listing copies: hand the budgets over as they are.
+      budgets.listAll = async () => [...budgets.budgets.values()];
+      await run();
+      const told = await rows('budget.two_budgets');
+      expect(told).toHaveLength(ids.length);
+      expect(told[0].details).toEqual({
+        budgets: [0, 1, 2, 3].map(i => `hand-${i}-${told[0].target}`),
+      });
+      expect(reads).toBeLessThan(25 * budgets.budgets.size);
+    });
+
+    it('mails the projects that wait for a choice together, each once', async () => {
+      const waiting = ids.slice(0, 3);
+      const wait = async (id: string) => {
+        hand(`marked-${id}`, {
+          displayName: `gcp-spend-protection ${id}`,
+          budgetFilter: {
+            projects: [`projects/${id}`],
+            calendarPeriod: 'MONTH',
+            creditTypesTreatment: 'INCLUDE_ALL_CREDITS',
+          },
+        });
+        await policy(id, null);
+        await outbox.queueBudgetSync(id, at(clock));
+      };
+      await wait(waiting[0]);
+      await wait(waiting[1]);
+      await run();
+      expect(mail.outbox).toHaveLength(1);
+      for (const id of waiting.slice(0, 2)) {
+        expect(mail.outbox[0].text).toContain(`marked-${id}`);
+      }
+      expect(mail.outbox[0].subject).toContain('2 budgets');
+      await wait(waiting[2]);
+      await run({ later: 7 * 60 });
+      expect(mail.outbox).toHaveLength(2);
+      expect(mail.outbox[1].text).toContain(`marked-${waiting[2]}`);
+      expect(mail.outbox[1].text).not.toContain(`marked-${waiting[0]}`);
+    });
+  });
+
   describe('one project never stops the others', () => {
     const Q = 'demo-project-002';
     async function saveQ() {

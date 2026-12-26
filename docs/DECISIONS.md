@@ -19,7 +19,7 @@ bind this repository are recorded here.
 |---|---|---|---|---|
 | 2026-12-25 | `alerts.recipients-and-channels-access` | Everything open: whoever may set a project may turn off the default e-mails and use an existing channel. Replaces the proposal of 2026-12-24 (#100). | Owner, 2026-12-25 (decision sheet, question 8) | in force |
 | 2026-12-25 | `budgets.second-budget` | A budget made by hand exists: the plugin makes a second one and warns. | Owner, 2026-12-25 (decision sheet, question 9) | in force |
-| 2026-12-25 | `budgets.hand-changed-amount` | Keep Google's amount and signal the difference. Replaces \"the saved amount wins\". | Owner, 2026-12-25 (decision sheet, question 10) | in force |
+| 2026-12-25 | `budgets.hand-changed-amount` | Keep Google's amount and signal the difference. Replaces "the saved amount wins". | Owner, 2026-12-25 (decision sheet, question 10) | in force |
 | 2026-12-25 | `alerts.contacts-consent` | Alert contacts typed without the person's prior consent are accepted as built. | Owner, 2026-12-25 (decision sheet, question 1) | in force |
 | 2026-12-25 | `budget-file.hard-cap` | The budget file carries the cap only once the Google enforcement modes exist (#24, #25): #96 waits for them. External systems that act on a cap use the `webhook` enforcement provider (decided 2026-12-23, unchanged). | Owner, 2026-12-25 (decision sheet, question 17) | in force |
 | 2026-12-23 | `ui.backstage-ui` | The whole plugin suite draws its screens with `@backstage/ui`, the official Backstage component library, and its design tokens: no hand-made control where the library has one (#101). Reason: the screens look and behave like the rest of a Backstage portal; replaces nothing. | Operator, 2026-12-23 (orchestrator relay; same key in gcp-core's `docs/DECISIONS.md`) | in force |
@@ -76,6 +76,9 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   not `capped`, with the reason (#24). Source: Agent proposal from the review of #129, 2026-12-25. Status: proposed.
 - 2026-12-25 · `enforcement.workload-stop-kept-kinds` · VMs with a resource policy (instance schedules) and Dataproc
   nodes are left up and named (#24). Source: Agent proposal from the review of #129, 2026-12-25. Status: proposed.
+- 2026-12-26 · `enforcement.workload-start-limit` · A VM that cannot be started at a lift (capacity, quota, permission)
+  is asked again for 7 days at most, then stays off with a mail and the lift ends; a VM that got the exclusion label
+  since the cap is not started (#24). Source: Agent proposal, 2026-12-26. Status: proposed.
 - 2026-12-25 · `enforcement.workload-stop-stays-off` · A VM the cap may have stopped that stays off is never `lifted`:
   the lift stays not confirmed, names it and says what to do, until somebody starts it or FinOps releases the cap; no
   new cap meanwhile (#24). Source: Agent proposal from the review of #129, 2026-12-25. Status: proposed.

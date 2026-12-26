@@ -308,7 +308,11 @@ async function tellFinOps(
     const sent = await deps.notifications.send({
       to: deps.recipients,
       subject: `Hard cap of ${cap.projectId}`,
-      text: `${cap.projectId}: ${said}. Month-to-date spend ${cap.currentSpend} ${cap.currency}, cap ${cap.capAmount} ${cap.currency}, provider ${cap.provider}.${actions
+      text: `${cap.projectId}: ${said}. Month-to-date spend ${
+        cap.currentSpend
+      } ${cap.currency}, cap ${cap.capAmount} ${cap.currency}, provider ${
+        cap.provider
+      }.${actions
         .slice(0, 20)
         .map(a => `\n${redactText(a)}`)
         .join('')}`,
@@ -460,8 +464,10 @@ async function applyCap(
       `${ENFORCE_JOB}: ${done.projectId}: ${status}: ${done.error ?? ''}`,
     );
   }
-  if (previous?.status !== status && !underWay) {
-    await tellFinOps(deps, done, result?.actions);
+  // Told once per state; an answer "under way" told nothing, so what follows it is news.
+  if (!underWay && (previous?.status !== status || !previous.attempts)) {
+    const why = retried && done.error ? [done.error] : [];
+    await tellFinOps(deps, done, [...why, ...(result?.actions ?? [])]);
   }
   return done;
 }
@@ -1089,8 +1095,7 @@ export async function liftProjectCap(
         // A failure is told before a lift merely under way.
         if ('reason' in lifted) {
           if (!refused || refused === 'pending') refused = lifted.reason;
-        }
-        else first ??= lifted;
+        } else first ??= lifted;
       }
       return refused
         ? { ok: false, reason: refused }
@@ -1100,9 +1105,10 @@ export async function liftProjectCap(
   return outcome.acquired ? outcome.result : { ok: false, reason: 'busy' };
 }
 
+/** A line of a lift's report without its reason in brackets. */
+const subjectOf = (line: string) => line.split(' (')[0];
+
 type Refusal = 'provider_unavailable' | 'provider_failed' | 'pending';
-
-
 
 async function liftOne(
   deps: LiftDeps,
@@ -1142,6 +1148,7 @@ async function liftOne(
   );
   let retryAfter: number | undefined;
   let report: string | undefined;
+  let answeredNow = false;
   let actions: string[] = [];
   let refusal: { reason: Refusal; error: string } | undefined;
   if (release) {
@@ -1191,7 +1198,9 @@ async function liftOne(
         const result = written.executed ? written.result : undefined;
         actions = (result?.actions ?? []).slice(0, 20).map(redactText);
         retryAfter = result?.retryAfterSeconds;
-        report = result?.report && redactText(result.report);
+        answeredNow = !!result;
+        // Line by line: a long report is not cut in the middle of another's line.
+        report = result?.report?.split('\n').map(redactText).join('\n');
         if (result?.status !== 'lifted') {
           refusal = {
             reason: retryAfter === undefined ? 'provider_failed' : 'pending',
@@ -1221,7 +1230,12 @@ async function liftOne(
       details: { capId: cap.id, outcome: refusal?.error ?? 'lifted', actions },
     });
   }
-  const news = !!report && report !== cap.liftNote;
+  // Mailed when something new is said of a resource, not when the same is worded otherwise.
+  const said = new Set((cap.liftNote ?? '').split('\n').map(subjectOf));
+  const news =
+    !!report && report.split('\n').some(line => !said.has(subjectOf(line)));
+  // What holds now; kept when the provider could not be asked.
+  const note = answeredNow ? report ?? null : cap.liftNote;
   if (refusal) {
     const { error } = refusal;
     if (changed) {
@@ -1233,12 +1247,10 @@ async function liftOne(
     const failed: Cap = {
       ...asked,
       error,
-      liftNote: report ?? asked.liftNote,
+      liftNote: note,
       nextAttemptAt: new Date(
         now.getTime() +
-          (pending
-            ? retryAfter! * 1000
-            : retryDelayMs(asked.liftAttempts!)),
+          (pending ? retryAfter! * 1000 : retryDelayMs(asked.liftAttempts!)),
       ),
       updatedAt: now,
     };
@@ -1254,11 +1266,14 @@ async function liftOne(
           }
         : undefined,
     );
-    if (news) await tellFinOps(deps, failed, [report!]);
     // The job asks no more: said once, whether or not the project is near its next cap.
-    else if (inForce && !pending && asked.liftAttempts === MAX_ATTEMPTS) {
-      await tellFinOps(deps, failed, actions);
-    }
+    if (inForce && !pending && asked.liftAttempts === MAX_ATTEMPTS) {
+      await tellFinOps(deps, failed, [
+        'the plugin does not ask again by itself: lift again once it is fixed, or have FinOps release the cap.',
+        error,
+        ...actions,
+      ]);
+    } else if (news) await tellFinOps(deps, failed, report!.split('\n'));
     return { reason: refusal.reason };
   }
   // Nothing was in force: the provider was asked again, and no hold changes.
@@ -1281,6 +1296,6 @@ async function liftOne(
     actions,
   });
   // The end of a lift, told when the provider has something to say of it.
-  if (news && inForce) await tellFinOps(deps, lifted, [report!]);
+  if (news && inForce) await tellFinOps(deps, lifted, report!.split('\n'));
   return lifted;
 }

@@ -30,8 +30,6 @@ import {
 import {
   billingAccountIdOf,
   budgetFieldsToWrite,
-  budgetIsOwnedBy,
-  budgetOwnership,
   budgetPath,
   budgetReadingProblems,
   BudgetTarget,
@@ -162,7 +160,11 @@ export interface BudgetSyncDeps {
   notifications?: NotificationProvider;
 }
 
-type RunDeps = BudgetSyncDeps & { auditFailures: { n: number } };
+type RunDeps = BudgetSyncDeps & {
+  auditFailures: { n: number };
+  /** Why each project whose sync waits for a choice waits, gathered for one mail. */
+  waits: Map<string, string>;
+};
 
 export type BudgetSyncSummary =
   | {
@@ -187,7 +189,11 @@ export async function runBudgetSync(
   const runId = await deps.store.startJobRun(BUDGET_SYNC_JOB, deps.now());
   try {
     const shadow = deps.config.mode !== 'active' || deps.coreShadowMode;
-    const run: RunDeps = { ...deps, auditFailures: { n: 0 } };
+    const run: RunDeps = {
+      ...deps,
+      auditFailures: { n: 0 },
+      waits: new Map(),
+    };
     await checkRecipients(run, shadow);
     await checkAmounts(run, shadow);
     const due = await deps.outbox.dueBudgetSyncs(
@@ -227,7 +233,7 @@ export async function runBudgetSync(
         }
       } catch (e) {
         if (e instanceof BudgetChoice) {
-          await noteWait(run, row.projectId, e.message);
+          run.waits.set(row.projectId, e.message);
         }
         outcome = {
           status: 'FAILED',
@@ -263,6 +269,7 @@ export async function runBudgetSync(
         );
       } else counts.waiting++;
     }
+    await mailWaits(run);
     const { removed: channelsRemoved, kept: channelsKept } =
       await cleanUpChannels(run, shadow);
     const status: 'succeeded' | 'failed' =
@@ -804,7 +811,7 @@ async function syncApi(
     } catch (e) {
       if (!(e instanceof BudgetRefusal)) throw e;
       if (e instanceof BudgetChoice) {
-        await noteWait(deps, target.projectId, e.message);
+        deps.waits.set(target.projectId, e.message);
       }
       const why = `${source}${e.message}`;
       await deps.audit.append({
@@ -1064,31 +1071,41 @@ const amountText = (budget: CloudBillingBudget) => {
 
 const waitKey = (projectId: string) => `budget.wait:${projectId}`;
 
-/** A sync that waits for a choice is mailed to FinOps, once per reason. */
-async function noteWait(
-  deps: RunDeps,
-  projectId: string,
-  why: string,
-): Promise<void> {
+/**
+ * The syncs of this run that wait for a choice and were not mailed for this reason yet: one mail to FinOps for them
+ * all.
+ */
+async function mailWaits(deps: RunDeps): Promise<void> {
   const to = deps.config.notifications.finopsRecipients;
-  if (!deps.notifications || !to.length) return;
+  if (!deps.notifications || !to.length || !deps.waits.size) return;
   try {
-    if ((await deps.store.getState(waitKey(projectId))) === why) return;
+    const news: Array<[string, string]> = [];
+    for (const [projectId, why] of deps.waits) {
+      if ((await deps.store.getState(waitKey(projectId))) !== why) {
+        news.push([projectId, why]);
+      }
+    }
+    if (!news.length) return;
     const sent = await deps.notifications.send({
       to,
-      subject: `Budget of ${projectId} waits for a choice`,
-      text: `${projectId}: ${why}`,
+      subject:
+        news.length === 1
+          ? `Budget of ${news[0][0]} waits for a choice`
+          : `${news.length} budgets wait for a choice`,
+      text: news.map(([id, why]) => `${id}: ${why}`).join('\n\n'),
       topic: 'spend.budget',
       severity: 'normal',
     });
     if (sent.status === 'failed') {
-      deps.logger.warn(`${projectId}: budget wait not mailed`);
+      deps.logger.warn(`${BUDGET_SYNC_JOB}: budget waits not mailed`);
       return;
     }
-    await deps.store.setState(waitKey(projectId), why, deps.now());
+    for (const [projectId, why] of news) {
+      await deps.store.setState(waitKey(projectId), why, deps.now());
+    }
   } catch (e) {
     deps.logger.warn(
-      `${projectId}: budget wait not mailed: ${errorSummary(e)}`,
+      `${BUDGET_SYNC_JOB}: budget waits not mailed: ${errorSummary(e)}`,
     );
   }
 }
@@ -1172,6 +1189,34 @@ async function noteDifference(
   }
 }
 
+/** The budgets of one account's listing: by name, and by the project of those that filter on one project alone. */
+interface AccountBudgets {
+  byName: Map<string, CloudBillingBudget>;
+  byProject: Map<string, CloudBillingBudget[]>;
+  /** Those of them filtered on a project number. */
+  numbered: CloudBillingBudget[];
+}
+
+/** One pass over the listing: a run costs its budgets plus its projects, not their product. */
+function indexBudgets(listed: CloudBillingBudget[]): AccountBudgets {
+  const index: AccountBudgets = {
+    byName: new Map(),
+    byProject: new Map(),
+    numbered: [],
+  };
+  for (const budget of listed) {
+    index.byName.set(budget.name!, budget);
+    const projects = budget.budgetFilter?.projects;
+    // A budget over several projects or the whole account is nobody's own (`budgetOwnership`).
+    if (projects?.length !== 1) continue;
+    const of = index.byProject.get(projects[0]);
+    if (of) of.push(budget);
+    else index.byProject.set(projects[0], [budget]);
+    if (/^projects\/\d+$/.test(projects[0])) index.numbered.push(budget);
+  }
+  return index;
+}
+
 /**
  * Other budgets doing the same job as the plugin's, from the listing of its account: one made by hand later is told at
  * the next run. A budget filtered on a project number is matched by the number the plugin's own budget filters on, or
@@ -1182,7 +1227,7 @@ async function lookForDoubles(
   projectId: string,
   own: CloudBillingBudget,
   currency: string,
-  listing: Iterable<CloudBillingBudget>,
+  account: AccountBudgets,
   shadow: boolean,
 ): Promise<void> {
   const filtered = own.budgetFilter?.projects?.[0]?.replace('projects/', '');
@@ -1190,22 +1235,23 @@ async function lookForDoubles(
     filtered && /^\d+$/.test(filtered)
       ? filtered
       : (await deps.lookupProject(projectId))?.projectNumber;
-  const owner = {
-    billingAccountId: billingAccountIdOf(own.name!)!,
-    projectId,
-    projectNumber: number,
-  };
-  const currencyOf = (b: CloudBillingBudget) =>
-    b.amount?.specifiedAmount?.currencyCode ?? currency;
-  const beside = [...listing].filter(
-    b => b.name !== own.name && !budgetReadingProblems(b, currencyOf(b)).length,
-  );
+  const readable = (b: CloudBillingBudget) =>
+    b.name !== own.name &&
+    !budgetReadingProblems(
+      b,
+      b.amount?.specifiedAmount?.currencyCode ?? currency,
+    ).length;
   // Without the number, a budget on a number may or may not be this project's: nothing is said.
-  if (beside.some(b => budgetOwnership(b, owner) === 'unknown')) return;
+  if (!number && account.numbered.some(readable)) return;
   await noteDoubles(
     deps,
     projectId,
-    beside.filter(b => budgetIsOwnedBy(b, owner)).map(budgetId),
+    [
+      ...(account.byProject.get(`projects/${projectId}`) ?? []),
+      ...(number ? account.byProject.get(`projects/${number}`) ?? [] : []),
+    ]
+      .filter(readable)
+      .map(budgetId),
     shadow,
   );
 }
@@ -1236,13 +1282,11 @@ async function checkAmounts(deps: RunDeps, shadow: boolean): Promise<void> {
     return;
   }
   // Asked once per account and run, a refusal included: each project of the account is told.
-  const listings = new Map<string, Promise<Map<string, CloudBillingBudget>>>();
+  const listings = new Map<string, Promise<AccountBudgets>>();
   const listingOf = (account: string) => {
     let listing = listings.get(account);
     if (!listing) {
-      listing = deps.budgets
-        .listAll(account)
-        .then(listed => new Map(listed.map(b => [b.name!, b])));
+      listing = deps.budgets.listAll(account).then(indexBudgets);
       listings.set(account, listing);
     }
     return listing;
@@ -1256,7 +1300,7 @@ async function checkAmounts(deps: RunDeps, shadow: boolean): Promise<void> {
       const proof = await deps.store.budgetCreation(projectId);
       if (proof?.name !== name || proof.installation !== label) continue;
       const listing = await listingOf(account);
-      const budget = listing.get(name);
+      const budget = listing.byName.get(name);
       // Gone, capped or measuring something else: the sync says it, and its amount is not one to write.
       const readable =
         budget &&
@@ -1269,7 +1313,7 @@ async function checkAmounts(deps: RunDeps, shadow: boolean): Promise<void> {
           projectId,
           budget,
           currency,
-          listing.values(),
+          listing,
           shadow,
         ).catch(e => failed(`${projectId}: budgets beside not looked at`, e));
       }
