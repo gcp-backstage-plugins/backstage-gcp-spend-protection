@@ -17,6 +17,14 @@ bind this repository are recorded here.
 
 | Date | Scope key | Decision | Source | Status |
 |---|---|---|---|---|
+| 2026-12-26 | `budget-file.cap-enforcement` | Does the budget file say which mode enforces the cap (#96)? Owner's answer: "Yes: a third field (Google, webhook or nobody)." | Owner, 2026-12-26 (decision sheet) | in force |
+| 2026-12-26 | `budget-file.cap-merge` | Is the plugin the only one to write this file, with a cap that applies as soon as it is saved in Backstage (#96)? Owner's answer: "No: the cap waits for the merge in Git. #141 changes accordingly before its merge." Replaces the proposed `budget-file.writer`. | Owner, 2026-12-26 (decision sheet) | in force |
+| 2026-12-26 | `enforcement.native-arm-ahead` | Arm Google's cap ahead of the crossing (#25)? Owner's answer: "Yes, with the warning shown before the save." | Owner, 2026-12-26 (decision sheet) | in force |
+| 2026-12-26 | `enforcement.native-gitops` | Write this cap directly at Google even when budgets go through Git (#25)? Owner's answer: "Yes, said clearly in the guide. A cap can be lifted without waiting for a merge." | Owner, 2026-12-26 (decision sheet) | in force |
+| 2026-12-26 | `enforcement.native-disarm` | Remove Google's cap as soon as the policy no longer wants it, back to simulation and hand-made changes included (#25)? Owner's answer: "Yes." | Owner, 2026-12-26 (decision sheet) | in force |
+| 2026-12-26 | `enforcement.workload-stop-kept` | What does the reversible stop leave running (#24)? Owner's answer: "Machines with a temporary public address, Dataproc nodes and machines on a schedule stay up; their number is shown before the cap is turned on." | Owner, 2026-12-26 (decision sheet) | in force |
+| 2026-12-26 | `enforcement.workload-start-limit` | What about a machine that Google does not start again (#24)? Owner's answer: "Try for 7 days, then tell. No new cap on this project until it is settled." The second sentence is not built yet: #148. | Owner, 2026-12-26 (decision sheet) | in force |
+| 2026-12-26 | `engines.billing-day` | Cut the days at Pacific time too (#130)? Owner's answer: "Yes." | Owner, 2026-12-26 (decision sheet) | in force |
 | 2026-12-26 | `engines.billing-month` | Costs, pacing and alerts follow Google's billing month (midnight US Pacific time) instead of the UTC month. It replaces only that part of `engines.open-points`; the rest of that row stays in force. | Owner, 2026-12-26 (session) | in force |
 | 2026-12-25 | `alerts.recipients-and-channels-access` | Everything open: whoever may set a project may turn off the default e-mails and use an existing channel. Replaces the proposal of 2026-12-24 (#100). | Owner, 2026-12-25 (decision sheet, question 8) | in force |
 | 2026-12-25 | `budgets.second-budget` | A budget made by hand exists: the plugin makes a second one and warns. | Owner, 2026-12-25 (decision sheet, question 9) | in force |
@@ -57,19 +65,8 @@ Deviations from the spec that an agent proposes (each with its ADR and a `status
 bind until the operator accepts them; the accepted one moves to the table above as `in force`. Kept outside the
 table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 
-- 2026-12-26 · `engines.billing-day` · A day of a cost is cut at midnight US Pacific time, as in Google's billing reports:
-  what the code does since #130. `engines.billing-month` speaks of the month only. Source: Agent proposal, 2026-12-26.
-  Status: proposed.
-- 2026-12-25 · `enforcement.native-arm-ahead` · The Google spend caps are created as soon as a hard cap is saved, before
-  the crossing (no call pauses a service on demand), without reading the billing export; the plugin's net-cost crossing
-  triggers nothing for this provider (#25). Source: Agent proposal, 2026-12-25. Status: proposed.
 - 2026-12-25 · `enforcement.native-lift-scope` · A lift resumes the paused services only, and holds for them; the caps
   of the project not reached stay armed (the Budgets API lifts an enforced cap only) (#25). Source: Agent proposal. Status: proposed.
-- 2026-12-25 · `enforcement.native-disarm` · A spend cap no longer wanted (soft cap, another provider, shadow mode,
-  environment, allow-list or label that no longer permits it) is turned into an alerts-only budget by the job, shadow
-  mode included; nothing is deleted (#25). Source: Agent proposal. Status: proposed.
-- 2026-12-25 · `enforcement.native-gitops` · Spend cap budgets are written by API in `mutationMode: gitops` too: they
-  are enforcement, not the project's budget (#25). Source: Agent proposal. Status: proposed.
 - 2026-12-25 · `enforcement.google-allow-list` · The Google providers act only on a project whose environment or id is
   listed, and never on one carrying the exclusion label (`spend-cap-exempt` by default) (#25, #24). Source: Agent
   proposal. Status: proposed.
@@ -78,11 +75,6 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   quota (deviates from spec §5.3 and ADR 0003) (#24). Source: Agent proposal, 2026-12-25. Status: proposed.
 - 2026-12-25 · `enforcement.workload-stop-nothing` · A workload stop that stopped nothing is not a cap: not `enforced`,
   not `capped`, with the reason (#24). Source: Agent proposal from the review of #129, 2026-12-25. Status: proposed.
-- 2026-12-25 · `enforcement.workload-stop-kept-kinds` · VMs with a resource policy (instance schedules) and Dataproc
-  nodes are left up and named (#24). Source: Agent proposal from the review of #129, 2026-12-25. Status: proposed.
-- 2026-12-26 · `enforcement.workload-start-limit` · A VM that cannot be started at a lift (capacity, quota, permission)
-  is asked again for 7 days at most, then stays off with a mail and the lift ends; a VM that got the exclusion label
-  since the cap is not started (#24). Source: Agent proposal, 2026-12-26. Status: proposed.
 - 2026-12-25 · `enforcement.workload-stop-stays-off` · A VM the cap may have stopped that stays off is never `lifted`:
   the lift stays not confirmed, names it and says what to do, until somebody starts it or FinOps releases the cap; no
   new cap meanwhile (#24). Source: Agent proposal from the review of #129, 2026-12-25. Status: proposed.
@@ -144,6 +136,12 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   margin above the maximum, or for a policy not saved by FinOps an amount below the minimum or an environment turned
   `hard_admin_only`, needs a new save; a lowered ceiling changes nothing. Source: Agent proposal from the second review
   of #122, 2026-12-25. Status: proposed.
+- 2026-12-26 · `budget-file.cap-merge-details` · How the cap waits for the merge (`budget-file.cap-merge`): the whole cap
+  setting waits (mode, budget amount, margin); a newer save that is soft, or the cap in force, cancels the requests
+  still out, whose merge applies nothing; otherwise an older request applies what it carried at its merge; a closed
+  request is read again and applies if merged, unless a newer cap was merged; a file that differs is never applied;
+  shadow mode tells the saved cap; with the wait off a cap that waited applies and one refused in Git does not until
+  the next save; a `capEnforcement` note carries no date (#96). Source: Agent proposal, 2026-12-26. Status: proposed.
 - 2026-12-25 · `budget-file.schema-version` · The budget file keeps `schemaVersion` 1 when an optional field is added
   (`alertContacts`): old files stay valid, and an adopter updates their copy of the schema before the field is used.
   Source: Agent proposal of #99, 2026-12-25. Status: proposed.

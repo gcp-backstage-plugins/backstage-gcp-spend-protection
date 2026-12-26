@@ -1,5 +1,6 @@
 import {
   capBadge,
+  capChangeText,
   capState,
   filterProjects,
   formatMoney,
@@ -235,5 +236,106 @@ describe('splitLinks (#104)', () => {
     expect(splitLinks(`no link ${script}`)).toEqual([
       { text: `no link ${script}` },
     ]);
+  });
+});
+
+describe('a cap that waits for the merge of the budget file (#96)', () => {
+  const hard: ProjectSpend = {
+    ...base,
+    policy: { ...base.policy!, capMode: 'HARD' },
+    hardCapMarginPct: 20,
+    hardCap: { enforced: true },
+  };
+  const kept = { capMode: 'HARD' as const, capAmount: 120 };
+  const none = { capMode: 'SOFT' as const, capAmount: null };
+
+  it.each([
+    [
+      { state: 'waiting' as const, inForce: kept },
+      'Hard +20% (waits for merge)',
+    ],
+    [{ state: 'refused' as const, inForce: none }, 'Hard +20% (not applied)'],
+    [{ state: 'differs' as const, inForce: kept }, 'Hard +20% (file differs)'],
+  ])('never reads as in force: %o', (capChange, badge) => {
+    expect(capBadge({ ...hard, capChange }, false)).toBe(badge);
+  });
+
+  it.each([
+    [
+      { state: 'waiting' as const, changeRequestUrl: 'u', inForce: kept },
+      'Waits for the merge of the change request. Until then: a hard cap of €120.00.',
+    ],
+    [
+      { state: 'waiting' as const, inForce: none },
+      'Waits for a merge: its change request is not opened yet. Until then: no hard cap.',
+    ],
+    [
+      { state: 'refused' as const, inForce: kept },
+      'Not applied: the change request was closed without a merge. The cap stays: a hard cap of €120.00.',
+    ],
+    [
+      { state: 'differs' as const, detail: 'D', inForce: kept },
+      'The budget file differs from what was saved (D). The cap stays: a hard cap of €120.00.',
+    ],
+  ])('says %o', (capChange, text) => {
+    expect(capChangeText({ ...hard, capChange }, 'EUR')).toBe(text);
+  });
+
+  const open = (
+    onMerge: 'applies' | 'nothing',
+    carries: { capMode: 'SOFT' | 'HARD'; capAmount: number | null } = kept,
+  ) => ({
+    url: 'u',
+    carries,
+    onMerge,
+  });
+
+  it.each([
+    [
+      {
+        state: 'open_request' as const,
+        openRequest: open('nothing'),
+        inForce: none,
+      },
+      'Another change request is still open and carries a hard cap of €120.00: merging it applies nothing, a later save cancelled it.',
+    ],
+    [
+      {
+        state: 'open_request' as const,
+        openRequest: open('applies', none),
+        inForce: kept,
+      },
+      'Another change request is still open and carries no hard cap: merging it applies that.',
+    ],
+    [
+      {
+        state: 'waiting' as const,
+        openRequest: open('applies'),
+        inForce: none,
+      },
+      'Waits for a merge: proposed once the open change request is merged or closed. Until then: no hard cap. Another change request is still open and carries a hard cap of €120.00: merging it applies that.',
+    ],
+  ])('says what an open request would do: %o', (capChange, text) => {
+    expect(capChangeText({ ...hard, capChange }, 'EUR')).toBe(text);
+  });
+
+  it('keeps the badge of the saved cap when only an open request differs', () => {
+    expect(
+      capBadge(
+        {
+          ...hard,
+          capChange: {
+            state: 'open_request',
+            openRequest: open('nothing'),
+            inForce: kept,
+          },
+        },
+        false,
+      ),
+    ).toBe('Hard +20%');
+  });
+
+  it('says nothing without a change', () => {
+    expect(capChangeText(hard, 'EUR')).toBeNull();
   });
 });

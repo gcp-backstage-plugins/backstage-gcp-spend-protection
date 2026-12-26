@@ -6,6 +6,11 @@
  * change through the guardrail engine: within policy it is saved and audited, above the ceiling it becomes the
  * project's pending exception request.
  */
+import {
+  capSettingOf,
+  requestsAfterSave,
+  sameCap,
+} from '../store/CapGateStore';
 import { errorSummary } from '../util/errorSummary';
 import { LoggerService } from '@backstage/backend-plugin-api';
 import type { BasicPermission } from '@backstage/plugin-permission-common';
@@ -94,6 +99,8 @@ export interface ProjectsRouterDeps {
     shadowMode: boolean;
     mutationMode: 'api' | 'gitops';
     enforcementProvider: string;
+    /** `merge`: a saved hard cap takes effect when the change request of its budget file is merged (#96). */
+    capAppliesOn?: 'save' | 'merge';
   };
   /** Why `budgets` cannot be read (no budget is written meanwhile), and the projects it names to no effect. */
   budgetProblems: readonly string[];
@@ -879,10 +886,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
     guarded(req, res, async () => {
       const { projects } = await scope(req);
       const projectId = req.params.projectId;
-      if (
-        !projects.some(p => p.projectId === projectId) ||
-        !deps.enforcement
-      ) {
+      if (!projects.some(p => p.projectId === projectId) || !deps.enforcement) {
         sendError(res, 404, 'NOT_FOUND', 'project not found');
         return;
       }
@@ -967,7 +971,9 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
       });
       if (!outcome.ok && outcome.reason === 'pending') {
         // Accepted: under way at Google, followed by the plugin until it ends.
-        res.status(202).json({ projectId, cap: { status: 'lift_unconfirmed' } });
+        res
+          .status(202)
+          .json({ projectId, cap: { status: 'lift_unconfirmed' } });
         return;
       }
       if (!outcome.ok) {
@@ -1268,7 +1274,38 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         savedByAdmin: isAdmin,
         updatedAt: now,
       };
+      let waitsForMerge = false;
       await deps.writes(async tx => {
+        if (deps.settings.capAppliesOn === 'merge') {
+          await tx.capGate.lock(projectId);
+          const row = await tx.capGate.get(projectId);
+          const inForce =
+            row?.inForce ?? capSettingOf(await tx.store.getPolicy(projectId));
+          const saved = capSettingOf(next);
+          waitsForMerge = !sameCap(inForce, saved);
+          await tx.capGate.put(
+            projectId,
+            {
+              inForce: waitsForMerge ? inForce : null,
+              requests: requestsAfterSave(row?.requests ?? [], saved, inForce),
+              problem: null,
+            },
+            now,
+          );
+        } else if (deps.settings.capAppliesOn === 'save') {
+          // A cap held since the wait was turned off ends with this save.
+          await tx.capGate.lock(projectId);
+          const held = (await tx.capGate.get(projectId))?.inForce;
+          if (held) {
+            await tx.capGate.remove(projectId);
+            await tx.audit.append({
+              actor: who.email,
+              action: 'cap.change.applied',
+              target: projectId,
+              dryRun: false,
+            });
+          }
+        }
         await tx.store.upsertPolicy(next);
         if (recipientChange) {
           await tx.contacts.setEmails(
@@ -1301,11 +1338,17 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
               hardCapMarginPct: next.hardCapMarginPct,
               pacingEnabled: next.pacingEnabled,
             },
+            ...(waitsForMerge ? { capWaitsForMerge: true } : {}),
             ...recipientChange?.audit,
           },
         });
       });
-      res.json({ outcome: 'applied', policy: next, budgetSync: 'PENDING' });
+      res.json({
+        outcome: 'applied',
+        policy: next,
+        budgetSync: 'PENDING',
+        ...(waitsForMerge ? { waitsForMerge } : {}),
+      });
     }),
   );
 

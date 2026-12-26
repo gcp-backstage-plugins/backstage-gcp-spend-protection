@@ -632,7 +632,7 @@ Every enforce, lift and release is in `spend_audit_log` (`cap.enforce`, `cap.lif
 **What it does.** A [spend cap budget](https://docs.cloud.google.com/billing/docs/how-to/budgets-spend-caps) covers one
 project and one service, counts **gross** cost (discounts and credits not deducted) and is enforced by Google when that
 service alone reaches its amount. No call pauses a service on demand, so the plugin creates the budgets **as soon as a
-hard cap is saved** (next run of `enforce-caps`), one per listed service, each of the full `threshold × (1 + margin)`:
+hard cap is saved** (next run of `enforce-caps`; with `gitops.writeHardCap`, once its change request is merged), one per listed service, each of the full `threshold × (1 + margin)`:
 an upper bound per service, **not a cap of the project total**, which can reach the amount times the number of services,
 plus everything else. Persistent resources (virtual machines, storage, minimum instances) keep accruing. Google's
 alert e-mails (50, 80, 100 %) go to billing administrators and project owners and cannot be changed. First-party
@@ -669,7 +669,8 @@ budget, read back within `maxExportAgeHours`; a paused service shows as `capped:
 - **Shadow mode** creates nothing (it records `cap.native.arm` as skipped) and still turns existing caps into
   alerts-only budgets. **Before uninstalling the plugin or removing its configuration**, save the projects as soft caps
   and let a run pass: Google keeps enforcing the budgets that exist.
-- These budgets are written by API in both `mutationModes`, `gitops` included. They are named
+- These budgets are written by API, directly at Google, in both `mutationModes`, `gitops` included: they are not in
+  your budgets repository, and a lift needs no merge. They are named
   `spend-cap <installation> <service> <project>`; do not adopt them in `budgets.adopt`.
 - With gcp-core's simulated clients, a simulated Budgets API is used and nothing reaches Google.
 
@@ -802,6 +803,77 @@ export default createBackendModule({
   },
 });
 ```
+
+### The hard cap in the budget file (gitops mode)
+
+With `gitops.writeHardCap: true` (see below), the file of a project with a hard cap carries, next to the budget:
+
+```json
+"capMode": "HARD",
+"hardCapMarginPct": 20,
+"capEnforcement": { "provider": "webhook", "appliesTo": "project", "note": "Not enforced by this file: …" }
+```
+
+- In shadow mode nothing is written: the preview, and the audit row, say the cap as the live change request would.
+- **The file enforces nothing.** `budgets.tf` creates an alerts-only budget from it and ignores these fields; never
+  build a cap from them. The plugin alone enforces: through `webhook` for an external system, or a Google mode.
+- `capEnforcement.provider` is who would act **as configured when the file was written** (never updated by itself; Git dates the file): `none` with simulated clients, with
+  `dry-run`, a provider not available or misconfigured, no billing export (except Google spend caps), a project the
+  allow-list, a label or its environment keeps out. `appliesTo: each-service` for Google spend caps: the project total
+  is not capped. Whether a cap is enforced now is on the plugin's page only.
+- The plugin opens a change request and never merges it. Do not auto-merge a change of these fields.
+- **With `writeHardCap` on, a hard cap waits for the merge** (table below): the plugin alone writes the file, and reads
+  it back once the request is merged.
+
+#### When a saved cap takes effect
+
+In `gitops` mode with `writeHardCap: true`. "Cap" is the whole setting: hard or soft, budget amount and margin.
+
+| What happens | The cap in force | The page, the API, the audit and the mails |
+| --- | --- | --- |
+| A hard cap is saved: new, raised, lowered, another margin, or turned soft | the previous one | waits for the merge of the change request, with its link |
+| The request is merged (gcp-core's `getChangeRequestState`; the file is then read) | the saved one | now in force: audit row and mail |
+| The file already holds what was saved | the saved one, at once | now in force |
+| The request is closed without a merge | the previous one | not applied; a mail to FinOps. It is read again at each run: reopened, it waits again; merged after all, it applies, unless a newer cap was merged meanwhile |
+| A newer save is **soft, or the cap in force**, while a request is open | the previous one | the open request is shown with "merging it applies nothing"; its merge is told and applies nothing (proposed) |
+| Another newer save while a request is open | once that request is merged, its cap, until the newer one is merged | the open request is shown with what its merge applies |
+| The merged file holds other values than saved (edited in the request or later) | the previous one; never a value nobody saved | the file differs; a mail to FinOps. Save again, or set the file back to the saved values: seen at the next run |
+| The Git host is down, a restart, several replicas | unchanged until the merge is read, once | waits |
+| A lift | lifted at once, no merge, and it holds | lifted |
+| Shadow mode | nothing is enforced or proposed; dry runs tell the saved cap | shadow; live, the caps saved meanwhile wait for a merge |
+| `writeHardCap` off, or `api` mode | the saved one, at once | a hard cap applies as soon as it is saved |
+| The switch is turned on | caps saved before stay in force | unchanged |
+| The switch is turned off, or `api` mode (at the next start) | a cap that **waited applies**; a cap **refused in Git does not**: the one before stays until the next save | each is logged and audited |
+| The project leaves the inventory | nothing new is capped | as for any project |
+
+**To stop a cap at once**, lift it (no merge): an owner with configure access to the project, or FinOps; only FinOps
+where the environment keeps hard caps to FinOps (`POST /api/gcp-spend-protection/v1/projects/<gcp-project-id>/lift-cap`).
+
+Every mode follows: a Google spend cap is armed, changed or removed only after the merge (written directly at Google by
+API, not through Git); the workload stop, the webhook and `dry-run` act on the cap in force. Pacing, alerts and the
+Cloud Billing budget file follow the saved amount. A later change of the file is looked for once a day.
+
+**To go back** to a version without `20261231000000_cap_gate.js`: **that version applies every saved cap at once, the
+ones refused in Git included.** Merge, or save back what waits or was refused, stop every instance, then undo the
+migration as for the others (`npx knex migrate:down 20261231000000_cap_gate.js …`).
+
+- A project turned back to a soft budget gets a change request that removes the three fields. A soft budget's file is
+  what it was before.
+- A project that no longer exists keeps its file until you delete it; the plugin's caps follow the policy and the
+  inventory, never the file.
+- A provider or mode change opens no change request by itself: files are updated at each project's next save.
+
+**Turning it on** (`gcpSpendProtection.gitops.writeHardCap`, off by default). Off, every file is what it was before
+these fields existed, and a backend log line at start says how many hard caps the files do not carry. In this order:
+
+1. copy the new `schemas/budget-file.schema.json` into the budgets repository (the old copy refuses a file with these
+   fields, which would block that project's change request);
+2. set `writeHardCap: true`.
+
+Neither turning it on nor off opens a change request by itself. A project's file changes at its next save, or when a
+sync that had not succeeded runs again: with the fields when on, without them when off. `schemaVersion` stays 1, and
+your Terraform module of today keeps working. Changelog: "`gitops.writeHardCap` adds `capMode`, `hardCapMarginPct` and
+`capEnforcement` to the budget files of hard-cap projects".
 
 ## Phase 5. CI jobs (GitOps mode only)
 

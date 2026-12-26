@@ -33,6 +33,7 @@ import { PolicyDrawer } from './PolicyDrawer';
 import { Sparkline } from './Sparkline';
 import {
   capBadge,
+  capChangeText,
   capState,
   filterProjects,
   formatMoney,
@@ -415,6 +416,11 @@ function ProjectRow(props: {
       </Cell>
       <Cell>
         <Text style={NOWRAP}>{capBadge(p, settings.shadowMode)}</Text>
+        {p.capChange && (
+          <Text as="div" variant="body-small">
+            {capChangeText(p, currency)}
+          </Text>
+        )}
         {capState(p) && (
           <Text as="div" variant="body-small">
             {capState(p)}

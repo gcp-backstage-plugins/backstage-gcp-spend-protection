@@ -15,6 +15,7 @@ import {
   DialogFooter,
   DialogHeader,
   Flex,
+  Link,
   Select,
   Text,
   TextAreaField,
@@ -32,6 +33,8 @@ import {
   formatMoney,
   guardrailMessage,
   hardCapImpact,
+  capChangeText,
+  safeHref,
   notEnforcedWarning,
   pausedAtOnce,
 } from './view';
@@ -131,6 +134,16 @@ export function PolicyDrawer(props: {
     : undefined;
   const currency = project.policy?.currency ?? settings.currency;
   const money = (v: number) => formatMoney(v, currency);
+  const requestLink = safeHref(
+    project.capChange?.changeRequestUrl ?? project.capChange?.openRequest?.url,
+  );
+  /** A cap that stops the project, or would at its crossing, whatever the form now says. */
+  const capHolds =
+    project.capChange?.inForce.capMode === 'HARD' ||
+    !!project.hardCap?.enforced ||
+    ['applying', 'enforced', 'unknown', 'lift_unconfirmed'].includes(
+      project.cap?.status ?? '',
+    );
 
   const [threshold, setThreshold] = useState(
     String(
@@ -368,6 +381,31 @@ export function PolicyDrawer(props: {
               </Button>
             </Flex>
           )}
+          {project.capChange && (
+            <Flex direction="column" gap="1">
+              <Alert
+                status="warning"
+                title={capChangeText(project, currency) ?? ''}
+              />
+              {requestLink && (
+                <Link href={requestLink} target="_blank">
+                  Open the change request
+                </Link>
+              )}
+            </Flex>
+          )}
+          {capMode === 'SOFT' && capHolds && (
+            <Alert
+              status="warning"
+              title={`A hard cap is in force on this project${
+                settings.capAppliesOn === 'merge'
+                  ? ', and turning it soft waits for the merge of the change request'
+                  : ''
+              }. To stop it at once, lift the cap: an owner with configure access to this project can, or FinOps (only FinOps where the environment keeps hard caps to FinOps). There is no button yet: POST /api/gcp-spend-protection/v1/projects/${
+                project.projectId
+              }/lift-cap.`}
+            />
+          )}
           {project.cap?.note && (
             <Alert status="warning" title={project.cap.note} />
           )}
@@ -505,6 +543,9 @@ export function PolicyDrawer(props: {
                       settings.enforcementProblems?.length
                         ? `Wrong: ${settings.enforcementProblems.join(', ')}.`
                         : '',
+                      settings.capAppliesOn === 'merge'
+                        ? 'A hard cap takes effect when the change request is merged. A lift is immediate.'
+                        : 'A hard cap applies as soon as it is saved.',
                       hardCapImpact(
                         settings.enforcementProvider,
                         money(hardCapAmount(amount || 0, marginPct || 0)),
