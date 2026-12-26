@@ -251,6 +251,8 @@ export function hardCapStatus(args: {
    * billing export is then not asked about: Google measures the spend.
    */
   standing?: 'armed' | HardCapGap;
+  /** The provider's allow-list or label keeps it off this project. */
+  scopeGap?: 'not_allowed' | 'excluded';
   /** The project's records and current crossing; omitted for the status of the installation. */
   crossing?: {
     records: readonly CapRecord[];
@@ -278,6 +280,7 @@ export function hardCapStatus(args: {
   if (!args.provider.ready) return gap('provider_unavailable');
   if (args.provider.id === 'dry-run') return gap('dry_run_provider');
   if (args.environmentGap) return gap(args.environmentGap);
+  if (args.scopeGap) return gap(args.scopeGap);
   if (args.currencyMismatch) return gap('currency');
   const age = args.check
     ? args.now.getTime() - args.check.checkedAt.getTime()

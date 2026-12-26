@@ -120,7 +120,6 @@ export interface Config {
     enforcement?: {
       /**
        * gcp-native-spend-cap (default), reversible-workload-stop, webhook, dry-run, or custom-<name> added by a module.
-       * reversible-workload-stop is not built yet: nothing is stopped with it.
        */
       defaultProvider?: string;
       /** Oldest billing export a hard cap may be decided on, in hours (default 24). */
@@ -137,6 +136,18 @@ export interface Config {
         projects?: string[];
         /** Project label key that excludes; default spend-cap-exempt. */
         excludeLabel?: string;
+      };
+      /** reversible-workload-stop: not available without a resource type and an allowed environment or project. */
+      reversibleWorkloadStop?: {
+        environments?: string[];
+        projects?: string[];
+        /** Label key that excludes a project, VM or service; default spend-cap-exempt. */
+        excludeLabel?: string;
+        /** Default false. */
+        computeEngine?: boolean;
+        cloudRunRegions?: string[];
+        /** 1 to 500, default 100. */
+        maxResources?: number;
       };
       webhook?: {
         /** https only. */

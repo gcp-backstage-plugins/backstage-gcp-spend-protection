@@ -33,6 +33,10 @@ import {
 } from './nativeSpendCap';
 import type { NativeCap, NativeCapStore } from '../store/NativeCapStore';
 import { availableProvider, ProviderRegistry } from './providers';
+import {
+  WORKLOAD_STOP_PROVIDER,
+  workloadStopProblem,
+} from './workloadStop';
 
 export interface CapView {
   /** `lift_unconfirmed`: a lift was asked and its outcome is not known. */
@@ -44,6 +48,10 @@ export interface CapView {
   updatedAt: string;
   /** Google spend caps: the services Google paused; the others keep running. */
   pausedServices?: string[];
+  /** While a lift is not confirmed: what it asks of a person. */
+  note?: string;
+  /** Workload stop: resources the cap could not stop and left running. */
+  keptRunning?: number;
 }
 
 export interface ProjectCapView {
@@ -117,6 +125,12 @@ const pausedServices = (cap: Cap) => {
   };
 };
 
+const keptRunning = (cap: Cap) => {
+  if (cap.provider !== WORKLOAD_STOP_PROVIDER || !capInForce([cap])) return {};
+  const state = cap.preState as { keptRunning?: number } | undefined;
+  return state?.keptRunning ? { keptRunning: state.keptRunning } : {};
+};
+
 export function createEnforcementView(deps: {
   store: Pick<SpendStore, 'getState' | 'getPolicy'>;
   /** A reader of projects for one request: the inventory is read at most once through it. */
@@ -139,6 +153,24 @@ export function createEnforcementView(deps: {
   const maxAgeMs =
     (config?.enforcement.maxExportAgeHours ?? DEFAULT_MAX_EXPORT_AGE_HOURS) *
     3_600_000;
+  /** The Google providers act only where their allow-list and label let them. */
+  const outOfScope = async (
+    readProject: ReturnType<typeof deps.readProjects>,
+    projectId: string,
+  ) => {
+    let section;
+    if (defaultProvider === NATIVE_PROVIDER) {
+      section = config?.enforcement.nativeSpendCap;
+    } else if (defaultProvider === WORKLOAD_STOP_PROVIDER) {
+      section = config?.enforcement.reversibleWorkloadStop;
+    }
+    if (!section) return undefined;
+    const allowed = providerScope(
+      section,
+      await readProject(projectId).catch(() => undefined),
+    );
+    return allowed.scope === 'out' ? allowed.reason : undefined;
+  };
   const environments = () => {
     const readProject = deps.readProjects();
     return async (projectId: string) =>
@@ -159,7 +191,8 @@ export function createEnforcementView(deps: {
         id,
         ready:
           !!availableProvider(deps.providers, id) &&
-          !(id === NATIVE_PROVIDER && nativeProblem(config)),
+          !(id === NATIVE_PROVIDER && nativeProblem(config)) &&
+          !(id === WORKLOAD_STOP_PROVIDER && workloadStopProblem(config)),
       },
       configurationProblem: !!config?.enforcement.problems,
       check: check && {
@@ -308,16 +341,9 @@ export function createEnforcementView(deps: {
               () => undefined,
             );
             let blocker: ProjectCapView['hardCapBlocker'];
-            const native = config?.enforcement.nativeSpendCap;
             if (!current) blocker = 'environment_unknown';
             else if (current !== environment) blocker = 'environment_changed';
-            else if (isNative && native) {
-              const allowed = providerScope(
-                native,
-                await readProject(projectId).catch(() => undefined),
-              );
-              if (allowed.scope === 'out') blocker = allowed.reason;
-            }
+            else blocker = await outOfScope(readProject, projectId);
             return [projectId, blocker] as const;
           }),
         ),
@@ -342,6 +368,13 @@ export function createEnforcementView(deps: {
             ),
         ),
       );
+      const scopes = new Map(
+        await Promise.all(
+          projectIds.map(
+            async id => [id, await outOfScope(readProject, id)] as const,
+          ),
+        ),
+      );
       return new Map(
         projectIds.map(id => {
           const records = all.filter(c => c.projectId === id);
@@ -351,11 +384,13 @@ export function createEnforcementView(deps: {
           const policy = byId.get(id);
           const capAmount = policy && capAmountOf(policy);
           // A cap in force is shown as such whatever the policy says now.
+          const scopeGap = scopes.get(id);
           const hardCap =
             policy && (policy.capMode === 'HARD' || capInForce(records))
               ? hardCapStatus({
                   ...of(defaultProvider),
                   environmentGap: gaps.get(id),
+                  ...(scopeGap ? { scopeGap } : {}),
                   currencyMismatch: !!check?.currencyMismatch.includes(id),
                   ...(isNative
                     ? {
@@ -396,6 +431,12 @@ export function createEnforcementView(deps: {
                     provider: shown.provider,
                     updatedAt: shown.updatedAt.toISOString(),
                     ...pausedServices(shown),
+                    ...(shown.liftNote &&
+                    shown.liftRequestedAt &&
+                    capInForce([shown])
+                      ? { note: shown.liftNote }
+                      : {}),
+                    ...keptRunning(shown),
                   }
                 : null,
             },

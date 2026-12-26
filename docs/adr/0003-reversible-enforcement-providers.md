@@ -85,3 +85,12 @@ for an action that stops workloads. Decision, binding on LOT-003 (#19) and every
 
 - Native caps compare gross cost, the plugin's thresholds net cost (ADR 0002): the impact warning says so.
 - Persistent resources keep accruing under a native cap; the workload-stop provider covers Compute Engine.
+
+## Amendment 2026-12-25: what the Google providers can do (#24, #25; proposed)
+
+- Google enforces a spend cap budget itself and no call pauses a service on demand, so `gcp-native-spend-cap` arms its
+  budgets before the crossing ([Budget API for spend caps](https://docs.cloud.google.com/billing/docs/how-to/budget-api-spend-cap)).
+- The quota override is not built: Cloud Quotas `quotaPreferences` has `get`, `list`, `create` and `patch`, no delete
+  (discovery document revision 20261104), so a preference a cap created could not be removed.
+- Entries in `docs/DECISIONS.md`, "Proposed, awaiting the operator".
+

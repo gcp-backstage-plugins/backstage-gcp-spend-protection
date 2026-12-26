@@ -14,6 +14,11 @@ so the plugin arms them ahead of the crossing and records a cap when Google says
 3. `liftCap` is safe to repeat, is also asked for a cap that stopped nothing, and answers `lifted` only once the
    project runs again.
 4. A call has a deadline of 90 seconds, signalled by the `signal` of its context: past it, stop.
+5. A lift not finished but with nothing to count as an attempt (under way, waiting for capacity or for a person) answers
+   `failed` with `retryAfterSeconds`: the plugin asks again then, as long as it takes. `report` says to FinOps what the
+   lift did or what a person has to do; it is mailed when it changes.
+6. A stop under way answers `failed` with `pending`: no attempt is counted.
+7. `followCap`, if given, is called every minute for a cap in force: keep what can only be read for a short while.
 
 ## The states of a cap record
 

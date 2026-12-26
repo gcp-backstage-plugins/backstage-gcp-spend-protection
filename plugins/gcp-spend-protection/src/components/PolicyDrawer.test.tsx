@@ -813,6 +813,54 @@ describe('PolicyDrawer and the caps at Google (#25)', () => {
   });
 });
 
+describe('PolicyDrawer and a workload stop (#24)', () => {
+  const stop = {
+    ...settings,
+    enforcementProvider: 'reversible-workload-stop',
+  };
+
+  it('shows what a lift asks of a person', () => {
+    renderDrawer(
+      fakeApi(),
+      project({
+        cap: { status: 'lift_unconfirmed', note: 'web stay off: start them.' },
+      }),
+    );
+    expect(screen.getByText('web stay off: start them.')).toBeInTheDocument();
+  });
+
+  it('says before the cap what would stay up, by reason', async () => {
+    const api = fakeApi();
+    jest.mocked(api.capPreview).mockResolvedValue({
+      preview: {
+        wouldStop: 1,
+        wouldStayUp: [
+          { reason: 'temporary public address', count: 3 },
+          { reason: 'Local SSD', count: 1 },
+        ],
+        partial: true,
+      },
+    });
+    renderDrawer(api, project(), jest.fn(), stop);
+    choose('Cap mode', /hard/i);
+    expect(
+      await screen.findByText(
+        /1 resource\(s\) would be stopped\. Would stay up: 3 with temporary public address, 1 with Local SSD\. Not everything/,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('says when it could not be checked', async () => {
+    const api = fakeApi();
+    jest.mocked(api.capPreview).mockRejectedValue(new Error('no'));
+    renderDrawer(api, project(), jest.fn(), stop);
+    choose('Cap mode', /hard/i);
+    expect(
+      await screen.findByText(/could not be checked/),
+    ).toBeInTheDocument();
+  });
+});
+
 describe('PolicyDrawer in gitops mode (#99)', () => {
   const gitops: SpendSettings = {
     ...settings,

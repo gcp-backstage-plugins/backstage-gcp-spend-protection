@@ -314,6 +314,7 @@ describeWithPostgres('gcpSpendProtectionPlugin on PostgreSQL 16', () => {
       'alert-resolve',
       'budget-sync',
       'enforce-caps',
+      'follow-lifts',
       'spend-notify',
     ]);
     const on = await startObserved({
@@ -329,6 +330,7 @@ describeWithPostgres('gcpSpendProtectionPlugin on PostgreSQL 16', () => {
       'alert-resolve',
       'budget-sync',
       'enforce-caps',
+      'follow-lifts',
       'spend-notify',
       'spend-scan',
     ]);

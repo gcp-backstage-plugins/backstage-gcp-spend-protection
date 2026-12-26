@@ -15,6 +15,7 @@ import {
   GCP_SPEND_PROTECTION_CONFIG_ROOT,
   GCP_SPEND_PROTECTION_PLUGIN_ID,
   gcpSpendPermissions,
+  providerScope,
   readSpendProtectionConfig,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import {
@@ -30,6 +31,8 @@ import {
   DEFAULT_ENFORCE_CRON,
   capAmountOf,
   ENFORCE_JOB,
+  FOLLOW_LIFTS_JOB,
+  followLifts,
   liftProjectCap,
   restoreSpendCaps,
   runEnforcement,
@@ -48,6 +51,14 @@ import {
   reconcileProject,
 } from './enforcement/nativeSpendCap';
 import { createSimulatedSpendCapApi } from './enforcement/spendCapSimulator';
+import { createWorkloadClients } from './enforcement/workloadClients';
+import { createSimulatedWorkloadApi } from './enforcement/workloadSimulator';
+import {
+  createWorkloadStopProvider,
+  previewWorkloads,
+  workloadStopProblem,
+} from './enforcement/workloadStop';
+import { createWorkloadStopStore } from './store/WorkloadStopStore';
 import { createNativeCapStore } from './store/NativeCapStore';
 import { createWebhookProvider } from './enforcement/webhookProvider';
 import { createCapStore } from './store/CapStore';
@@ -331,6 +342,11 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
               : createSimulatedSpendCapApi().http,
         });
         const nativeRecords = createNativeCapStore(knex);
+        const workloadClients = createWorkloadClients(
+          deps.gcpCore.settings.clientsMode === 'google'
+            ? deps.gcpCore.http
+            : createSimulatedWorkloadApi().http,
+        );
         const providers = createProviderRegistry([
           createDryRunProvider(logger),
           webhook,
@@ -349,6 +365,18 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
               (await listInventory()).find(
                 p => p.projectId === projectId,
               )?.billingAccountId ?? config?.billingAccountId,
+            now: () => new Date(),
+          }),
+          // No `problem`: a configuration that stops nothing must still lift what was stopped.
+          createWorkloadStopProvider({
+            clients: workloadClients,
+            records: createWorkloadStopStore(knex),
+            config: () => config?.enforcement.reversibleWorkloadStop,
+            lookup: async projectId =>
+              (await deps.gcpCore.inventory.listProjects()).find(
+                p => p.projectId === projectId,
+              ),
+            logger,
             now: () => new Date(),
           }),
           ...added,
@@ -383,6 +411,16 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
         if (chosen === 'gcp-native-spend-cap' && nativeProblem(config)) {
           logger.warn(
             `The gcp-native-spend-cap enforcement provider is not available: ${nativeProblem(
+              config,
+            )}`,
+          );
+        }
+        if (
+          chosen === 'reversible-workload-stop' &&
+          workloadStopProblem(config)
+        ) {
+          logger.warn(
+            `The reversible-workload-stop enforcement provider is not available: ${workloadStopProblem(
               config,
             )}`,
           );
@@ -426,6 +464,23 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             simulatedSpend,
             now: () => new Date(),
           }),
+          preview: async (projectId: string) => {
+            const stop = config?.enforcement.reversibleWorkloadStop;
+            if (
+              config?.enforcement.defaultProvider !==
+                'reversible-workload-stop' ||
+              !stop ||
+              workloadStopProblem(config)
+            ) {
+              return null;
+            }
+            const project = (await listInventory()).find(
+              p => p.projectId === projectId,
+            );
+            return providerScope(stop, project).scope === 'in'
+              ? previewWorkloads(workloadClients, stop, projectId)
+              : null;
+          },
           restoreAmount: async (projectId: string, actor: string) => {
             await audit.append({
               actor,
@@ -670,6 +725,36 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
 
         // With any configuration: the job also asks again the lifts whose outcome is not known.
         if (config) {
+          // Lifts under way at a provider (a long shutdown, a start not visible yet) are followed every minute.
+          await deps.scheduler.scheduleTask({
+            id: FOLLOW_LIFTS_JOB,
+            // A cron, so nothing runs at start.
+            frequency: { cron: '* * * * *' },
+            timeout: { minutes: 5 },
+            // No lock of its own: each lift takes its project's, and with nothing under way it only reads the caps.
+            fn: async () => {
+              try {
+                await followLifts({
+                  knex,
+                  store,
+                  caps,
+                  bigQuery: deps.gcpCore.clients.bigQuery,
+                  config,
+                  providers,
+                  shadowMode: capShadowMode,
+                  simulatedSpend,
+                  audit,
+                  environmentOf: async () => undefined,
+                  notifications: deps.gcpCore.notifications,
+                  recipients: config.notifications.finopsRecipients,
+                  logger,
+                  now: () => new Date(),
+                });
+              } catch (e) {
+                logger.error(`${FOLLOW_LIFTS_JOB}: ${errorSummary(e)}`);
+              }
+            },
+          });
           const enforceAt = (cron: string) => ({
             id: ENFORCE_JOB,
             frequency: { cron },

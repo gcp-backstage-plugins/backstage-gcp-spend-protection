@@ -25,6 +25,8 @@ export interface Cap extends CapRecord {
   liftAttempts?: number;
   liftRequestedBy?: string | null;
   blockedPeriod?: string | null;
+  /** What the last lift said to a person. */
+  liftNote?: string | null;
 }
 
 export interface EnforcementLogEntry {
@@ -72,6 +74,7 @@ const toCap = (r: any): Cap => ({
   liftAttempts: r.lift_attempts,
   liftRequestedBy: r.lift_requested_by,
   blockedPeriod: r.blocked_period,
+  liftNote: r.lift_note,
 });
 
 const logRow = (cap: Cap, e: EnforcementLogEntry, at: Date) => ({
@@ -127,6 +130,7 @@ export function createCapStore(knex: Knex): CapStore {
           lift_attempts: cap.liftAttempts ?? 0,
           lift_requested_by: cap.liftRequestedBy ?? null,
           blocked_period: cap.blockedPeriod ?? null,
+          lift_note: cap.liftNote ?? null,
         };
         await trx('spend_caps').insert(row).onConflict('id').merge();
         // `is_capped` only of a cap confirmed: not of one whose lift was asked and not answered.
