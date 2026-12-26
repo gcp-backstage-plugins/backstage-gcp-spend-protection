@@ -147,7 +147,8 @@ gcpSpendProtection:
 
 After a creation whose answer was lost and whose budget is not listed, nothing is created for 24 hours: it may be listed
 late; `budgets.adopt`, once the console shows the budget, or `budgets.allowSecond` end the wait sooner. A sync that
-waits for one of these choices is mailed to `notifications.finopsRecipients`, once per reason. A creation that Google refused (no permission, invalid request) is tried again at the next retry.
+waits for one of these choices is mailed to `notifications.finopsRecipients`, once per reason, in one mail for all the
+projects a run finds waiting. A creation that Google refused (no permission, invalid request) is tried again at the next retry.
 
 A budget over several projects, over the whole billing account, or on some services or labels does not stand in the way:
 the plugin makes its own, and the sync state, the audit row and the shadow list name it ("alerts may also come from
