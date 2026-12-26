@@ -1831,6 +1831,7 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     await t.save();
     await knex('spend_caps').insert({
       id: 'unsettled',
+      lift_attempts: 5,
       project_id: PROJECT,
       period_key: '2026-01',
       cap_amount: 600,
