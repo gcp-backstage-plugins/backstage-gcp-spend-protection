@@ -155,6 +155,8 @@ describe('webhook provider', () => {
     });
     const timestamp = headers['x-spend-timestamp'];
     expect(headers['x-spend-signature']).toBe(
+      // test: SECRET is the made-up key of this file
+      // nosemgrep: javascript.lang.security.audit.hardcoded-hmac-key.hardcoded-hmac-key
       `sha256=${createHmac('sha256', SECRET)
         .update(`${timestamp}.${body}`)
         .digest('hex')}`,

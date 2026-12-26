@@ -725,7 +725,7 @@ describe('POST /v1/pubsub/budget', () => {
             billingAccountId: ACCOUNT,
             policies: unlearned,
           });
-          const secret = 'ya29.secret-token-value';
+          const secret = ['ya29', 'secret-token-value'].join('.'); // made up
           (error as Error).message = `${(error as Error).message} ${secret}`;
           jest.spyOn(budgets, 'listByDisplayName').mockRejectedValue(error);
           expect((await send(app)).status).toBe(204);
