@@ -9,41 +9,42 @@ const proportional: PacingConfig = {
 };
 const weekly: PacingConfig = { ...proportional, mode: 'weekly' };
 
-// 2026-11 has 30 days; day 10 at 00:00 UTC = 9 elapsed days = 216 h of 720 h = 0.3.
-const day10 = new Date('2026-11-10T00:00:00Z');
+// November 2026 of Google runs from 07:00 UTC on the 1st to 08:00 UTC on 1 December (721 hours): 0.3 of it.
+const day10 = new Date('2026-11-10T07:18:00Z');
 
 describe('monthProgress', () => {
   it.each([
-    ['2026-02-15T00:00:00Z', 28, 14 / 28],
-    ['2028-02-15T00:00:00Z', 29, 14 / 29],
-    ['2026-11-10T00:00:00Z', 30, 9 / 30],
-    ['2026-12-01T12:00:00Z', 31, 0.5 / 31],
-  ])('at %s, a %i-day month, elapsed ratio %f (UTC)', (iso, days, ratio) => {
+    ['2026-02-15T08:00:00Z', 28, 14 / 28],
+    ['2028-02-15T08:00:00Z', 29, 14 / 29],
+    ['2026-06-10T07:00:00Z', 30, 9 / 30],
+    ['2026-12-01T20:00:00Z', 31, 0.5 / 31],
+  ])('at %s, a %i-day month, elapsed ratio %f', (iso, days, ratio) => {
     const p = monthProgress(new Date(iso));
     expect(p.daysInMonth).toBe(days);
     expect(p.elapsedRatio).toBeCloseTo(ratio, 10);
   });
 
-  it('is 0 at the first instant of the month', () => {
-    expect(monthProgress(new Date('2026-11-01T00:00:00Z')).elapsedRatio).toBe(
-      0,
-    );
-  });
+  it.each([
+    ['winter', '2026-12-01T07:59:59Z', '2026-11', '2026-12-01T08:00:00Z'],
+    ['summer', '2026-07-01T06:59:59Z', '2026-06', '2026-07-01T07:00:00Z'],
+  ])(
+    "turns when Google's month does, at midnight US Pacific time (%s)",
+    (_season, before, month, after) => {
+      const end = monthProgress(new Date(before));
+      expect(end.periodKey).toBe(month);
+      expect(end.elapsedRatio).toBeGreaterThan(0.999);
+      expect(monthProgress(new Date(after)).elapsedRatio).toBe(0);
+    },
+  );
 
   it.each([
-    ['2026-11-01T00:00:00Z', 1],
-    ['2026-11-07T23:59:59Z', 1],
-    ['2026-11-08T00:00:00Z', 2],
-    ['2026-11-28T12:00:00Z', 4],
-    ['2026-11-29T00:00:00Z', 5],
+    ['2026-11-01T07:00:00Z', 1],
+    ['2026-11-08T07:59:59Z', 1],
+    ['2026-11-08T08:00:00Z', 2],
+    ['2026-11-28T20:00:00Z', 4],
+    ['2026-11-29T08:00:00Z', 5],
   ])('at %s the week of month is %i', (iso, week) => {
     expect(monthProgress(new Date(iso)).weekOfMonth).toBe(week);
-  });
-
-  it('uses the month key YYYY-MM in UTC', () => {
-    expect(monthProgress(new Date('2026-11-30T23:30:00-02:00')).periodKey).toBe(
-      '2026-12',
-    );
   });
 });
 
@@ -67,8 +68,8 @@ describe('evaluatePacing, proportional', () => {
   });
 
   it('does not fire when spendRatio equals the limit exactly (strict >), and fires just above it', () => {
-    // 2026-11-16T00:00Z: 15 of 30 days = 0.5 exactly; limit 0.5 × 1.25 = 0.625.
-    const mid = new Date('2026-11-16T00:00:00Z');
+    // Half of Google's November (721 hours from 07:00 UTC on the 1st): 0.5 exactly; limit 0.5 × 1.25 = 0.625.
+    const mid = new Date('2026-11-16T07:30:00Z');
     const at = (cost: number) =>
       evaluatePacing({
         now: mid,
@@ -116,7 +117,7 @@ describe('evaluatePacing, proportional', () => {
 
   it('never fires below the cost floor, even far ahead of pace (day 1 noise)', () => {
     const r = evaluatePacing({
-      now: new Date('2026-11-01T06:00:00Z'),
+      now: new Date('2026-11-01T13:00:00Z'),
       monthToDateNetCost: 40,
       monthlyThreshold: 100,
       config: proportional,
@@ -131,7 +132,7 @@ describe('evaluatePacing, proportional', () => {
 
   it('fires at exactly the floor (floor is inclusive)', () => {
     const r = evaluatePacing({
-      now: new Date('2026-11-01T06:00:00Z'),
+      now: new Date('2026-11-01T13:00:00Z'),
       monthToDateNetCost: 50,
       monthlyThreshold: 100,
       config: proportional,

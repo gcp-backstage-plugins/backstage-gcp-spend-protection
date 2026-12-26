@@ -1,6 +1,7 @@
 /**
  * What a budget file says of a project's hard cap (#96): the stored mode and margin, and the provider that would act as
- * configured now, or `none`. It never claims that the cap is enforced: the page does.
+ * configured now, or `none`. It never claims that the cap is enforced: the page does. Shadow mode is left out on
+ * purpose: nothing is written in it, and its preview says what the live change request would say.
  */
 import {
   environmentGate,
@@ -24,8 +25,6 @@ import type { ProjectPolicy } from '../store/SpendStore';
 export interface BudgetFileCapDeps {
   config: SpendProtectionConfig;
   providers: ProviderRegistry;
-  /** The plugin's or gcp-core's shadow mode. */
-  shadowMode: boolean;
   /** gcp-core's clients are simulated. */
   simulated: boolean;
   now: () => Date;
@@ -42,7 +41,6 @@ function actingProvider(
   const id = enforcement.defaultProvider;
   if (
     enforcement.problems ||
-    deps.shadowMode ||
     deps.simulated ||
     id === 'dry-run' ||
     !availableProvider(deps.providers, id)

@@ -212,7 +212,7 @@ describeWithPostgres('runSpendScan: guards of the engines', () => {
     createSimulatedBigQueryReader([
       { match: /MAX\(export_time\)/, rows: () => [] },
       { match: /service_rank/, rows: () => services },
-      { match: /DATE\(usage_start_time\)/, rows: () => daily },
+      { match: /AS usage_date/, rows: () => daily },
       { match: /TIMESTAMP_TRUNC/, rows: () => hourly },
     ]);
 
@@ -252,6 +252,46 @@ describeWithPostgres('runSpendScan: guards of the engines', () => {
       historyDays: 10,
       baselineMedian: 100,
     });
+  });
+
+  it('takes the first day of the growth history whatever the order of the answer', async () => {
+    const daily = Array.from({ length: 10 }, (_, i) => ({
+      project_id: 'demo-explosion',
+      usage_date: dateKey(today - (i + 1) * DAY),
+      net_cost: 100,
+    }));
+    const hourly = Array.from({ length: 24 }, (_, i) => ({
+      project_id: 'demo-explosion',
+      hour_start: new Date(
+        Math.floor(now.getTime() / HOUR) * HOUR - (24 - i) * HOUR,
+      ).toISOString(),
+      net_cost: 100,
+    }));
+    // The latest day first, the oldest in the middle.
+    daily.push(...daily.splice(3, 4));
+    await scan(reader(daily, hourly));
+    const [growth] = await store.listAlerts({
+      projectIds: ['demo-explosion'],
+      signalTypes: ['GROWTH'],
+    });
+    expect(growth.details).toMatchObject({ historyDays: 10 });
+  });
+
+  it('replaces the cache from the earliest day of the answer, whatever its order', async () => {
+    await store.upsertDailyCosts([
+      { projectId: 'demo-normal', usageDate: '2026-11-10', netCost: 9 },
+    ]);
+    const row = (usage_date: string) => ({
+      project_id: 'demo-explosion',
+      usage_date,
+      net_cost: 1,
+    });
+    await scan(
+      reader([row('2026-11-18'), row('2026-11-09'), row('2026-11-12')]),
+    );
+    expect(
+      await store.dailyCosts('demo-normal', '2026-11-01', '2026-11-30'),
+    ).toEqual([]);
   });
 
   it('raises PACING only when both the project policy and the configuration enable it', async () => {
@@ -347,5 +387,128 @@ describeWithPostgres('runSpendScan: guards of the engines', () => {
         { serviceId: 'A1', description: 'Compute Engine', netCost: 30 },
       ],
     });
+  });
+});
+
+describeWithPostgres('the scan at the end of a month (#130)', () => {
+  let knex: Knex;
+  let drop: () => Promise<void>;
+  let store: SpendStore;
+  beforeAll(async () => {
+    ({ knex, drop } = await createTestDatabase());
+    await applyMigrations(knex);
+    store = createSpendStore(knex);
+    await store.upsertPolicy({
+      projectId: 'demo-project-002',
+      environment: 'env-a',
+      monthlyThreshold: 100,
+      currency: 'EUR',
+      capMode: 'SOFT',
+      hardCapMarginPct: null,
+      enforcementProvider: null,
+      pacingEnabled: true,
+      pacingConfig: null,
+      budgetResourceName: null,
+      updatedBy: 'owner@example.com',
+      updatedAt: now,
+    });
+    // What the version before cached: days cut at midnight UTC.
+    await store.upsertDailyCosts([
+      { projectId: 'demo-project-002', usageDate: '2026-12-01', netCost: 7 },
+      { projectId: 'demo-project-002', usageDate: '2026-10-01', netCost: 3 },
+      // The export holds nothing before the 29th: what was cached for those days stays.
+      { projectId: 'demo-project-002', usageDate: '2026-11-28', netCost: 5 },
+      // A project with no cost left on the first day the answer holds: its cached one goes.
+      { projectId: 'demo-project-003', usageDate: '2026-11-29', netCost: 9 },
+    ]);
+    await store.upsertTopSkus([
+      {
+        projectId: 'demo-project-002',
+        usageDate: '2026-12-01',
+        serviceId: 'OLD',
+        skuId: '*',
+        serviceDescription: null,
+        skuDescription: null,
+        netCost: 7,
+      },
+    ]);
+  });
+  afterAll(async () => drop?.());
+
+  // 03:00 UTC on 1 December: 30 November for Google.
+  const at = new Date('2026-12-01T03:00:00Z');
+  const bigQuery = createSimulatedBigQueryReader([
+    {
+      match: /service_rank/,
+      rows: () => [
+        {
+          project_id: 'demo-project-002',
+          service_id: 'NEW',
+          service_description: 'New',
+          net_cost: 160,
+        },
+      ],
+    },
+    { match: /MAX\(export_time\)/, rows: () => [] },
+    {
+      match: /AS usage_date/,
+      rows: () =>
+        ['2026-11-29', '2026-11-30'].map(usage_date => ({
+          project_id: 'demo-project-002',
+          usage_date,
+          net_cost: 80,
+        })),
+    },
+    { match: /TIMESTAMP_TRUNC/, rows: () => [] },
+  ]);
+
+  it('counts the month Google counts and replaces what was cached by UTC days', async () => {
+    await runSpendScan({
+      store,
+      bigQuery,
+      config,
+      logger: mockServices.logger.mock(),
+      now: () => at,
+    });
+    const alerts = await store.listAlerts({ projectIds: ['demo-project-002'] });
+    expect(alerts.filter(a => a.signalType === 'PACING')).toMatchObject([
+      { periodKey: '2026-11', currentCost: 160 },
+    ]);
+    expect(
+      await store.dailyCosts('demo-project-002', '2026-01-01', '2026-12-31'),
+    ).toEqual([
+      // Older than what the scan reads: kept as it was.
+      { usageDate: '2026-10-01', netCost: 3 },
+      { usageDate: '2026-11-28', netCost: 5 },
+      { usageDate: '2026-11-29', netCost: 80 },
+      { usageDate: '2026-11-30', netCost: 80 },
+    ]);
+    expect(
+      await store.dailyCosts('demo-project-003', '2026-01-01', '2026-12-31'),
+    ).toEqual([]);
+    // Today's snapshot is dated by the billing day: 30 November, not 1 December.
+    expect(
+      (
+        await knex('spend_top_skus').select(knex.raw('usage_date::text as day'))
+      ).map(r => r.day),
+    ).toEqual(['2026-11-30']);
+    expect(
+      (await store.topServices(['demo-project-002']))['demo-project-002'].map(
+        s => s.serviceId,
+      ),
+    ).toEqual(['NEW']);
+  });
+
+  it('keeps the cache when the export answers nothing', async () => {
+    await runSpendScan({
+      store,
+      bigQuery: createSimulatedBigQueryReader([{ match: /./, rows: () => [] }]),
+      config,
+      logger: mockServices.logger.mock(),
+      now: () => at,
+    });
+    expect(
+      await store.dailyCosts('demo-project-002', '2026-01-01', '2026-12-31'),
+    ).toHaveLength(4);
   });
 });

@@ -171,7 +171,8 @@ export function resolveIfStale(
 ): { resolved: boolean; alert: SpendAlert } {
   if (alert.status === 'RESOLVED') return { resolved: false, alert };
   let resolution: SpendAlert['resolution'];
-  if (alert.periodKey !== currentPeriodKey) resolution = 'new_period';
+  // Earlier only: a month ahead was stored by a version that counted it in UTC, and is the next one.
+  if (alert.periodKey < currentPeriodKey) resolution = 'new_period';
   else if (
     now.getTime() - alert.lastSignalAt.getTime() >=
     quietHours * 3_600_000
@@ -309,6 +310,8 @@ export function parseBudgetNotification(
   };
 }
 
+// The UTC month of `costIntervalStart` is the budget's month: that instant is midnight Pacific on the 1st (07:00 or
+// 08:00 UTC), or 00:00 UTC on the 1st as in Google's example.
 const periodOf = (iso: string) => {
   const d = new Date(iso);
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(

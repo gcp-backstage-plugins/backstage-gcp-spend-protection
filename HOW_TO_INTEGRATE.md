@@ -485,10 +485,10 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 
 ```json
   "resolutions": {
-    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=7f3f283e21e5932024d295ccae680f09b0152825",
-    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=7f3f283e21e5932024d295ccae680f09b0152825",
-    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=7f3f283e21e5932024d295ccae680f09b0152825",
-    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=7f3f283e21e5932024d295ccae680f09b0152825",
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=a09edd3227109f207fcc7e72d24ff2f1cf2a8817",
+    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=a09edd3227109f207fcc7e72d24ff2f1cf2a8817",
+    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=a09edd3227109f207fcc7e72d24ff2f1cf2a8817",
+    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=a09edd3227109f207fcc7e72d24ff2f1cf2a8817",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection&commit=<sha>",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection-backend&commit=<sha>",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection-common&commit=<sha>",
@@ -499,7 +499,7 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 2. In `packages/backend/package.json`, add to `dependencies`:
 
 ```json
-    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=7f3f283e21e5932024d295ccae680f09b0152825",
+    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=a09edd3227109f207fcc7e72d24ff2f1cf2a8817",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection-backend&commit=<sha>"
 ```
 
@@ -543,10 +543,8 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 ### Hard caps
 
 A project saved with a **hard** cap asks the plugin to stop its spend once the month-to-date net cost reaches
-`threshold × (1 + margin)`. **A month, for a cap, its cost and a lift, is the Cloud Billing month: it starts at
-midnight US Pacific time** ([budgets](https://docs.cloud.google.com/billing/docs/how-to/budgets)), 07:00 or 08:00 UTC.
-The page's month-to-date figure and the pacing alerts still use the UTC month, so they differ from the cap's for those
-hours. What "stop" means is an **enforcement provider**:
+`threshold × (1 + margin)`. **A month is the Cloud Billing month: it starts at midnight US Pacific time**
+([budgets](https://docs.cloud.google.com/billing/docs/how-to/budgets)), 07:00 or 08:00 UTC. What "stop" means is an **enforcement provider**:
 
 | `enforcement.defaultProvider` | What it does |
 |---|---|
@@ -815,9 +813,10 @@ With `gitops.writeHardCap: true` (see below), the file of a project with a hard 
 "capEnforcement": { "provider": "webhook", "asOf": "2026-12-26", "appliesTo": "project", "note": "Not enforced by this file: …" }
 ```
 
+- In shadow mode nothing is written: the preview, and the audit row, say the cap as the live change request would.
 - **The file enforces nothing.** `budgets.tf` creates an alerts-only budget from it and ignores these fields; never
   build a cap from them. The plugin alone enforces: through `webhook` for an external system, or a Google mode.
-- `capEnforcement.provider` is who would act **as configured on the day `asOf`** (a snapshot, never updated by itself): `none` in a simulation, with
+- `capEnforcement.provider` is who would act **as configured on the day `asOf`** (a snapshot, never updated by itself): `none` with simulated clients, with
   `dry-run`, a provider not available or misconfigured, no billing export (except Google spend caps), a project the
   allow-list, a label or its environment keeps out. `appliesTo: each-service` for Google spend caps: the project total
   is not capped. Whether a cap is enforced now is on the plugin's page only.
@@ -919,6 +918,21 @@ applies budgets. **Do**:
    never merge). **Outputs**: a test merge request validated by CI. **Stop and ask** before giving the provider any
    right beyond that repository.
 
+**What shadow mode tests in `gitops` mode.** With `gcpCore.shadowMode: true`, each save is tried with gcp-core's
+preview of the change request, which only reads: the token, the repository, the target branch and the budget file. The
+project's sync state says `SHADOW` with what was read, or `FAILED` with the reason of the refusal (`unauthorised`,
+`forbidden`, `not_found`, `symlink`…), retried like any failed sync; the `budget.sync` audit row carries it. A read
+does not test **the write rights of the token, nor the rules of the repository** (protected branches, push rules,
+rulesets): the first live write does. The token needs the read access of the preview
+([gcp-core, GitOps](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/a09edd3227109f207fcc7e72d24ff2f1cf2a8817/HOW_TO_INTEGRATE.md)):
+GitLab `read_api`, GitHub Contents read. With `gcpSpendProtection.mode: shadow` and `gcpCore.shadowMode: false`, nothing
+is sent to the provider, not even a read, and nothing is tested; the start log says so. With no
+`gcpCore.gitops.provider` (gcp-core's simulator), the state says "the Git provider is simulated, nothing was tested". A
+provider of your own without `previewChangeRequest` is said "not checked".
+
+**One gcp-core for all the suite's plugins**, at commit `a09edd3227109f207fcc7e72d24ff2f1cf2a8817` or later: the preview
+starts there. Upgrade the gcp-core lines of your `resolutions` together, for every plugin you install.
+
 One change request per project is open at a time: a save made while it is open waits and is proposed once it is
 merged or closed (ADR 0006, proposed, #38); the page shows the state and the link. Each attempt opens its own branch
 (`gcp-spend/<project-id>-<epoch ms>`). The commit message is the title, then a `Gcp-Core-Request: <random id>` line
@@ -1019,6 +1033,24 @@ on a new branch in the meantime.
 - Whenever `gcpSpendProtection` is configured, the `alert-resolve` job runs every 30 minutes (one instance at a time)
   and resolves alerts of a past month or without a signal for `alerts.quietHoursToResolve` hours, with or without the
   billing export.
+
+**Months and days are Google's.** A month starts and a day is cut at midnight US Pacific time, as in
+[Cloud Billing reports](https://docs.cloud.google.com/billing/docs/how-to/reports): the page's month and month to date,
+the daily figures, pacing, caps and the resolution of alerts of a past month. **Upgrading** from a version that counted
+them in UTC: the next scan reads its window again (`growthDetection.baselineDays` + 1 days, and the month to date) and
+replaces the cached days from the first one the export answers, so a figure may move from one day or month to the one
+before; older days keep their UTC cut. An open alert stored under the next month (raised in the first hours of a UTC month) stays
+open until it is quiet or that month ends. Both versions must not run side by side: the older one writes UTC days.
+
+**To go back** to a version that counted in UTC: no migration to undo. Stop every backend instance and start the older
+version. It overwrites the days it reads again but removes none, so a cost could stay on two neighbouring days; to
+avoid that, delete what it will read again before starting it (its next scan writes it back), on the plugin's database:
+
+```sql
+DELETE FROM spend_cost_daily WHERE usage_date >= LEAST(date_trunc('month', now())::date, current_date - 29);
+```
+
+`29` is `growthDetection.baselineDays` + 1.
 
 ### Going live, and upgrading to gcp-core 0.2.0
 

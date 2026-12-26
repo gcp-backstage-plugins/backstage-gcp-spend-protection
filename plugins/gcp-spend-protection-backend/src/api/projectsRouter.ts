@@ -25,6 +25,8 @@ import {
   gcpSpendProjectConfigurePermission,
   gcpSpendProjectReadPermission,
   MAX_ALERT_CHANNELS,
+  addDays,
+  billingDay,
   monthProgress,
   notificationChannelId,
   PacingConfig,
@@ -169,7 +171,7 @@ export interface ProjectSummary {
   effectiveThreshold: number | null;
   thresholdIsDefault: boolean;
   hardCapMarginPct: number | null;
-  /** The last 30 complete days (UTC), zero-filled, oldest first. */
+  /** The last 30 complete billing days (US Pacific time), zero-filled, oldest first. */
   dailySpend: Array<{ date: string; netCost: number }>;
   topServices: Array<{
     serviceId: string;
@@ -290,8 +292,6 @@ const recipientsOf = (c: AlertContacts | undefined) => ({
 });
 
 const SEVERITY_RANK = { INFO: 1, WARNING: 2, CRITICAL: 3 } as const;
-
-const DAY = 86_400_000;
 
 const RECIPIENT_REFUSALS = {
   invalid_address: 'is not an e-mail address',
@@ -534,9 +534,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
     const now = deps.now();
     const progress = monthProgress(now);
     const from = `${progress.periodKey}-01`;
-    const to = new Date(Math.floor(now.getTime() / DAY) * DAY)
-      .toISOString()
-      .slice(0, 10);
+    const to = billingDay(now);
     const ids = list.map(p => p.projectId);
     const policies = new Map(
       (ids.length ? await deps.store.listPolicies(ids) : []).map(p => [
@@ -550,8 +548,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
           status: ['OPEN', 'ACKNOWLEDGED'],
         })
       : [];
-    const todayMs = Math.floor(now.getTime() / DAY) * DAY;
-    const sparkFrom = new Date(todayMs - 30 * DAY).toISOString().slice(0, 10);
+    const sparkFrom = addDays(to, -30);
     const top = ids.length ? await deps.store.topServices(ids) : {};
     const syncs = new Map(
       (ids.length ? await deps.outbox.budgetSyncStates(ids) : []).map(b => [
@@ -600,9 +597,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         byDate.set(d.usageDate, (byDate.get(d.usageDate) ?? 0) + d.netCost);
       }
       const dailySpend = Array.from({ length: 30 }, (_, i) => {
-        const date = new Date(todayMs - (30 - i) * DAY)
-          .toISOString()
-          .slice(0, 10);
+        const date = addDays(sparkFrom, i);
         return { date, netCost: byDate.get(date) ?? 0 };
       });
       const projectAlerts = open.filter(a => a.projectId === p.projectId);
@@ -884,10 +879,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
     guarded(req, res, async () => {
       const { projects } = await scope(req);
       const projectId = req.params.projectId;
-      if (
-        !projects.some(p => p.projectId === projectId) ||
-        !deps.enforcement
-      ) {
+      if (!projects.some(p => p.projectId === projectId) || !deps.enforcement) {
         sendError(res, 404, 'NOT_FOUND', 'project not found');
         return;
       }
@@ -972,7 +964,9 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
       });
       if (!outcome.ok && outcome.reason === 'pending') {
         // Accepted: under way at Google, followed by the plugin until it ends.
-        res.status(202).json({ projectId, cap: { status: 'lift_unconfirmed' } });
+        res
+          .status(202)
+          .json({ projectId, cap: { status: 'lift_unconfirmed' } });
         return;
       }
       if (!outcome.ok) {

@@ -49,14 +49,14 @@ describe('buildCostQueries', () => {
 
   it('reads daily slices from the earlier of the month start and the baseline window (+1 day)', () => {
     // 2026-11-20 minus 29 days = 2026-10-22, earlier than 2026-11-01
-    expect(q.daily.params).toEqual({ from: new Date('2026-10-22T00:00:00Z') });
+    expect(q.daily.params).toEqual({ from: new Date('2026-10-22T07:00:00Z') });
     const early = buildCostQueries({
       table: 'billing-project.ds.t1',
       now: new Date('2026-11-20T00:00:00Z'),
       baselineDays: 7,
     });
     expect(early.daily.params).toEqual({
-      from: new Date('2026-11-01T00:00:00Z'),
+      from: new Date('2026-11-01T07:00:00Z'),
     });
   });
 
@@ -112,7 +112,7 @@ describe('buildCostQueries: top services', () => {
     );
     expect(q.services.sql).toContain('WHERE service_rank <= 3');
     expect(q.services.params).toEqual({
-      from: new Date('2026-11-01T00:00:00Z'),
+      from: new Date('2026-11-01T07:00:00Z'),
     });
     expect(q.services).toMatchObject({
       maxRows: 100_001,
@@ -127,9 +127,9 @@ describe('the month of a cap', () => {
   const now = new Date('2026-12-01T03:00:00Z');
 
   it('sums the spend a cap decides on from midnight Pacific time', () => {
-    expect(
-      buildEnforcementQueries({ table, now }).monthToDate.params,
-    ).toEqual({ from: new Date('2026-11-01T07:00:00Z') });
+    expect(buildEnforcementQueries({ table, now }).monthToDate.params).toEqual({
+      from: new Date('2026-11-01T07:00:00Z'),
+    });
     expect(
       buildGrossServiceQuery({ table, now, services: ['AEFD-7695-64FA'] })
         .params,
@@ -137,3 +137,28 @@ describe('the month of a cap', () => {
   });
 });
 
+describe('the days and the month of the costs', () => {
+  const table = 'demo-billing-project.billing.export_v1';
+
+  it.each([
+    ['2026-12-01T03:00:00Z', '2026-11-01T07:00:00Z'],
+    ['2026-12-01T08:00:00Z', '2026-12-01T08:00:00Z'],
+    ['2026-07-01T06:00:00Z', '2026-06-01T07:00:00Z'],
+  ])('at %s, month to date starts at %s', (now, from) => {
+    const q = buildCostQueries({ table, now: new Date(now), baselineDays: 1 });
+    expect(q.services.params).toEqual({ from: new Date(from) });
+  });
+
+  it("cuts a day at midnight Pacific time, as Google's reports do", () => {
+    const q = buildCostQueries({
+      table,
+      now: new Date('2026-11-20T03:00:00Z'),
+      baselineDays: 29,
+    });
+    expect(q.daily.sql).toContain(
+      "DATE(usage_start_time, 'America/Los_Angeles')",
+    );
+    // 03:00 UTC on the 20th is the 19th there: 30 days before it, from its midnight.
+    expect(q.daily.params).toEqual({ from: new Date('2026-10-20T07:00:00Z') });
+  });
+});

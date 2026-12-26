@@ -37,3 +37,7 @@ All engines live in `-common/src/engine`, take the clock as an argument and do n
 ## Consequences
 
 The new keys are optional with defaults, so the spec's example configuration stays valid.
+
+**Note, 2026-12-25 (#130).** The code counts the month and the days as Cloud Billing does, from midnight US Pacific
+time, not in UTC as the Pacing bullet above says. The rule is proposed in `docs/DECISIONS.md`
+(`engines.billing-month`) and awaits the operator.

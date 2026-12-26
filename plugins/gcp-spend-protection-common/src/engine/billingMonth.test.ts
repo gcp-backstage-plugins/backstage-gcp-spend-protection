@@ -1,4 +1,9 @@
-import { billingMonth, billingMonthStart } from './billingMonth';
+import {
+  billingMonth,
+  billingMonthStart,
+  billingDay,
+  billingDayStart,
+} from './billingMonth';
 import { planCap } from './enforcement';
 
 describe('the billing month (midnight US Pacific time)', () => {
@@ -58,5 +63,28 @@ describe('the billing month (midnight US Pacific time)', () => {
     });
     // Lifted before the month started: a new cap. In it: held.
     expect(plan.action).toBe(action === 'create' ? 'none' : 'create');
+  });
+});
+
+describe('billing days', () => {
+  it.each([
+    ['2026-12-01T07:59:59Z', '2026-11-30'],
+    ['2026-12-01T08:00:00Z', '2026-12-01'],
+    ['2026-07-01T06:59:59Z', '2026-06-30'],
+    ['2026-07-01T07:00:00Z', '2026-07-01'],
+  ])('%s is in %s', (instant, day) => {
+    expect(billingDay(new Date(instant))).toBe(day);
+  });
+
+  it.each([
+    ['2026-12-01', '2026-12-01T08:00:00Z'],
+    ['2026-07-01', '2026-07-01T07:00:00Z'],
+    // The days the clocks change: they still start in the offset of the evening before.
+    ['2026-03-08', '2026-03-08T08:00:00Z'],
+    ['2026-03-09', '2026-03-09T07:00:00Z'],
+    ['2026-11-01', '2026-11-01T07:00:00Z'],
+    ['2026-11-02', '2026-11-02T08:00:00Z'],
+  ])('%s starts at %s', (day, instant) => {
+    expect(billingDayStart(day)).toEqual(new Date(instant));
   });
 });

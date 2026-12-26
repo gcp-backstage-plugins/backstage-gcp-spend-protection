@@ -54,6 +54,8 @@ describeWithPostgres('the hard cap in the budget file', () => {
     mode?: string;
     environment?: string;
     simulated?: boolean;
+    /** gcp-core's shadow mode: the plugin previews the change request. */
+    coreShadow?: boolean;
     /** `gitops.writeHardCap`; on in these tests unless said otherwise. */
     write?: boolean | 'absent';
     dev?: object;
@@ -94,6 +96,34 @@ describeWithPostgres('the hard cap in the budget file', () => {
         return { status, ok: status < 300, text: async () => text };
       },
     });
+    /** What the provider was asked: by the preview of shadow mode, and live. */
+    const asked: Array<{
+      title: string;
+      description: string;
+      content: string;
+    }> = [];
+    const note = (r: Parameters<typeof gitops.openChangeRequest>[0]) => {
+      asked.push({
+        title: r.title,
+        description: r.description,
+        content: JSON.stringify(r.mutations),
+      });
+    };
+    // gcp-core's provider cannot be assigned to: a layer over it.
+    const provider: typeof gitops = Object.create(gitops, {
+      openChangeRequest: {
+        value: async (r: Parameters<typeof gitops.openChangeRequest>[0]) => {
+          note(r);
+          return gitops.openChangeRequest(r);
+        },
+      },
+      previewChangeRequest: {
+        value: async (r: Parameters<typeof gitops.openChangeRequest>[0]) => {
+          note(r);
+          return { status: 'ready', files: [], notChecked: ['write_access'] };
+        },
+      },
+    });
     const { server } = await startTestBackend({
       features: [
         gcpSpendProtectionPlugin,
@@ -105,7 +135,7 @@ describeWithPostgres('the hard cap in the budget file', () => {
           factory({ config }) {
             const core = createGcpCoreService({ config, logger });
             return Object.create(core, {
-              gitops: { value: gitops },
+              gitops: { value: provider },
               projects: {
                 value: createSimulatedProjectAccessResolver({
                   everyoneReads: false,
@@ -137,7 +167,7 @@ describeWithPostgres('the hard cap in the budget file', () => {
                 value: {
                   ...core.settings,
                   clientsMode: options.simulated ? 'simulated' : 'google',
-                  shadowMode: false,
+                  shadowMode: options.coreShadow ?? false,
                   gitopsProvider: 'gitlab',
                 },
               },
@@ -229,7 +259,7 @@ describeWithPostgres('the hard cap in the budget file', () => {
         status: string;
         last_error: string | null;
       };
-    return { run, save, proposed, requests, now, status, logger };
+    return { run, save, proposed, requests, now, status, logger, asked };
   }
 
   const PLAIN = buildBudgetFile({
@@ -481,18 +511,31 @@ describeWithPostgres('the hard cap in the budget file', () => {
     expect(description).toContain('nothing enforces it');
   });
 
-  it('records that nothing would act on a cap saved in shadow mode', async () => {
-    const { run, save, requests } = await start({ mode: 'shadow' });
-    await save();
-    await run();
-    expect(requests).toEqual([]);
-    const rows = await knex('spend_audit_log').where({
-      action: 'budget.sync',
-      target: PROJECT,
-    });
-    expect(JSON.stringify(rows.at(-1))).toContain('provider');
-    expect(JSON.stringify(rows.at(-1))).toMatch(/provider\\*":\\* ?\\*"none/);
-  });
+  it.each([
+    ['on', true, 'active'],
+    ['off', false, 'active'],
+    ['on', true, 'shadow'],
+  ])(
+    'previews in shadow mode the words of the live change request (switch %s, plugin %s)',
+    async (_n, write, mode) => {
+      const preview = await start({ write, mode, coreShadow: true });
+      await preview.save();
+      await preview.run();
+      expect(preview.requests).toEqual([]);
+      const row = await knex('spend_audit_log')
+        .where({ action: 'budget.sync', target: PROJECT })
+        .orderBy('id', 'desc')
+        .first();
+      await knex('spend_budget_sync').del();
+      const live = await start({ write });
+      await live.save();
+      await live.run();
+      expect(preview.asked).toHaveLength(1);
+      expect(preview.asked[0]).toEqual(live.asked[0]);
+      expect(live.asked[0].description.includes('Hard cap asked')).toBe(write);
+      expect(JSON.stringify(row).includes('webhook')).toBe(write);
+    },
+  );
 
   it('writes no cap for a soft budget that kept a margin', async () => {
     const { run, save, proposed } = await start();

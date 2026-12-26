@@ -6,7 +6,12 @@
  * Net cost = cost + sum of credit amounts, as in the official example queries (credits are shown as negative
  * amounts there). The table name comes from configuration only and is validated: identifiers cannot be bound.
  */
-import { billingMonthStart } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import {
+  addDays,
+  billingDay,
+  billingDayStart,
+  billingMonthStart,
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import type { BigQueryQuery } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 
 const TABLE =
@@ -20,7 +25,6 @@ export function quoteTable(name: string): string {
 const NET_COST =
   'SUM(cost) + SUM(IFNULL((SELECT SUM(c.amount) FROM UNNEST(credits) AS c), 0))';
 const HOUR = 3_600_000;
-const DAY = 24 * HOUR;
 
 /**
  * Rows a scan query may return. Each query asks the reader for one row more (`maxRows`), so a result at the limit is
@@ -48,14 +52,13 @@ export function buildCostQueries(options: {
 }): CostQueries {
   const table = quoteTable(options.table);
   const nowMs = options.now.getTime();
-  const today = Math.floor(nowMs / DAY) * DAY;
-  const monthStart = Date.UTC(
-    options.now.getUTCFullYear(),
-    options.now.getUTCMonth(),
-    1,
+  const monthStart = billingMonthStart(options.now);
+  // Whole billing days: the baseline window and the day before it, or the month to date.
+  const baselineStart = billingDayStart(
+    addDays(billingDay(options.now), -(options.baselineDays + 1)),
   );
   const dailyFrom = new Date(
-    Math.min(monthStart, today - (options.baselineDays + 1) * DAY),
+    Math.min(monthStart.getTime(), baselineStart.getTime()),
   );
   const hourlyFrom = new Date(Math.floor(nowMs / HOUR) * HOUR - 72 * HOUR);
   const common = {
@@ -71,7 +74,7 @@ export function buildCostQueries(options: {
   return {
     daily: {
       ...common,
-      sql: `SELECT project.id AS project_id, FORMAT_DATE('%F', DATE(usage_start_time)) AS usage_date, ${NET_COST} AS net_cost
+      sql: `SELECT project.id AS project_id, FORMAT_DATE('%F', DATE(usage_start_time, 'America/Los_Angeles')) AS usage_date, ${NET_COST} AS net_cost
 FROM ${table}
 WHERE usage_start_time >= @from AND project.id IS NOT NULL
 GROUP BY project_id, usage_date`,
@@ -96,7 +99,7 @@ GROUP BY project_id, hour_start`,
   )
 )
 WHERE service_rank <= 3`,
-      params: { from: new Date(monthStart) },
+      params: { from: monthStart },
     },
     freshness: {
       ...common,
@@ -126,7 +129,7 @@ export function buildEnforcementQueries(options: {
 FROM ${quoteTable(options.table)}
 WHERE usage_start_time >= @from AND project.id IS NOT NULL
 GROUP BY project_id`,
-      // The billing month, as a cap counts it; the page and pacing still use the UTC month.
+      // The billing month, as a cap counts it.
       params: { from: billingMonthStart(options.now) },
     },
   };

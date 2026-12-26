@@ -331,3 +331,28 @@ describe('parseBudgetNotification and budgetNotificationToSignals', () => {
     ).toEqual([]);
   });
 });
+
+describe('the period of a budget notification (#130)', () => {
+  // `costIntervalStart` is the start of the budget's month: midnight Pacific, or 00:00 UTC in Google's own example.
+  it.each([
+    ['2026-12-01T08:00:00Z', '2026-12'],
+    ['2026-07-01T07:00:00Z', '2026-07'],
+    ['2026-12-01T00:00:00Z', '2026-12'],
+  ])('a period starting %s is the month %s', (costIntervalStart, period) => {
+    const [signal] = budgetNotificationToSignals(
+      {
+        budgetId: 'b',
+        billingAccountId: 'a',
+        budgetDisplayName: 'x',
+        costAmount: 1,
+        costIntervalStart,
+        budgetAmount: 10,
+        currencyCode: 'EUR',
+        alertThresholdExceeded: 0.5,
+      } as Parameters<typeof budgetNotificationToSignals>[0],
+      'demo-project-001',
+      new Date(costIntervalStart),
+    );
+    expect(signal.periodKey).toBe(period);
+  });
+});
