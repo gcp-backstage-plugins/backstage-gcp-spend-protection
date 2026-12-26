@@ -309,7 +309,7 @@ describeWithPostgres('the hard cap in the budget file', () => {
     expect(description).toContain('Hard cap asked: 600 EUR');
     expect(description).toContain('webhook');
     expect(description).toContain(
-      'merging or refusing it does not change the cap',
+      'takes effect when this change request is merged',
     );
   });
 

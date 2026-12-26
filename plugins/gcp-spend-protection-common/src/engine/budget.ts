@@ -364,7 +364,7 @@ export interface BudgetFileCap {
 }
 
 const CAP_NOTE =
-  'Not enforced by this file, which says the cap as configured when this file was written. The plugin acts, and its page says whether the cap is enforced now.';
+  'Not enforced by this file, which says the cap as configured when this file was written. The plugin acts on it once this file is merged, and its page says whether the cap is enforced now.';
 const NO_CAP_NOTE =
   'Nothing enforces this cap as configured when this file was written.';
 

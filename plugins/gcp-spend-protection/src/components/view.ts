@@ -47,6 +47,40 @@ export function splitLinks(
     .filter(part => part.text);
 }
 
+const CHANGE_BADGE = {
+  waiting: 'waits for merge',
+  refused: 'not applied',
+  differs: 'file differs',
+} as const;
+
+/** What the page says of a saved cap that is not in force; null when the saved one is (#96). */
+export function capChangeText(
+  p: ProjectSpend,
+  currency: string | null,
+): string | null {
+  const change = p.capChange;
+  if (!change) return null;
+  const { capMode, capAmount } = change.inForce;
+  const held =
+    capMode === 'HARD' && capAmount !== null
+      ? `a hard cap of ${formatMoney(capAmount, currency)}`
+      : 'no hard cap';
+  if (change.state === 'refused') {
+    return `Not applied: the change request was closed without a merge. The cap stays: ${held}.`;
+  }
+  if (change.state === 'differs') {
+    return `The budget file differs from what was saved (${change.detail}). The cap stays: ${held}.`;
+  }
+  let waits = 'Waits for a merge: its change request is not opened yet.';
+  if (change.changeRequestUrl) {
+    waits = 'Waits for the merge of the change request.';
+  } else if (change.earlierRequestUrl) {
+    waits =
+      'Waits for a merge: proposed once the open change request is merged or closed.';
+  }
+  return `${waits} Until then: ${held}.`;
+}
+
 /**
  * Cap badge text: `Soft`, `Hard +N%`, `None`. A hard cap reads as active only when the backend says it is enforced:
  * otherwise `(shadow)` or `(not enforced)` (SUITE §5).
@@ -55,6 +89,8 @@ export function capBadge(p: ProjectSpend, shadowMode: boolean): string {
   if (!p.policy) return 'None';
   const hard = p.policy.capMode === 'HARD';
   const label = hard ? `Hard +${p.hardCapMarginPct ?? 0}%` : 'Soft';
+  // Saved, and not what is in force: never read as in force.
+  if (p.capChange) return `${label} (${CHANGE_BADGE[p.capChange.state]})`;
   if (hard && p.hardCap?.enforced) return label;
   if (shadowMode) return `${label} (shadow)`;
   return hard ? `${label} (not enforced)` : label;
@@ -100,6 +136,7 @@ const NOT_ENFORCED: Record<string, string> = {
   not_allowed: 'the project is not in the list of projects that may be capped',
   excluded: 'the project is excluded from caps by a label',
   not_armed: 'the Google spend caps of this project are not set up yet',
+  waits_for_merge: 'it waits for the merge of its change request',
   by_hand:
     'a Google spend cap was changed or removed outside this page; save again to set it up',
 };

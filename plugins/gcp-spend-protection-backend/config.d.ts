@@ -53,7 +53,8 @@ export interface Config {
       baseBranch?: string;
       /**
        * Write a project's hard cap in its budget file, as information. Default false. Copy the new
-       * `budget-file.schema.json` into the budgets repository first: the previous one refuses the fields.
+       * `budget-file.schema.json` into the budgets repository first: the previous one refuses the fields. With it on,
+       * a hard cap takes effect when the change request of its file is merged.
        */
       writeHardCap?: boolean;
     };

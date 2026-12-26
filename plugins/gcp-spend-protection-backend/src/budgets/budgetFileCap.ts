@@ -99,7 +99,9 @@ export function capWords(
   amount: number,
   currency: string,
 ): string {
-  if (!cap) return 'No hard cap: a soft budget.';
+  if (!cap) {
+    return 'No hard cap: a soft budget. A hard cap in force stays until this change request is merged.';
+  }
   // Google arms its own rounding, never below what was asked.
   const exact = Math.round(amount * (100 + cap.marginPct)) / 100;
   const at =
@@ -109,5 +111,5 @@ export function capWords(
   const asked = `Hard cap asked: ${at} ${currency} (the budget + ${cap.marginPct} %).`;
   return `${asked} ${whoActs(
     cap.provider,
-  )} The cap is set in the plugin, not by this change: merging or refusing it does not change the cap.`;
+  )} The cap takes effect when this change request is merged; closed without a merge, the cap in force before stays. A lift needs no merge.`;
 }

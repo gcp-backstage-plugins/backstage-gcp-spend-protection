@@ -15,6 +15,7 @@ import {
   DialogFooter,
   DialogHeader,
   Flex,
+  Link,
   Select,
   Text,
   TextAreaField,
@@ -32,6 +33,8 @@ import {
   formatMoney,
   guardrailMessage,
   hardCapImpact,
+  capChangeText,
+  safeHref,
   notEnforcedWarning,
   pausedAtOnce,
 } from './view';
@@ -131,6 +134,9 @@ export function PolicyDrawer(props: {
     : undefined;
   const currency = project.policy?.currency ?? settings.currency;
   const money = (v: number) => formatMoney(v, currency);
+  const requestLink = safeHref(
+    project.capChange?.changeRequestUrl ?? project.capChange?.earlierRequestUrl,
+  );
 
   const [threshold, setThreshold] = useState(
     String(
@@ -368,6 +374,19 @@ export function PolicyDrawer(props: {
               </Button>
             </Flex>
           )}
+          {project.capChange && (
+            <Flex direction="column" gap="1">
+              <Alert
+                status="warning"
+                title={capChangeText(project, currency) ?? ''}
+              />
+              {requestLink && (
+                <Link href={requestLink} target="_blank">
+                  Open the change request
+                </Link>
+              )}
+            </Flex>
+          )}
           {project.cap?.note && (
             <Alert status="warning" title={project.cap.note} />
           )}
@@ -505,6 +524,9 @@ export function PolicyDrawer(props: {
                       settings.enforcementProblems?.length
                         ? `Wrong: ${settings.enforcementProblems.join(', ')}.`
                         : '',
+                      settings.capAppliesOn === 'merge'
+                        ? 'A hard cap takes effect when the change request is merged. A lift is immediate.'
+                        : 'A hard cap applies as soon as it is saved.',
                       hardCapImpact(
                         settings.enforcementProvider,
                         money(hardCapAmount(amount || 0, marginPct || 0)),

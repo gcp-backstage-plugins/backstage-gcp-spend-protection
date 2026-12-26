@@ -52,7 +52,9 @@ import type {
 } from '../store/OutboxStore';
 import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
 import { errorSummary } from '../util/errorSummary';
+import { capSettingOf } from '../store/CapGateStore';
 import { capWords } from './budgetFileCap';
+import type { CapMerge } from './capMerge';
 import type { InventoryProject } from '../enforcement/nativeSpendCap';
 import { shadowWriteKeepingWrites } from '../util/shadowWriteKeepingWrites';
 import {
@@ -156,6 +158,8 @@ export interface BudgetSyncDeps {
   >;
   logger: LoggerService;
   now: () => Date;
+  /** Present when a hard cap waits for the merge of the budget file (#96). */
+  capMerge?: CapMerge;
   /** FinOps is mailed when an amount was changed outside Backstage. */
   notifications?: NotificationProvider;
 }
@@ -268,6 +272,16 @@ export async function runBudgetSync(
           `${BUDGET_SYNC_JOB}: ${row.projectId} failed: ${outcome.error}`,
         );
       } else counts.waiting++;
+    }
+    if (run.capMerge && !shadow) {
+      // A project with a request open is settled by that request.
+      const settled = (await deps.store.listPolicies()).map(p => p.projectId);
+      const open = new Set(
+        (await deps.outbox.budgetSyncStates(settled))
+          .filter(s => s.status !== 'SYNCED')
+          .map(s => s.projectId),
+      );
+      await run.capMerge.recheck(settled.filter(id => !open.has(id)));
     }
     await mailWaits(run);
     const { removed: channelsRemoved, kept: channelsKept } =
@@ -1551,6 +1565,12 @@ async function syncGitOps(
         ? row.changeRequestFor.getTime() === row.requestedAt.getTime()
         : row.status === 'AWAITING_MERGE';
       const state = await deps.gitops.getChangeRequestState(row.changeRequest);
+      // Whatever was saved since: what this request carried is settled by it.
+      if (state === 'merged') {
+        await deps.capMerge?.merged(target.projectId, row.changeRequest.url);
+      } else if (state === 'closed') {
+        await deps.capMerge?.closed(target.projectId, row.changeRequest.url);
+      }
       if (state === 'open') {
         if (ofLatestSave) {
           return { status: 'AWAITING_MERGE', changeRequest: row.changeRequest };
@@ -1692,9 +1712,15 @@ async function syncGitOps(
     }
     const opened = result.result;
     if (opened.status === 'opened' && opened.changeRequest) {
+      await deps.capMerge?.proposed(
+        target.projectId,
+        capSettingOf(policy),
+        opened.changeRequest.url,
+      );
       return { status: 'AWAITING_MERGE', changeRequest: opened.changeRequest };
     }
     if (opened.status === 'shadow_skip') return { status: 'SHADOW' };
+    await deps.capMerge?.unchanged(target.projectId, capSettingOf(policy));
     return { status: 'SYNCED' }; // no_change: the file already holds this budget
   } catch (e) {
     // Provider down or refused: the project fails in this run and is retried with a growing delay (issue #16).

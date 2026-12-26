@@ -43,6 +43,14 @@ export interface ProjectSpend {
   hardCapMarginPct: number | null;
   /** Hard cap policies only; absent from an older backend, read as not enforced. */
   hardCap?: HardCapStatus;
+  /** A saved cap that is not the one in force, or a budget file that differs (#96). */
+  capChange?: {
+    state: 'waiting' | 'refused' | 'differs';
+    changeRequestUrl?: string;
+    earlierRequestUrl?: string;
+    detail?: string;
+    inForce: { capMode: 'SOFT' | 'HARD'; capAmount: number | null };
+  };
   /** The cap in force, else this month's latest. */
   cap?: {
     status:
@@ -137,6 +145,8 @@ export interface HardCapStatus {
 export interface SpendSettings {
   shadowMode: boolean;
   mutationMode: 'api' | 'gitops';
+  /** `merge`: a saved hard cap waits for the merge of its change request; absent: applies when saved. */
+  capAppliesOn?: 'save' | 'merge';
   currency: string | null;
   enforcementProvider: string;
   /** Whether a hard cap is enforced on this installation; absent from an older backend, read as not. */
@@ -203,4 +213,3 @@ export interface CapPreview {
   /** Not everything could be listed. */
   partial: boolean;
 }
-

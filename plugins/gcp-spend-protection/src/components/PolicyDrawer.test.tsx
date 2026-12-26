@@ -788,12 +788,10 @@ describe('PolicyDrawer and the caps at Google (#25)', () => {
   });
 
   it('says when an immediate pause cannot be checked', () => {
-    renderDrawer(
-      fakeApi(),
-      project({ grossUnchecked: true }),
-      jest.fn(),
-      { ...settings, enforcementProvider: 'gcp-native-spend-cap' },
-    );
+    renderDrawer(fakeApi(), project({ grossUnchecked: true }), jest.fn(), {
+      ...settings,
+      enforcementProvider: 'gcp-native-spend-cap',
+    });
     choose('Cap mode', /hard/i);
     expect(screen.getByText(/cannot be checked/)).toBeInTheDocument();
   });
@@ -857,9 +855,7 @@ describe('PolicyDrawer and a workload stop (#24)', () => {
     jest.mocked(api.capPreview).mockRejectedValue(new Error('no'));
     renderDrawer(api, project(), jest.fn(), stop);
     choose('Cap mode', /hard/i);
-    expect(
-      await screen.findByText(/could not be checked/),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/could not be checked/)).toBeInTheDocument();
   });
 });
 
@@ -931,5 +927,46 @@ describe('PolicyDrawer: Google holds another amount (question 10)', () => {
   it('shows nothing of it otherwise', () => {
     renderDrawer(fakeApi(), project());
     expect(screen.queryByRole('button', { name: /put .* back/i })).toBeNull();
+  });
+
+  it.each([
+    [
+      'merge',
+      /A hard cap takes effect when the change request is merged\. A lift is immediate\./,
+    ],
+    ['save', /A hard cap applies as soon as it is saved\./],
+  ] as const)(
+    'says when a hard cap applies (%s)',
+    async (capAppliesOn, text) => {
+      renderDrawer(
+        fakeApi(),
+        project({
+          policy: { ...project().policy!, capMode: 'HARD' },
+          hardCapMarginPct: 20,
+        }),
+        jest.fn(),
+        { ...settings, capAppliesOn },
+      );
+      expect(await screen.findByText(text)).toBeInTheDocument();
+    },
+  );
+
+  it('says what a saved cap waits for, with the link', async () => {
+    renderDrawer(
+      fakeApi(),
+      project({
+        capChange: {
+          state: 'waiting',
+          changeRequestUrl: 'https://example.com/mr/1',
+          inForce: { capMode: 'SOFT', capAmount: null },
+        },
+      }),
+    );
+    expect(
+      await screen.findByText(/Waits for the merge of the change request/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('link', { name: 'Open the change request' }),
+    ).toHaveAttribute('href', 'https://example.com/mr/1');
   });
 });

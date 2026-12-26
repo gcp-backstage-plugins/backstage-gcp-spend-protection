@@ -105,6 +105,8 @@ export interface EnforcementDeps {
   environmentOf: (projectId: string) => Promise<string | undefined>;
   /** The Google spend caps (issue #25); absent in the unit tests of the other providers. */
   native?: NativeDeps;
+  /** What a cap mail adds when a newer setting waits for the merge of its budget file (#96). */
+  waiting?: (projectId: string) => Promise<string | undefined>;
   /** Tests only. */
   providerTimeoutMs?: number;
   /** Tests only: the wait between two tries of a late answer. */
@@ -286,11 +288,15 @@ function keptState(
 }
 
 async function tellFinOps(
-  deps: Pick<EnforcementDeps, 'notifications' | 'recipients' | 'logger'>,
+  deps: Pick<
+    EnforcementDeps,
+    'notifications' | 'recipients' | 'logger' | 'waiting'
+  >,
   cap: Cap,
   actions: string[] = [],
 ) {
   if (!deps.recipients.length) return;
+  const waits = await deps.waiting?.(cap.projectId).catch(() => undefined);
   const state = cap.liftRequestedAt && cap.status !== 'lifted';
   // A lift that says what a person has to do speaks for itself.
   const what = {
@@ -315,7 +321,7 @@ async function tellFinOps(
       }.${actions
         .slice(0, 20)
         .map(a => `\n${redactText(a)}`)
-        .join('')}`,
+        .join('')}${waits ? `\n${waits}` : ''}`,
       topic: 'spend.cap',
       severity: 'normal',
     });

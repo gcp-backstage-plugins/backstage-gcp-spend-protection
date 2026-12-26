@@ -1,5 +1,6 @@
 import {
   capBadge,
+  capChangeText,
   capState,
   filterProjects,
   formatMoney,
@@ -235,5 +236,56 @@ describe('splitLinks (#104)', () => {
     expect(splitLinks(`no link ${script}`)).toEqual([
       { text: `no link ${script}` },
     ]);
+  });
+});
+
+describe('a cap that waits for the merge of the budget file (#96)', () => {
+  const hard: ProjectSpend = {
+    ...base,
+    policy: { ...base.policy!, capMode: 'HARD' },
+    hardCapMarginPct: 20,
+    hardCap: { enforced: true },
+  };
+  const held = { capMode: 'HARD' as const, capAmount: 120 };
+  const none = { capMode: 'SOFT' as const, capAmount: null };
+
+  it.each([
+    [
+      { state: 'waiting' as const, inForce: held },
+      'Hard +20% (waits for merge)',
+    ],
+    [{ state: 'refused' as const, inForce: none }, 'Hard +20% (not applied)'],
+    [{ state: 'differs' as const, inForce: held }, 'Hard +20% (file differs)'],
+  ])('never reads as in force: %o', (capChange, badge) => {
+    expect(capBadge({ ...hard, capChange }, false)).toBe(badge);
+  });
+
+  it.each([
+    [
+      { state: 'waiting' as const, changeRequestUrl: 'u', inForce: held },
+      'Waits for the merge of the change request. Until then: a hard cap of €120.00.',
+    ],
+    [
+      { state: 'waiting' as const, earlierRequestUrl: 'u', inForce: none },
+      'Waits for a merge: proposed once the open change request is merged or closed. Until then: no hard cap.',
+    ],
+    [
+      { state: 'waiting' as const, inForce: none },
+      'Waits for a merge: its change request is not opened yet. Until then: no hard cap.',
+    ],
+    [
+      { state: 'refused' as const, inForce: held },
+      'Not applied: the change request was closed without a merge. The cap stays: a hard cap of €120.00.',
+    ],
+    [
+      { state: 'differs' as const, detail: 'D', inForce: held },
+      'The budget file differs from what was saved (D). The cap stays: a hard cap of €120.00.',
+    ],
+  ])('says %o', (capChange, text) => {
+    expect(capChangeText({ ...hard, capChange }, 'EUR')).toBe(text);
+  });
+
+  it('says nothing without a change', () => {
+    expect(capChangeText(hard, 'EUR')).toBeNull();
   });
 });

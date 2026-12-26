@@ -46,6 +46,7 @@ gcpSpendProtection:
     pathTemplate: 'gcp-spend-budgets/{projectId}.json' # must contain {projectId}
     # baseBranch: main # default: the repository's default branch
     # writeHardCap: false # copy the new budget-file.schema.json into the budgets repository BEFORE turning it on
+    # With it on, a hard cap takes effect when its change request is merged; a lift needs no merge.
     # A hard cap is written in the file as information (capMode, hardCapMarginPct, capEnforcement): the plugin
     # enforces it, never your IaC (HOW_TO_INTEGRATE.md > The hard cap in the budget file).
 
