@@ -698,6 +698,53 @@ describeWithPostgres(
       expect((await t.settings()).capAppliesOn).toBe('merge');
     });
 
+    it('never waits for a soft budget, nor for the same values saved again', async () => {
+      const t = await start();
+      expect((await t.save('SOFT', 500)).waitsForMerge).toBeUndefined();
+      expect((await t.save('SOFT', 900)).waitsForMerge).toBeUndefined();
+      expect((await t.view()).capChange).toBeUndefined();
+      const hard = await inForce();
+      expect((await hard.save()).waitsForMerge).toBeUndefined();
+      expect((await hard.view()).capChange).toBeUndefined();
+    });
+
+    it('keeps the cap when the merged file still holds one that was turned off', async () => {
+      const t = await inForce();
+      await t.save('SOFT');
+      await t.sync();
+      t.forge.merge(1, { capMode: 'HARD', hardCapMarginPct: 20 });
+      await t.sync();
+      expect((await t.view()).capChange).toMatchObject({
+        state: 'differs',
+        inForce: { capMode: 'HARD', capAmount: 600 },
+      });
+    });
+
+    it('applies nothing on the merge of a request that is not the recorded one', async () => {
+      const t = await start(createForge(), { net: 900 });
+      await t.save();
+      await t.sync();
+      const [row] = await knex('spend_cap_gate');
+      const proposed = JSON.parse(row.proposed_json);
+      await knex('spend_cap_gate').update({
+        proposed_json: JSON.stringify({
+          ...proposed,
+          url: 'https://x.test/mr/9',
+        }),
+      });
+      t.forge.merge();
+      await t.sync();
+      await t.enforce();
+      expect(t.caps).toEqual([]);
+    });
+
+    it('tells the saved cap in shadow mode, whatever waits for live', async () => {
+      const t = await inForce();
+      await t.save('SOFT');
+      const shadow = await start(t.forge, { mode: 'shadow' });
+      expect((await shadow.view()).hardCap).toBeUndefined();
+    });
+
     it('caps nothing for a project removed from the inventory', async () => {
       const t = await inForce();
       t.now.gone = true;
