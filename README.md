@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>A Backstage plugin that lets project owners govern their own Google Cloud spend, and catches runaway costs in hours, not at month end.</strong><br>
-  <sub>pacing alerts · growth detector · self-service budgets · reversible spend caps (planned)</sub>
+  <sub>pacing alerts · growth detector · self-service budgets · reversible spend caps</sub>
 </p>
 
 <p align="center"><sub>license <a href="LICENSE">Apache-2.0</a></sub></p>
@@ -35,6 +35,42 @@ guardrails. A **reversible hard cap** with a safety margin calls your webhook or
 lifted, arms Google spend caps per service, or stops VMs and Cloud Run services and restores them. Shadow mode by
 default. Status:
 **pre-alpha** (see [Progress](#progress)).
+
+## Install
+
+**Needs** Backstage 1.58 (1.57 with one more line), PostgreSQL, Yarn 4 and Node `^24.15.0 || ^26.13.0`. The packages
+come from GitHub (nothing is on npm yet), pinned to one commit, the one recommended today:
+
+```text
+RECOMMENDED-COMMIT-NOT-SET-YET
+```
+
+It is the `<sha>` of [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github); the whole playbook is
+[HOW_TO_INTEGRATE.md](HOW_TO_INTEGRATE.md). Spend Protection pins gcp-core `a09edd3`, and an application holds one
+gcp-core: with other plugins of the suite, read step 1 of that section.
+
+**Not tried on a real billing account.** Start in simulation (`mode: shadow`, the default, and gcp-core's simulated
+clients): nothing is written and nothing is stopped. Then use a test project before any project that matters. What to
+grant, only for what you switch on: [docs/iam-permissions.md](docs/iam-permissions.md), with a Terraform example in
+[`templates/terraform`](templates/terraform/).
+
+## What's new
+
+- **2026-12-26**: a month starts and a day is cut at midnight US Pacific time, as Google bills; read before you upgrade
+  ([#134](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/134)).
+- **2026-12-26**: a hard cap can stop VMs and Cloud Run services and restore them, on the projects you allow
+  ([#129](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/129)).
+- **2026-12-26**: in `gitops` mode, a shadow run tests the token and the budget file with reads only
+  ([#137](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/137)).
+- **2026-12-26**: the budget file can carry the hard cap, off until you set `gitops.writeHardCap`
+  ([#141](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/141)).
+- **2026-12-25**: hard caps through your webhook, or Google spend caps per service
+  ([#122](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/122),
+  [#128](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/128)).
+- **2026-12-25**: a hand-made budget gets the plugin's next to it, and an amount changed in Google is kept and shown
+  ([#127](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/127)).
+
+All changes and what to do when you upgrade: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it changes, concretely
 
@@ -124,8 +160,7 @@ request is pending (ADR 0007, #40).
 
 ## Quick start
 
-To try the plugin in a Backstage app before it is on npm, install it from GitHub:
-[HOW_TO_INTEGRATE.md › Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github).
+To install the plugin in your Backstage, see [Install](#install).
 
 To work on the plugin itself: Node `^24.15.0 || ^26.13.0`, a PostgreSQL 16 for the database tests. Yarn is committed in
 `.yarn/releases`.
@@ -137,9 +172,6 @@ yarn install --immutable
 yarn tsc && yarn lint && yarn test && yarn build
 bash scripts/local-check.sh   # everything CI runs, with a summary
 ```
-
-To install the plugin in your Backstage, follow [HOW_TO_INTEGRATE.md](HOW_TO_INTEGRATE.md) (packages not published
-yet).
 
 ## Configuration
 
@@ -155,6 +187,7 @@ What is in the repository today (the plan is [docs/LOTS.md](docs/LOTS.md)).
 <!-- readme:begin sitemap -->
 ```text
 README.md           — this page
+CHANGELOG.md        — what changed, for adopters, and what to do when you upgrade
 AGENTS.md           — rules for coding agents, including those integrating the plugin
 HOW_TO_INTEGRATE.md — the adopter playbook, for humans and agents: inspect, configure, wire, verify, report upstream
 CLAUDE.md           — entry point for Claude Code: imports AGENTS.md and the Belayline essentials
