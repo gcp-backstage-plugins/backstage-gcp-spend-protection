@@ -185,6 +185,8 @@ export interface ProjectSummary {
     description: string | null;
     netCost: number;
   }>;
+  /** While a cap holds: whether the caller may lift it. */
+  lift?: { allowed: boolean };
   budgetSync: {
     status: string;
     lastError: string | null;
@@ -230,6 +232,8 @@ const liftBodySchema = z
   .object({
     /** FinOps: record the cap as lifted without calling the provider (restored by hand). */
     release: z.boolean().optional(),
+    /** Why, as the page asks it; recorded in the audit log. */
+    reason: z.string().trim().min(1).max(500).optional(),
   })
   .strict();
 
@@ -578,6 +582,24 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         : []
       ).map(c => [c.projectId, c]),
     );
+    /** While a cap holds or may hold the project: whether this caller may lift it (#149). */
+    const liftOffer = async (
+      p: ScopedGcpProject,
+      view: ProjectCapView | undefined,
+    ) => {
+      const status = view?.cap?.status;
+      const holds =
+        status === 'applying' ||
+        status === 'enforced' ||
+        status === 'unknown' ||
+        status === 'lift_unconfirmed';
+      if (!holds || !deps.enforcement) return {};
+      const allowed =
+        isAdmin ||
+        (readsAddresses(p) &&
+          (await deps.enforcement.ownerMayLift(p.projectId)));
+      return { lift: { allowed } };
+    };
     const capViews = await deps.enforcement?.projects(
       [...policies.values()],
       list.map(p => ({
@@ -666,6 +688,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         dailySpend,
         topServices: top[p.projectId] ?? [],
         ...capViews?.get(p.projectId),
+        ...(await liftOffer(p, capViews?.get(p.projectId))),
         ...(policy?.googleAmount && !policy.amountToWrite
           ? {
               budgetDifference: {
@@ -963,6 +986,18 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
           'gcp.spend.admin.manage is required to release a cap',
         );
         return;
+      }
+      if (body.data.reason) {
+        const { reason } = body.data;
+        await deps.writes(tx =>
+          tx.audit.append({
+            actor: who.email,
+            action: 'cap.lift.reason',
+            target: projectId,
+            reason,
+            dryRun: false,
+          }),
+        );
       }
       const outcome = await deps.enforcement.lift({
         projectId,
