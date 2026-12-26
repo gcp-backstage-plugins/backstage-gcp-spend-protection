@@ -268,6 +268,16 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             : []) {
             await outbox.queueBudgetSync(policy.projectId, new Date());
           }
+          if (config.mutationMode === 'gitops' && !config.gitops.writeHardCap) {
+            const capped = (await store.listPolicies()).filter(
+              p => p.capMode === 'HARD',
+            ).length;
+            if (capped) {
+              logger.info(
+                `${capped} project(s) have a hard cap; the budget files do not carry it (${GCP_SPEND_PROTECTION_CONFIG_ROOT}.gitops.writeHardCap is off; see HOW_TO_INTEGRATE.md before turning it on).`,
+              );
+            }
+          }
           const unmatched = await unmatchedBudgetEntries();
           if (unmatched.length) {
             logger.warn(
@@ -689,16 +699,19 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                   simulatedClients: gcpCore.settings.clientsMode !== 'google',
                   lookupProject,
                   fileCap: (policy, project) =>
-                    budgetFileCap(
-                      {
-                        config,
-                        providers,
-                        shadowMode: capShadowMode,
-                        simulated: simulatedSpend,
-                      },
-                      policy,
-                      project,
-                    ),
+                    config.gitops.writeHardCap
+                      ? budgetFileCap(
+                          {
+                            now: () => new Date(),
+                            config,
+                            providers,
+                            shadowMode: capShadowMode,
+                            simulated: simulatedSpend,
+                          },
+                          policy,
+                          project,
+                        )
+                      : undefined,
                   notifications: gcpCore.notifications,
                   logger,
                   now: () => new Date(),

@@ -10,6 +10,7 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import { availableProvider, ProviderRegistry } from '../enforcement/providers';
 import {
+  armedAmount,
   InventoryProject,
   NATIVE_PROVIDER,
   nativeProblem,
@@ -27,6 +28,7 @@ export interface BudgetFileCapDeps {
   shadowMode: boolean;
   /** gcp-core's clients are simulated. */
   simulated: boolean;
+  now: () => Date;
 }
 
 /** The provider that would act on a hard cap of this project; `none` when anything keeps it from being capped. */
@@ -83,6 +85,7 @@ export const budgetFileCap = (
     ? {
         marginPct: policy.hardCapMarginPct,
         provider: actingProvider(deps, policy, project),
+        asOf: deps.now().toISOString().slice(0, 10),
       }
     : undefined;
 
@@ -101,7 +104,12 @@ export function capWords(
   currency: string,
 ): string {
   if (!cap) return 'No hard cap: a soft budget.';
-  const at = Math.round(amount * (100 + cap.marginPct)) / 100;
+  // Google arms its own rounding, never below what was asked.
+  const exact = Math.round(amount * (100 + cap.marginPct)) / 100;
+  const at =
+    cap.provider === NATIVE_PROVIDER
+      ? armedAmount((amount * (100 + cap.marginPct)) / 100, currency)
+      : exact;
   const asked = `Hard cap asked: ${at} ${currency} (the budget + ${cap.marginPct} %).`;
   return `${asked} ${whoActs(
     cap.provider,

@@ -233,7 +233,7 @@ describe('budget file (gitops mode)', () => {
     const cap = {
       capMode: 'HARD',
       hardCapMarginPct: 20,
-      capEnforcement: { provider: 'none', note: 'n' },
+      capEnforcement: { provider: 'none', asOf: '2026-12-26', note: 'n' },
     };
     expect(budgetFileSchema.safeParse({ ...file, ...cap }).success).toBe(true);
     for (const extra of [{ capped: true }, { capMode: 'ENFORCED' }]) {

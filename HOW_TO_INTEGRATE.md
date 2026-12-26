@@ -807,17 +807,17 @@ export default createBackendModule({
 
 ### The hard cap in the budget file (gitops mode)
 
-The file of a project with a hard cap carries, next to the budget:
+With `gitops.writeHardCap: true` (see below), the file of a project with a hard cap carries, next to the budget:
 
 ```json
 "capMode": "HARD",
 "hardCapMarginPct": 20,
-"capEnforcement": { "provider": "webhook", "appliesTo": "project", "note": "Not enforced by this file: …" }
+"capEnforcement": { "provider": "webhook", "asOf": "2026-12-26", "appliesTo": "project", "note": "Not enforced by this file: …" }
 ```
 
 - **The file enforces nothing.** `budgets.tf` creates an alerts-only budget from it and ignores these fields; never
   build a cap from them. The plugin alone enforces: through `webhook` for an external system, or a Google mode.
-- `capEnforcement.provider` is who would act **as configured when the file was written**: `none` in a simulation, with
+- `capEnforcement.provider` is who would act **as configured on the day `asOf`** (a snapshot, never updated by itself): `none` in a simulation, with
   `dry-run`, a provider not available or misconfigured, no billing export (except Google spend caps), a project the
   allow-list, a label or its environment keeps out. `appliesTo: each-service` for Google spend caps: the project total
   is not capped. Whether a cap is enforced now is on the plugin's page only.
@@ -833,11 +833,18 @@ The file of a project with a hard cap carries, next to the budget:
   inventory, never the file.
 - A provider or mode change opens no change request by itself: files are updated at each project's next save.
 
-**Upgrade**: copy the new `schemas/budget-file.schema.json` into the budgets repository first (the old copy refuses a
-file with these fields), then upgrade the plugin. No change request is opened by the upgrade for files already written;
-a project with a hard cap gets the fields at its next save (or when a sync that had not succeeded runs again).
-`schemaVersion` stays 1, and your Terraform module of today keeps working. Changelog: "gitops budget files of hard-cap
-projects now carry `capMode`, `hardCapMarginPct` and `capEnforcement`".
+**Turning it on** (`gcpSpendProtection.gitops.writeHardCap`, off by default). Off, every file is what it was before
+these fields existed, and a backend log line at start says how many hard caps the files do not carry. In this order:
+
+1. copy the new `schemas/budget-file.schema.json` into the budgets repository (the old copy refuses a file with these
+   fields, which would block that project's change request);
+2. set `writeHardCap: true`.
+
+Neither turning it on nor off opens a change request by itself. A project's file changes at its next save, or when a
+sync that had not succeeded runs again: with the fields when on, without them when off. `schemaVersion` stays 1, and
+your Terraform module of today keeps working. `capEnforcement.asOf` is the day the file was written: a later save of the
+same values proposes the new day. Changelog: "`gitops.writeHardCap` adds `capMode`, `hardCapMarginPct` and
+`capEnforcement` to the budget files of hard-cap projects".
 
 ## Phase 5. CI jobs (GitOps mode only)
 

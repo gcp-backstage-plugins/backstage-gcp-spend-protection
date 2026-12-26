@@ -1617,13 +1617,11 @@ async function syncGitOps(
             title: `Budget of ${target.projectId}: ${target.amount} ${target.currency}`,
             description: `Monthly budget of ${target.projectId} set to ${
               target.amount
-            } ${
-              target.currency
-            } in Backstage (gcp-spend-protection). ${capWords(
-              target.hardCap,
-              target.amount,
-              target.currency,
-            )}`,
+            } ${target.currency} in Backstage (gcp-spend-protection).${
+              deps.config.gitops.writeHardCap
+                ? ` ${capWords(target.hardCap, target.amount, target.currency)}`
+                : ''
+            }`,
             mutations: [replaceFileMutation(path, content)],
             actorEmail: policy.updatedBy,
             // Checked by gcp-core, then written byte for byte in the title, commit message and description

@@ -345,6 +345,8 @@ export const budgetFileSchema = z
     capEnforcement: z
       .object({
         provider: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
+        /** The day this was written: a snapshot of the configuration of that day, not of now. */
+        asOf: z.string().regex(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/),
         appliesTo: z.enum(['project', 'each-service']).optional(),
         note: z.string(),
       })
@@ -361,12 +363,14 @@ export interface BudgetFileCap {
   marginPct: number;
   /** The provider that would act, or `none`. */
   provider: string;
+  /** The day (UTC, `YYYY-MM-DD`) of this snapshot. */
+  asOf: string;
 }
 
 const CAP_NOTE =
-  'Not enforced by this file: the plugin acts, and its page says whether the cap is enforced now.';
+  'Not enforced by this file: a snapshot of the day in asOf. The plugin acts, and its page says whether the cap is enforced now.';
 const NO_CAP_NOTE =
-  'Nothing enforces this cap as configured when this file was written.';
+  'Nothing enforces this cap as configured on the day in asOf.';
 
 /** @public */
 export function buildBudgetFile(target: BudgetTarget): BudgetFile {
@@ -389,6 +393,7 @@ export function buildBudgetFile(target: BudgetTarget): BudgetFile {
           hardCapMarginPct: target.hardCap.marginPct,
           capEnforcement: {
             provider: target.hardCap.provider,
+            asOf: target.hardCap.asOf,
             ...(target.hardCap.provider === 'none'
               ? {}
               : {

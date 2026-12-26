@@ -54,6 +54,9 @@ describeWithPostgres('the hard cap in the budget file', () => {
     mode?: string;
     environment?: string;
     simulated?: boolean;
+    /** `gitops.writeHardCap`; on in these tests unless said otherwise. */
+    write?: boolean | 'absent';
+    dev?: object;
   }
 
   async function start(options: Options = {}) {
@@ -148,7 +151,12 @@ describeWithPostgres('the hard cap in the budget file', () => {
               mode: options.mode ?? 'active',
               mutationMode: 'gitops',
               currency: 'EUR',
-              gitops: { repository: 'platform/budgets' },
+              gitops: {
+                repository: 'platform/budgets',
+                ...(options.write === 'absent'
+                  ? {}
+                  : { writeHardCap: options.write ?? true }),
+              },
               billingExport:
                 options.billingExport === false
                   ? { enabled: false }
@@ -160,6 +168,7 @@ describeWithPostgres('the hard cap in the budget file', () => {
                 dev: {
                   maxSelfServiceThreshold: 5000,
                   allowedCapModes: 'soft_or_hard',
+                  ...options.dev,
                 },
                 prod: {
                   maxSelfServiceThreshold: 5000,
@@ -185,7 +194,13 @@ describeWithPostgres('the hard cap in the budget file', () => {
         }),
         mockServices.permissions.mock({
           authorize: async list =>
-            list.map(() => ({ result: AuthorizeResult.ALLOW })) as any,
+            list.map(r => ({
+              // An owner, not FinOps: the self-service ceiling applies to what they save.
+              result:
+                r.permission.name === 'gcp.spend.admin.manage'
+                  ? AuthorizeResult.DENY
+                  : AuthorizeResult.ALLOW,
+            })) as any,
         }).factory,
       ],
     });
@@ -214,7 +229,7 @@ describeWithPostgres('the hard cap in the budget file', () => {
         status: string;
         last_error: string | null;
       };
-    return { run, save, proposed, requests, now, status };
+    return { run, save, proposed, requests, now, status, logger };
   }
 
   const PLAIN = buildBudgetFile({
@@ -240,6 +255,111 @@ describeWithPostgres('the hard cap in the budget file', () => {
     expect(description).toContain(
       'merging or refusing it does not change the cap',
     );
+  });
+
+  const today = () => new Date().toISOString().slice(0, 10);
+
+  it('dates what it says of the enforcement', async () => {
+    const { run, save, proposed } = await start();
+    await save();
+    await run();
+    expect(proposed().file.capEnforcement.asOf).toBe(today());
+  });
+
+  describe('with gitops.writeHardCap off, the default', () => {
+    it.each(['absent', false] as const)(
+      'writes a hard cap project as master does (%s)',
+      async write => {
+        const { run, save, proposed } = await start({ write });
+        await save();
+        await run();
+        expect(JSON.parse(proposed().content)).toEqual(PLAIN);
+        expect(proposed().content).not.toMatch(/cap(Mode|Enforcement)|hardCap/);
+        expect(proposed().description).not.toMatch(/cap/i);
+      },
+    );
+
+    it('says at start that caps exist and are not in the files', async () => {
+      const first = await start();
+      await first.save();
+      const said = (l: ReturnType<typeof mockServices.logger.mock>) =>
+        l.info.mock.calls
+          .map(c => String(c[0]))
+          .filter(m => /writeHardCap/.test(m));
+      expect(said(first.logger)).toEqual([]);
+      const off = await start({ write: false });
+      expect(said(off.logger)).toEqual([
+        expect.stringMatching(/1 project.*hard cap.*do not carry it/),
+      ]);
+    });
+
+    it('turning it on or off opens no request: a file changes at its next save or retry', async () => {
+      const off = await start({ write: false });
+      await off.save();
+      await off.run();
+      const plain = off.proposed().content;
+      await knex('spend_budget_sync').update({
+        status: 'SYNCED',
+        change_request_json: null,
+      });
+      const on = await start();
+      await on.run();
+      expect(on.requests).toEqual([]);
+      await on.save();
+      await on.run();
+      expect(on.proposed().file.capMode).toBe('HARD');
+      await knex('spend_budget_sync').update({
+        status: 'SYNCED',
+        change_request_json: null,
+      });
+      const again = await start({ write: false });
+      await again.run();
+      expect(again.requests).toEqual([]);
+      await again.save();
+      await again.run();
+      expect(again.proposed().content).toBe(plain);
+    });
+
+    it('a sync retried after a failure is written as master does', async () => {
+      const off = await start({ write: false });
+      await off.save();
+      await knex('spend_budget_sync').update({ status: 'FAILED' });
+      const after = await start({ write: false });
+      await after.run();
+      expect(JSON.parse(after.proposed().content)).toEqual(PLAIN);
+    });
+  });
+
+  it.each([
+    ['the budget below the minimum', { minSelfServiceThreshold: 1000 }],
+    ['the margin above the maximum', { maxHardCapMarginPct: 10 }],
+  ])('says none with %s of its environment', async (_n, dev) => {
+    const before = await start();
+    await before.save();
+    const { run, proposed } = await start({ dev });
+    await run();
+    expect(proposed().file.capEnforcement.provider).toBe('none');
+  });
+
+  it('words the amount Google arms, rounded up', async () => {
+    const native = await start({
+      billingExport: false,
+      enforcement: {
+        defaultProvider: 'gcp-native-spend-cap',
+        nativeSpendCap: {
+          services: ['AEFD-7695-64FA'],
+          environments: ['dev'],
+        },
+      },
+    });
+    await native.save('HARD', 500.01);
+    await native.run();
+    expect(native.proposed().description).toContain('600.02 EUR');
+    await knex('spend_budget_sync').del();
+    const webhook = await start();
+    await webhook.save('HARD', 500.01);
+    await webhook.run();
+    expect(webhook.proposed().description).toContain('600.01 EUR');
   });
 
   it('says a native cap is per service', async () => {

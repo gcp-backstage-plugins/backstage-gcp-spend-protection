@@ -51,6 +51,11 @@ export interface Config {
       pathTemplate?: string;
       /** Target branch of the merge requests. Default: the repository's default branch, through gcp-core. */
       baseBranch?: string;
+      /**
+       * Write a project's hard cap in its budget file, as information. Default false. Copy the new
+       * `budget-file.schema.json` into the budgets repository first: the previous one refuses the fields.
+       */
+      writeHardCap?: boolean;
     };
     notifications?: {
       /** E-mail addresses told about exception requests (through gcp-core notifications). */
