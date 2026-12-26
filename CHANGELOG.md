@@ -11,9 +11,9 @@ Whatever the commit you come from:
   ([Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github)).
 - **Upgrade every backend instance together.** An older instance next to a newer one writes days in UTC, rewrites a
   whole budget or a whole notification rule.
-- **Migrations** are additive and run when the backend starts. An older version does not start on a database that holds
-  a newer one: read [To go back](#to-go-back) first.
-- **Start in simulation** (`mode: shadow`), then on a test project.
+- **Migrations** are additive and run when the backend starts. An older version started on a database that holds a newer
+  one stops **the whole Backstage backend**, every plugin with it: read [To go back](#to-go-back) first.
+- **Start in simulation** (`mode: shadow`), then on a test project. Nothing is enforced by default.
 
 ### To go back
 
@@ -53,8 +53,9 @@ Whatever the commit you come from:
 
 ### Added
 
-- Hard cap provider `reversible-workload-stop`: stops the running VMs and Cloud Run services of the projects you list,
-  and restores exactly those ([playbook](HOW_TO_INTEGRATE.md#stopping-workloads-reversible-workload-stop)) (#129).
+- Hard cap provider `reversible-workload-stop`: stops running VMs and Cloud Run services of the projects you list, and
+  restores exactly those. **Not all of them**: most VMs with a public address, managed instance groups (GKE nodes), Spot
+  VMs and VMs with a local SSD stay up ([playbook](HOW_TO_INTEGRATE.md#stopping-workloads-reversible-workload-stop)) (#129).
 - In `gitops` mode with gcp-core in shadow mode, the `budget-sync` job tests the token and the budget file with reads
   only, and says what no read tests (#137).
 - `gitops.writeHardCap`, **off by default**: the budget file of a hard-cap project carries `capMode`,
@@ -81,7 +82,8 @@ Whatever the commit you come from:
 ### Added
 
 - Hard caps: an extension point, the `dry-run` and signed `webhook` providers, and a lift route (#122).
-- Hard cap provider `gcp-native-spend-cap`: one Google spend cap per listed service of the projects you list (#128).
+- Hard cap provider `gcp-native-spend-cap`: one Google spend cap per listed service of the projects you list. It counts
+  **per service**: the project total is not capped and can go well past the amount (#128).
 - In `gitops` mode, alert contacts typed by owners, written to the budget file, off by default (#123).
 
 ### Changed
@@ -97,6 +99,21 @@ Whatever the commit you come from:
 
 ### To do when you upgrade
 
+- **Hard caps saved before #122 enforced nothing, and start to act** once a provider is set and the plugin is live: a
+  run stops or calls for every one already past its amount. **List them before you upgrade**, on the plugin's database:
+
+  ```sql
+  SELECT project_id, environment, monthly_threshold, hard_cap_margin_pct, updated_by, updated_at
+    FROM spend_project_policies WHERE cap_mode = 'HARD';
+  ```
+
+  Save as soft caps those that should not act, or stay in `mode: shadow` first: each crossing is then recorded as
+  `dry_run` and nothing is called (#122).
+- **Live before 2026-12-22:** set `gcpCore.shadowMode: false` next to `gcpSpendProtection.mode: active`, or budget writes
+  stop: gcp-core 0.2.0 starts in shadow mode
+  ([playbook](HOW_TO_INTEGRATE.md#going-live-and-upgrading-to-gcp-core-020)) (#94).
+- **`gitops`:** a rule of your budgets repository on commit messages must allow the `Gcp-Core-Request: <random id>`
+  line that gcp-core adds.
 - A budget recorded before #118 has no proof of where it comes from: name it in `budgets.adopt` (the backend log and the
   Project spend page give the lines) or ask for a second one with `budgets.allowSecond`
   ([playbook](HOW_TO_INTEGRATE.md#budgets-that-already-exist)).
@@ -120,6 +137,9 @@ Whatever the commit you come from:
 
 ### To do when you upgrade
 
+- The screens use `@backstage/ui`: in an older or hand-made application, add it to `packages/app` and import
+  `@backstage/ui/css/styles.css` once, or they render without colours or spacing
+  ([playbook, step 4](HOW_TO_INTEGRATE.md#phase-4-install-and-configure-the-backstage-packages)) (#103).
 - Only if you set `alerts.contacts`, grant on the channel project `monitoring.notificationChannels.create`, `.delete`,
   `.get`, `.list` (#106).
 

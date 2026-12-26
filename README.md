@@ -32,8 +32,8 @@ burn thousands before that. This plugin compares month-to-date spend with the el
 last 6 and 24 hours against a 28-day robust baseline (**growth**: median/MAD, doubling time), counts a repeated signal
 on its open alert instead of raising another, and lets a project owner set the budget within per-environment
 guardrails. A **reversible hard cap** with a safety margin calls your webhook or your own provider module and can be
-lifted, arms Google spend caps per service, or stops VMs and Cloud Run services and restores them. Shadow mode by
-default. Status:
+lifted, arms Google spend caps per service, or stops some VMs and Cloud Run services and restores them
+([what a cap does not do](#what-a-cap-does-not-do)). Shadow mode by default. Status:
 **pre-alpha** (see [Progress](#progress)).
 
 ## Install
@@ -54,11 +54,24 @@ clients): nothing is written and nothing is stopped. Then use a test project bef
 grant, only for what you switch on: [docs/iam-permissions.md](docs/iam-permissions.md), with a Terraform example in
 [`templates/terraform`](templates/terraform/).
 
+### What a cap does not do
+
+A hard cap is not a hard limit on the bill:
+
+- **Nothing is enforced by default**: the plugin starts in shadow mode, with the `dry-run` provider.
+- **The workload stop leaves a lot running.** It stops Compute Engine VMs and Cloud Run services only, and leaves up
+  most VMs with a public address (a temporary one would be lost), managed instance groups (GKE nodes included), Spot
+  VMs, VMs with a local SSD, and [more](HOW_TO_INTEGRATE.md#stopping-workloads-reversible-workload-stop). Disks are
+  still billed.
+- **A Google spend cap counts per service**, each listed one up to the whole amount: the project total is not capped and
+  can go well past it ([Google spend caps](HOW_TO_INTEGRATE.md#google-spend-caps-gcp-native-spend-cap)).
+
 ## What's new
 
 - **2026-12-26**: a month starts and a day is cut at midnight US Pacific time, as Google bills; read before you upgrade
   ([#134](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/134)).
-- **2026-12-26**: a hard cap can stop VMs and Cloud Run services and restore them, on the projects you allow
+- **2026-12-26**: a hard cap can stop some VMs and Cloud Run services and restore them, on the projects you allow;
+  [most VMs with a public address stay up](#what-a-cap-does-not-do)
   ([#129](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/129)).
 - **2026-12-26**: in `gitops` mode, a shadow run tests the token and the budget file with reads only
   ([#137](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/137)).
@@ -117,8 +130,8 @@ What a project owner sees, and what a budget change goes through:
   calls the enforcement provider (`webhook`, `dry-run`, or yours). The page says `(not enforced)` when nothing would.
 - **Google spend caps:** with `gcp-native-spend-cap`, allow-listed projects get one Google cap per listed service
   ahead of time; Google pauses the service, the page says which, and `lift-cap` resumes it.
-- **Workload stop:** with `reversible-workload-stop`, a crossing stops the running VMs and Cloud Run services of an
-  allow-listed project; `lift-cap` restores exactly those.
+- **Workload stop:** with `reversible-workload-stop`, a crossing stops running VMs and Cloud Run services of an
+  allow-listed project, [not all of them](#what-a-cap-does-not-do); `lift-cap` restores exactly those.
 - **Not built yet:** deciding a request in the plugin. No quota override: it could not be undone.
 
 What the repository contains, and what it talks to:
