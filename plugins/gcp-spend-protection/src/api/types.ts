@@ -56,6 +56,8 @@ export interface ProjectSpend {
     detail?: string;
     inForce: { capMode: 'SOFT' | 'HARD'; capAmount: number | null };
   };
+  /** While a cap holds: whether the caller may lift it. */
+  lift?: { allowed: boolean };
   /** The cap in force, else this month's latest. */
   cap?: {
     status:

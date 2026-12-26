@@ -22,6 +22,11 @@ export interface GcpSpendApi {
   restoreBudgetAmount(projectId: string): Promise<void>;
   /** Writes the plugin's amounts over Google spend caps changed by hand. */
   restoreCapAmount(projectId: string): Promise<unknown>;
+  /** Lifts the hard cap; `release` records it as restored by hand (FinOps). */
+  liftCap(
+    projectId: string,
+    body: { reason: string; release?: boolean },
+  ): Promise<{ cap?: { status: 'lifted' | 'lift_unconfirmed' } }>;
   /** What a workload stop would do to the project now; null when nothing would be stopped. */
   capPreview(projectId: string): Promise<{ preview: CapPreview | null }>;
 }
@@ -95,6 +100,13 @@ export class GcpSpendClient implements GcpSpendApi {
     await this.call<unknown>(
       `/projects/${encodeURIComponent(projectId)}/budget/restore-amount`,
       { method: 'POST' },
+    );
+  }
+
+  liftCap(projectId: string, body: { reason: string; release?: boolean }) {
+    return this.call<{ cap?: { status: 'lifted' | 'lift_unconfirmed' } }>(
+      `/projects/${encodeURIComponent(projectId)}/lift-cap`,
+      { method: 'POST', body: JSON.stringify(body) },
     );
   }
 

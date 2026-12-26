@@ -339,6 +339,9 @@ function ProjectRow(props: {
             {p.environment ? ` · ${p.environment}` : ''}
           </Note>
           {/* Here, not in a last column: the table is wider than a screen beside a side navigation. */}
+          {p.lift && !p.lift.allowed && (
+            <Note>Lifting the cap: an owner of the project, or FinOps.</Note>
+          )}
           {p.accessLevel !== 'read' && (
             <Box mt="2">
               <Button

@@ -346,6 +346,69 @@ describeWithPostgres('hard caps of the started plugin', () => {
     });
   });
 
+  describe('the lift from the page (#149)', () => {
+    // The other tests of this file leave their caps: a lifted one would hold this month.
+    beforeEach(async () => {
+      for (const table of ['spend_caps', 'spend_project_policies']) {
+        if (await knex.schema.hasTable(table)) await knex(table).del();
+      }
+    });
+
+    const capped = async (opts: Parameters<typeof start>[0] = {}) => {
+      const t = await start(opts);
+      await request(t.server)
+        .put(`${BASE}/projects/${PROJECT}/policy`)
+        .set(AUTH)
+        .send({
+          monthlyThreshold: 500,
+          capMode: 'HARD',
+          hardCapMarginPct: 20,
+          hardCapConfirmed: true,
+        });
+      const view = async () =>
+        (await request(t.server).get(`${BASE}/projects/${PROJECT}`).set(AUTH))
+          .body.project;
+      return { ...t, view };
+    };
+
+    it('says whether the caller may lift, only while a cap holds', async () => {
+      const t = await capped();
+      expect((await t.view()).lift).toBeUndefined();
+      await t.tasks.get('enforce-caps')!();
+      expect((await t.view()).lift).toEqual({ allowed: true });
+      await request(t.server)
+        .post(`${BASE}/projects/${PROJECT}/lift-cap`)
+        .set(AUTH)
+        .send({});
+      expect((await t.view()).lift).toBeUndefined();
+    });
+
+    it.each([
+      ['a reader of the project', { level: 'read' as const }],
+      ['an owner where only FinOps caps', { devModes: 'hard_admin_only' }],
+    ])('says no to %s', async (_n, later) => {
+      const first = await capped();
+      await first.tasks.get('enforce-caps')!();
+      const then = await capped(later);
+      expect((await then.view()).lift).toEqual({ allowed: false });
+    });
+
+    it('records the reason of a lift', async () => {
+      const t = await capped();
+      await t.tasks.get('enforce-caps')!();
+      const res = await request(t.server)
+        .post(`${BASE}/projects/${PROJECT}/lift-cap`)
+        .set(AUTH)
+        .send({ reason: 'the load test is over' });
+      expect(res.status).toBe(200);
+      const [row] = await knex('spend_audit_log').where(
+        'action',
+        'cap.lift.reason',
+      );
+      expect(JSON.stringify(row)).toContain('the load test is over');
+    });
+  });
+
   it('refuses a lift with read access to the project only', async () => {
     const t = await start({ level: 'read' });
     const res = await request(t.server)
