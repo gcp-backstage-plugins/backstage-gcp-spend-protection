@@ -2,6 +2,7 @@
  * The hard cap in force where it waits for a merge (`mutationMode: gitops` with `gitops.writeHardCap`, #96): the saved
  * policy stays what was saved, and `spend_cap_gate` holds what is in force while they differ.
  */
+import { GcpGitOpsProvider } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
 import type { ProjectPolicy, SpendStore } from './SpendStore';
 
@@ -24,10 +25,23 @@ export interface CapProblem {
   setting?: CapSetting;
 }
 
+export type ChangeRef = Parameters<
+  GcpGitOpsProvider['getChangeRequestState']
+>[0];
+
+/** A change request that may still be merged. */
+export interface CapRequest {
+  setting: CapSetting;
+  ref: ChangeRef;
+  state: 'open' | 'closed';
+  /** A later save turned the cap soft, or back to the one in force: its merge applies nothing. */
+  cancelled?: boolean;
+}
+
 export interface CapGateRow {
   projectId: string;
   inForce: CapSetting | null;
-  proposed: { setting: CapSetting; url: string } | null;
+  requests: CapRequest[];
   merged: CapSetting | null;
   problem: CapProblem | null;
   checkedAt: Date | null;
@@ -80,7 +94,7 @@ export function createCapGateStore(knex: Knex) {
   const toRow = (r: Record<string, any>): CapGateRow => ({
     projectId: r.project_id,
     inForce: json(r.in_force_json),
-    proposed: json(r.proposed_json),
+    requests: json<CapRequest[]>(r.requests_json) ?? [],
     merged: json(r.merged_json),
     problem: json(r.problem_json),
     checkedAt: r.checked_at ? new Date(r.checked_at) : null,
@@ -111,7 +125,7 @@ export function createCapGateStore(knex: Knex) {
       const patch = Object.fromEntries(
         Object.entries({
           in_force_json: text(change.inForce),
-          proposed_json: text(change.proposed),
+          requests_json: text(change.requests),
           merged_json: text(change.merged),
           problem_json: text(change.problem),
           checked_at: change.checkedAt,
@@ -155,3 +169,19 @@ export function withCapInForce(
     },
   };
 }
+
+/**
+ * What a save makes of the requests still out: one that carries a hard cap or a removal is cancelled when the newer save
+ * is soft, or is the cap in force (proposed, `budget-file.cap-merge-details`).
+ */
+export const requestsAfterSave = (
+  requests: readonly CapRequest[],
+  saved: CapSetting,
+  inForce: CapSetting,
+): CapRequest[] =>
+  requests.map(r => {
+    if (sameCap(r.setting, saved)) return { ...r, cancelled: false };
+    return saved.capMode === 'SOFT' || sameCap(saved, inForce)
+      ? { ...r, cancelled: true }
+      : r;
+  });

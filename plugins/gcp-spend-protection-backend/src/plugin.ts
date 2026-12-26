@@ -70,7 +70,7 @@ import { createContactsStore } from './store/ContactsStore';
 import { applyMigrations, AUDIT_TABLE } from './store/migrations';
 import { createOutboxStore } from './store/OutboxStore';
 import { createCapGateStore, withCapInForce } from './store/CapGateStore';
-import { createCapMerge } from './budgets/capMerge';
+import { createCapMerge, releaseCaps } from './budgets/capMerge';
 import {
   createGoogleBudgetsClient,
   createSimulatedBudgetsClient,
@@ -189,16 +189,15 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           config?.mutationMode === 'gitops' && !!config.gitops.writeHardCap;
         const capShadowMode =
           config?.mode !== 'active' || deps.gcpCore.settings.shadowMode;
-        // Shadow mode enforces and proposes nothing: its dry runs tell the saved cap.
-        const capStore =
-          capsWaitForMerge && !capShadowMode
-            ? withCapInForce(store, capGate)
-            : store;
-        // With the switch off a saved cap applies at once: nothing is left to wait.
-        if (config && !capsWaitForMerge) await capGate.remove();
+        // Shadow mode enforces and proposes nothing: its dry runs tell the saved cap. With the wait off, only a cap
+        // refused in Git is still held, until the next save.
+        const capStore = capShadowMode ? store : withCapInForce(store, capGate);
         const outbox = createOutboxStore(knex);
         const contacts = createContactsStore(knex);
         const audit = createDatabaseAuditLog({ knex, table: AUDIT_TABLE });
+        if (config && !capsWaitForMerge) {
+          await releaseCaps({ knex, audit, logger, now: () => new Date() });
+        }
 
         deps.permissionsRegistry.addPermissions(gcpSpendPermissions);
 
@@ -467,12 +466,14 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
         };
         /** What a cap mail says when a newer setting waits for its merge. */
         const waitingCap = async (projectId: string) => {
-          const row = capsWaitForMerge
-            ? await capGate.get(projectId)
-            : undefined;
+          const row = await capGate.get(projectId);
           if (!row?.inForce) return undefined;
+          if (row.problem?.kind === 'closed') {
+            return `A newer cap setting of this project is not applied: ${row.problem.url} was closed without a merge.`;
+          }
+          const open = row.requests.filter(r => r.state === 'open').pop();
           return `A newer cap setting of this project waits for the merge of ${
-            row.proposed?.url ?? 'a change request not opened yet'
+            open?.ref.url ?? 'a change request not opened yet'
           }.`;
         };
         // gcp-core copies its whole inventory at each read: one request, or one run of the job, reads it once.
@@ -491,7 +492,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             nativeRecords,
             logger,
             store: capStore,
-            capGate: capsWaitForMerge ? capGate : undefined,
+            capGate,
             caps,
             config,
             providers,
@@ -741,6 +742,8 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                               budgetPath(config.gitops.pathTemplate, projectId),
                               config.gitops.baseBranch,
                             ),
+                          stateOf: ref =>
+                            gcpCore.gitops.getChangeRequestState(ref),
                           audit,
                           notifications: gcpCore.notifications,
                           recipients: config.notifications.finopsRecipients,

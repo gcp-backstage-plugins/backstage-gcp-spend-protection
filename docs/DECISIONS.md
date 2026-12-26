@@ -23,7 +23,7 @@ bind this repository are recorded here.
 | 2026-12-26 | `enforcement.native-gitops` | Write this cap directly at Google even when budgets go through Git (#25)? Owner's answer: "Yes, said clearly in the guide. A cap can be lifted without waiting for a merge." | Owner, 2026-12-26 (decision sheet) | in force |
 | 2026-12-26 | `enforcement.native-disarm` | Remove Google's cap as soon as the policy no longer wants it, back to simulation and hand-made changes included (#25)? Owner's answer: "Yes." | Owner, 2026-12-26 (decision sheet) | in force |
 | 2026-12-26 | `enforcement.workload-stop-kept` | What does the reversible stop leave running (#24)? Owner's answer: "Machines with a temporary public address, Dataproc nodes and machines on a schedule stay up; their number is shown before the cap is turned on." | Owner, 2026-12-26 (decision sheet) | in force |
-| 2026-12-26 | `enforcement.workload-start-limit` | What about a machine that Google does not start again (#24)? Owner's answer: "Try for 7 days, then tell. No new cap on this project until it is settled." The second sentence is not built yet: see the issue of #24. | Owner, 2026-12-26 (decision sheet) | in force |
+| 2026-12-26 | `enforcement.workload-start-limit` | What about a machine that Google does not start again (#24)? Owner's answer: "Try for 7 days, then tell. No new cap on this project until it is settled." The second sentence is not built yet: #148. | Owner, 2026-12-26 (decision sheet) | in force |
 | 2026-12-26 | `engines.billing-day` | Cut the days at Pacific time too (#130)? Owner's answer: "Yes." | Owner, 2026-12-26 (decision sheet) | in force |
 | 2026-12-26 | `engines.billing-month` | Costs, pacing and alerts follow Google's billing month (midnight US Pacific time) instead of the UTC month. It replaces only that part of `engines.open-points`; the rest of that row stays in force. | Owner, 2026-12-26 (session) | in force |
 | 2026-12-25 | `alerts.recipients-and-channels-access` | Everything open: whoever may set a project may turn off the default e-mails and use an existing channel. Replaces the proposal of 2026-12-24 (#100). | Owner, 2026-12-25 (decision sheet, question 8) | in force |
@@ -137,10 +137,11 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   `hard_admin_only`, needs a new save; a lowered ceiling changes nothing. Source: Agent proposal from the second review
   of #122, 2026-12-25. Status: proposed.
 - 2026-12-26 · `budget-file.cap-merge-details` · How the cap waits for the merge (`budget-file.cap-merge`): the whole cap
-  setting waits (mode, budget amount, margin); a merged request applies what it carried even when a newer save is
-  queued; a merged or later file that differs is never applied and is said; shadow mode tells the saved cap; with
-  `writeHardCap` off or in `api` mode a cap applies when saved, and turning the switch off applies what waited; a
-  `capEnforcement` note carries no date (#96). Source: Agent proposal, 2026-12-26. Status: proposed.
+  setting waits (mode, budget amount, margin); a newer save that is soft, or the cap in force, cancels the requests
+  still out, whose merge applies nothing; otherwise an older request applies what it carried at its merge; a closed
+  request is read again and applies if merged, unless a newer cap was merged; a file that differs is never applied;
+  shadow mode tells the saved cap; with the wait off a cap that waited applies and one refused in Git does not until
+  the next save; a `capEnforcement` note carries no date (#96). Source: Agent proposal, 2026-12-26. Status: proposed.
 - 2026-12-25 · `budget-file.schema-version` · The budget file keeps `schemaVersion` 1 when an optional field is added
   (`alertContacts`): old files stay valid, and an adopter updates their copy of the schema before the field is used.
   Source: Agent proposal of #99, 2026-12-25. Status: proposed.

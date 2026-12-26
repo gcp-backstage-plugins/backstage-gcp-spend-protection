@@ -266,10 +266,6 @@ describe('a cap that waits for the merge of the budget file (#96)', () => {
       'Waits for the merge of the change request. Until then: a hard cap of €120.00.',
     ],
     [
-      { state: 'waiting' as const, earlierRequestUrl: 'u', inForce: none },
-      'Waits for a merge: proposed once the open change request is merged or closed. Until then: no hard cap.',
-    ],
-    [
       { state: 'waiting' as const, inForce: none },
       'Waits for a merge: its change request is not opened yet. Until then: no hard cap.',
     ],
@@ -283,6 +279,60 @@ describe('a cap that waits for the merge of the budget file (#96)', () => {
     ],
   ])('says %o', (capChange, text) => {
     expect(capChangeText({ ...hard, capChange }, 'EUR')).toBe(text);
+  });
+
+  const open = (
+    onMerge: 'applies' | 'nothing',
+    carries: { capMode: 'SOFT' | 'HARD'; capAmount: number | null } = kept,
+  ) => ({
+    url: 'u',
+    carries,
+    onMerge,
+  });
+
+  it.each([
+    [
+      {
+        state: 'open_request' as const,
+        openRequest: open('nothing'),
+        inForce: none,
+      },
+      'Another change request is still open and carries a hard cap of €120.00: merging it applies nothing, a later save cancelled it.',
+    ],
+    [
+      {
+        state: 'open_request' as const,
+        openRequest: open('applies', none),
+        inForce: kept,
+      },
+      'Another change request is still open and carries no hard cap: merging it applies that.',
+    ],
+    [
+      {
+        state: 'waiting' as const,
+        openRequest: open('applies'),
+        inForce: none,
+      },
+      'Waits for a merge: proposed once the open change request is merged or closed. Until then: no hard cap. Another change request is still open and carries a hard cap of €120.00: merging it applies that.',
+    ],
+  ])('says what an open request would do: %o', (capChange, text) => {
+    expect(capChangeText({ ...hard, capChange }, 'EUR')).toBe(text);
+  });
+
+  it('keeps the badge of the saved cap when only an open request differs', () => {
+    expect(
+      capBadge(
+        {
+          ...hard,
+          capChange: {
+            state: 'open_request',
+            openRequest: open('nothing'),
+            inForce: kept,
+          },
+        },
+        false,
+      ),
+    ).toBe('Hard +20%');
   });
 
   it('says nothing without a change', () => {

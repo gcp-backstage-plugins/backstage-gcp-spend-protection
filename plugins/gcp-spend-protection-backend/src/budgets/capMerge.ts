@@ -13,6 +13,7 @@ import { Knex } from 'knex';
 import {
   CapGateRow,
   CapProblem,
+  ChangeRef,
   CapSetting,
   capSettingOf,
   createCapGateStore,
@@ -22,11 +23,15 @@ import { createSpendStore } from '../store/SpendStore';
 
 /** How often a file that was merged is read again for a change made by hand. */
 const RECHECK_MS = 24 * 3_600_000;
+/** The change requests remembered per project: the latest ones. */
+const MAX_REQUESTS = 10;
 
 export interface CapMergeDeps {
   knex: Knex;
   /** The budget file of a project on the base branch; undefined when there is none. */
   readFile(projectId: string): Promise<string | undefined>;
+  /** gcp-core's `getChangeRequestState`. */
+  stateOf(ref: ChangeRef): Promise<'open' | 'merged' | 'closed'>;
   audit: AuditLog;
   notifications?: NotificationProvider;
   recipients: string[];
@@ -116,40 +121,55 @@ export function createCapMerge(deps: CapMergeDeps) {
     });
   };
 
-  /** A merge, or a file that already holds the setting, puts it in force. */
+  /** A merge, or a file that already holds the setting, puts it in force: audited and mailed when it changes. */
   const apply = async (
     projectId: string,
     setting: CapSetting,
     url: string | undefined,
   ) => {
-    const changed = await locked(projectId, async (tx, saved, row) => {
-      const before = row?.inForce;
+    const before = await locked(projectId, async (tx, saved, row) => {
+      const held = row?.inForce ?? saved;
       await tx.put(
         projectId,
         {
           inForce: sameCap(setting, saved) ? null : setting,
-          proposed: null,
+          // What was asked before this one is superseded: reopened and merged, it applies nothing.
+          requests: (row?.requests ?? [])
+            .filter(r => r.ref.url !== url)
+            .map(r => (r.state === 'closed' ? { ...r, cancelled: true } : r)),
           merged: setting,
           problem: null,
           checkedAt: deps.now(),
         },
         deps.now(),
       );
-      return !!before;
+      return held;
     });
-    if (changed) {
-      await record('cap.change.applied', projectId, {
-        inForce: words(setting),
-        ...(url ? { changeRequest: url } : {}),
-      });
-    }
+    if (sameCap(before, setting)) return;
+    await record('cap.change.applied', projectId, {
+      inForce: words(setting),
+      before: words(before),
+      ...(url ? { changeRequest: url } : {}),
+    });
+    await tell(
+      projectId,
+      `${words(setting)} is now in force, ${words(before)} before${
+        url ? ` (change request ${url})` : ''
+      }.`,
+    );
   };
 
   const differs = async (projectId: string, problem: CapProblem) => {
     const news = await locked(projectId, async (tx, _saved, row) => {
       await tx.put(
         projectId,
-        { proposed: null, problem, checkedAt: deps.now() },
+        {
+          requests: (row?.requests ?? []).filter(
+            r => r.ref.url !== problem.url,
+          ),
+          problem,
+          checkedAt: deps.now(),
+        },
         deps.now(),
       );
       return row?.problem?.detail !== problem.detail;
@@ -162,13 +182,130 @@ export function createCapMerge(deps: CapMergeDeps) {
     );
   };
 
-  return {
-    /** The open change request carries this saved setting. */
-    async proposed(projectId: string, setting: CapSetting, url: string) {
-      await locked(projectId, tx =>
+  const requestOf = async (projectId: string, url: string) =>
+    (await gate.get(projectId))?.requests.find(r => r.ref.url === url);
+
+  const merged = async (projectId: string, url: string) => {
+    const request = await requestOf(projectId, url);
+    if (!request) return;
+    if (request.cancelled) {
+      await locked(projectId, async (tx, _saved, row) =>
         tx.put(
           projectId,
-          { proposed: { setting, url }, problem: null },
+          { requests: row!.requests.filter(r => r.ref.url !== url) },
+          deps.now(),
+        ),
+      );
+      await record('cap.change.cancelled', projectId, {
+        changeRequest: url,
+        carried: words(request.setting),
+      });
+      await tell(
+        projectId,
+        `the change request ${url} was merged and applies nothing: a later save cancelled ${words(
+          request.setting,
+        )}. The cap in force stays as it was.`,
+      );
+      return;
+    }
+    const detail = fileDiffers(await deps.readFile(projectId), request.setting);
+    if (detail) await differs(projectId, { kind: 'differs', url, detail });
+    else await apply(projectId, request.setting, url);
+  };
+
+  /** Closed without a merge: nothing changes. It is read again, as it may be reopened. */
+  const closed = async (projectId: string, url: string) => {
+    const told = await locked(projectId, async (tx, saved, row) => {
+      const request = row?.requests.find(r => r.ref.url === url);
+      if (!request || request.state === 'closed') return undefined;
+      const refused = !request.cancelled;
+      await tx.put(
+        projectId,
+        {
+          requests: row!.requests.map(r =>
+            r.ref.url === url ? { ...r, state: 'closed' as const } : r,
+          ),
+          ...(refused
+            ? {
+                problem: {
+                  kind: 'closed' as const,
+                  url,
+                  detail: `closed without a merge: ${words(request.setting)}`,
+                  setting: request.setting,
+                },
+              }
+            : {}),
+        },
+        deps.now(),
+      );
+      const held = row!.inForce ?? saved;
+      return refused && !sameCap(held, request.setting)
+        ? { setting: request.setting, held }
+        : undefined;
+    });
+    if (!told) return;
+    await record('cap.change.refused', projectId, { changeRequest: url });
+    await tell(
+      projectId,
+      `the change request ${url} was closed without a merge: ${words(
+        told.setting,
+      )} is not applied, ${words(told.held)} stays in force.`,
+    );
+  };
+
+  const reopened = async (projectId: string, url: string) =>
+    locked(projectId, async (tx, _saved, row) =>
+      tx.put(
+        projectId,
+        {
+          requests: row!.requests.map(r =>
+            r.ref.url === url ? { ...r, state: 'open' as const } : r,
+          ),
+          problem: row!.problem?.url === url ? null : row!.problem,
+        },
+        deps.now(),
+      ),
+    );
+
+  /** The files already merged: a change made by hand is said, never applied. */
+  const checkFile = async (row: CapGateRow) => {
+    const differing = row.problem?.kind === 'differs';
+    const due =
+      differing ||
+      (!!row.merged &&
+        (!row.checkedAt ||
+          deps.now().getTime() - row.checkedAt.getTime() >= RECHECK_MS));
+    // A request still out says what comes next.
+    if (!due || row.requests.some(r => r.state === 'open')) return;
+    const content = await deps.readFile(row.projectId);
+    const saved = await locked(row.projectId, async (_tx, s) => s);
+    // Said once: only the saved values, back in the file, end it.
+    if (differing) {
+      if (!fileDiffers(content, saved)) {
+        await apply(row.projectId, saved, undefined);
+      }
+      return;
+    }
+    const detail = row.merged ? fileDiffers(content, row.merged) : null;
+    if (detail) await differs(row.projectId, { kind: 'differs', detail });
+    else {
+      await gate.put(row.projectId, { checkedAt: deps.now() }, deps.now());
+    }
+  };
+
+  return {
+    /** The open change request carries this saved setting. */
+    async proposed(projectId: string, setting: CapSetting, ref: ChangeRef) {
+      await locked(projectId, (tx, _saved, row) =>
+        tx.put(
+          projectId,
+          {
+            requests: [
+              ...(row?.requests ?? []).filter(r => r.ref.url !== ref.url),
+              { setting, ref, state: 'open' as const },
+            ].slice(-MAX_REQUESTS),
+            problem: null,
+          },
           deps.now(),
         ),
       );
@@ -177,71 +314,23 @@ export function createCapMerge(deps: CapMergeDeps) {
     async unchanged(projectId: string, setting: CapSetting) {
       await apply(projectId, setting, undefined);
     },
-    /** The request was merged: read what was merged before it counts. Throws when the host cannot be read. */
-    async merged(projectId: string, url: string) {
-      const row = await gate.get(projectId);
-      if (row?.proposed?.url !== url) return;
-      const { setting } = row.proposed;
-      const detail = fileDiffers(await deps.readFile(projectId), setting);
-      if (detail) {
-        await differs(projectId, { kind: 'differs', url, detail });
-      } else await apply(projectId, setting, url);
-    },
-    /** Closed without a merge: nothing changes. */
-    async closed(projectId: string, url: string) {
-      const row = await gate.get(projectId);
-      if (row?.proposed?.url !== url) return;
-      const { setting } = row.proposed;
-      const inForce = row.inForce;
-      await locked(projectId, tx =>
-        tx.put(
-          projectId,
-          {
-            proposed: null,
-            problem: {
-              kind: 'closed',
-              url,
-              detail: `closed without a merge: ${words(setting)}`,
-              setting,
-            },
-          },
-          deps.now(),
-        ),
-      );
-      if (!inForce) return;
-      await record('cap.change.refused', projectId, { changeRequest: url });
-      await tell(
-        projectId,
-        `the change request ${url} was closed without a merge: ${words(
-          setting,
-        )} is not applied, ${words(inForce)} stays in force.`,
-      );
-    },
-    /** Once a day, the merged files are read again: a change made by hand is said, never applied. */
-    async recheck(projectIds: readonly string[]) {
-      for (const row of await gate.list(projectIds)) {
-        const due =
-          !!row.merged &&
-          (!row.checkedAt ||
-            deps.now().getTime() - row.checkedAt.getTime() >= RECHECK_MS);
-        if (!due) continue;
+    merged,
+    closed,
+    /** Every request that may still be merged, and every merged file, read again. */
+    async recheck() {
+      for (const row of await gate.list()) {
         try {
-          const content = await deps.readFile(row.projectId);
-          const saved = await locked(row.projectId, async (_tx, s) => s);
-          if (!fileDiffers(content, saved)) {
-            await apply(row.projectId, saved, undefined);
-            continue;
+          for (const request of row.requests) {
+            const state = await deps.stateOf(request.ref);
+            const { url } = request.ref;
+            if (state === 'merged') await merged(row.projectId, url);
+            else if (state === 'closed') await closed(row.projectId, url);
+            else if (request.state === 'closed') {
+              await reopened(row.projectId, url);
+            }
           }
-          const detail = fileDiffers(content, row.merged!);
-          if (detail) {
-            await differs(row.projectId, { kind: 'differs', detail });
-          } else {
-            await gate.put(
-              row.projectId,
-              { checkedAt: deps.now() },
-              deps.now(),
-            );
-          }
+          const now = await gate.get(row.projectId);
+          if (now) await checkFile(now);
         } catch (e) {
           deps.logger.warn(
             `${row.projectId}: budget file not read again: ${
@@ -255,3 +344,51 @@ export function createCapMerge(deps: CapMergeDeps) {
 }
 
 export type CapMerge = ReturnType<typeof createCapMerge>;
+
+/**
+ * At a start with the wait off (`writeHardCap` off, or `api` mode): a cap that waited applies; one refused in Git is not
+ * applied, the cap before it stays until the next save. Each is logged and audited.
+ */
+export async function releaseCaps(deps: {
+  knex: Knex;
+  audit: AuditLog;
+  logger: LoggerService;
+  now: () => Date;
+}): Promise<void> {
+  const gate = createCapGateStore(deps.knex);
+  const store = createSpendStore(deps.knex);
+  for (const row of await gate.list()) {
+    const saved = capSettingOf(await store.getPolicy(row.projectId));
+    const held = row.inForce;
+    if (!held || sameCap(held, saved)) {
+      await gate.remove(row.projectId);
+      continue;
+    }
+    const refused =
+      row.problem?.kind === 'closed' &&
+      !!row.problem.setting &&
+      sameCap(row.problem.setting, saved);
+    const action = refused ? 'cap.change.kept' : 'cap.change.applied';
+    deps.logger.warn(
+      refused
+        ? `${row.projectId}: ${words(
+            saved,
+          )} was refused in Git and is not applied; ${words(
+            held,
+          )} stays until the next save`
+        : `${row.projectId}: ${words(
+            saved,
+          )} waited for a merge and is applied, the wait being off`,
+    );
+    await deps.audit.append({
+      actor: 'plugin:gcp-spend-protection',
+      action,
+      target: row.projectId,
+      dryRun: false,
+      details: { inForce: words(refused ? held : saved) },
+    });
+    if (refused) {
+      await gate.put(row.projectId, { requests: [] }, deps.now());
+    } else await gate.remove(row.projectId);
+  }
+}

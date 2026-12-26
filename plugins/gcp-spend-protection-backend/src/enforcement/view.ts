@@ -5,6 +5,7 @@
 import {
   CapGateRow,
   CapGateStore,
+  CapSetting,
   capInForceOn,
   capSettingOf,
   sameCap,
@@ -59,43 +60,73 @@ export interface CapView {
 }
 
 export interface CapChangeView {
-  state: 'waiting' | 'refused' | 'differs';
+  /** `open_request`: the saved cap is in force, and an open request carries something else. */
+  state: 'waiting' | 'refused' | 'differs' | 'open_request';
   /** The change request that carries the saved setting. */
   changeRequestUrl?: string;
-  /** An open request of an older save: the saved one is proposed after it. */
-  earlierRequestUrl?: string;
+  /** An open request that carries something else than saved, and what its merge would do. */
+  openRequest?: {
+    url: string;
+    carries: CapFigure;
+    onMerge: 'applies' | 'nothing';
+  };
   detail?: string;
-  inForce: { capMode: 'SOFT' | 'HARD'; capAmount: number | null };
+  inForce: CapFigure;
 }
+
+type CapFigure = { capMode: 'SOFT' | 'HARD'; capAmount: number | null };
+
+const figureOf = (
+  saved: ProjectPolicy,
+  setting: CapSetting | null | undefined,
+): CapFigure => {
+  const policy = capInForceOn(saved, setting);
+  return { capMode: policy.capMode, capAmount: capAmountOf(policy) };
+};
 
 const capChangeOf = (
   row: CapGateRow | undefined,
   saved: ProjectPolicy | undefined,
 ): CapChangeView | undefined => {
   if (!row || !saved) return undefined;
-  const { problem, proposed } = row;
-  if (!row.inForce && problem?.kind !== 'differs') return undefined;
-  const effective = capInForceOn(saved, row.inForce);
-  const inForce = { capMode: effective.capMode, capAmount: capAmountOf(effective) };
+  const { problem } = row;
+  const wanted = capSettingOf(saved);
+  const open = row.requests.filter(r => r.state === 'open');
+  const other = open.find(r => !sameCap(r.setting, wanted));
+  const openRequest = other && {
+    url: other.ref.url,
+    carries: figureOf(saved, other.setting),
+    onMerge: other.cancelled ? ('nothing' as const) : ('applies' as const),
+  };
+  const inForce = figureOf(saved, row.inForce);
+  const extra = openRequest ? { openRequest } : {};
   if (problem?.kind === 'differs') {
     return {
       state: 'differs',
       ...(problem.url ? { changeRequestUrl: problem.url } : {}),
       detail: problem.detail,
       inForce,
+      ...extra,
     };
   }
-  const wanted = capSettingOf(saved);
+  if (!row.inForce) {
+    return openRequest && { state: 'open_request', openRequest, inForce };
+  }
   if (problem?.setting && sameCap(problem.setting, wanted)) {
-    return { state: 'refused', changeRequestUrl: problem.url, inForce };
+    return {
+      state: 'refused',
+      changeRequestUrl: problem.url,
+      inForce,
+      ...extra,
+    };
   }
-  let link = {};
-  if (proposed) {
-    link = sameCap(proposed.setting, wanted)
-      ? { changeRequestUrl: proposed.url }
-      : { earlierRequestUrl: proposed.url };
-  }
-  return { state: 'waiting', ...link, inForce };
+  const own = open.find(r => sameCap(r.setting, wanted));
+  return {
+    state: 'waiting',
+    ...(own ? { changeRequestUrl: own.ref.url } : {}),
+    inForce,
+    ...extra,
+  };
 };
 
 export interface ProjectCapView {
@@ -470,7 +501,10 @@ export function createEnforcementView(deps: {
           const change = capChangeOf(gate.get(id), savedById.get(id));
           // Saved as a hard cap, and no cap in force until the merge.
           const waits =
-            !hardCap && !!change && savedById.get(id)?.capMode === 'HARD';
+            !hardCap &&
+            !!change &&
+            change.state !== 'open_request' &&
+            savedById.get(id)?.capMode === 'HARD';
           return [
             id,
             {
@@ -485,7 +519,10 @@ export function createEnforcementView(deps: {
                 ? {
                     hardCap: {
                       enforced: false as const,
-                      reason: 'waits_for_merge' as const,
+                      reason:
+                        change.state === 'refused'
+                          ? ('merge_refused' as const)
+                          : ('waits_for_merge' as const),
                     },
                   }
                 : {}),

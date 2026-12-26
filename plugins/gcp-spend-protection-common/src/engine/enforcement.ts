@@ -203,6 +203,8 @@ export type HardCapGap =
   | 'lifted'
   /** The saved cap waits for the merge of the budget file (#96). */
   | 'waits_for_merge'
+  /** Its change request was closed without a merge. */
+  | 'merge_refused'
   | NativeArmingGap;
 
 /** Why a Google spend cap is not armed (issue #25). @public */
