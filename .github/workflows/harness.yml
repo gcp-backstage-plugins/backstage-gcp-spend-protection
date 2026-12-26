@@ -98,13 +98,35 @@ jobs:
   #   uses: francoisgn/belayline-agentic-harness/.github/workflows/docs-security.yml@b4e025a16419123fb398e2db23139d5e261e68ce # v0.10.0-dev
   #   with:
   #     gitleaks: false   # already in the security job
-  # security:   # SAST (Semgrep) + SCA (Trivy) + secrets (gitleaks), CI-BUDGET.md §3
-  #   if: (github.event_name == 'pull_request' && !contains(fromJSON('["edited", "labeled", "unlabeled", "closed"]'), github.event.action)) || (github.event_name == 'schedule' && github.event.schedule == '47 5 * * 1')
-  #   permissions:
-  #     contents: read
-  #   uses: francoisgn/belayline-agentic-harness/.github/workflows/security.yml@b4e025a16419123fb398e2db23139d5e261e68ce # v0.10.0-dev
-  #   with:
-  #     semgrep-configs: "p/default p/secrets p/github-actions"   # + p/swift, p/python…
+  security:   # SAST (Semgrep) + SCA (Trivy) + secrets (gitleaks), CI-BUDGET.md §3; the weekly run is the regular CVE check
+    if: (github.event_name == 'pull_request' && !contains(fromJSON('["edited", "labeled", "unlabeled", "closed"]'), github.event.action)) || (github.event_name == 'schedule' && github.event.schedule == '47 5 * * 1')
+    permissions:
+      contents: read
+    uses: francoisgn/belayline-agentic-harness/.github/workflows/security.yml@864d136450bd4f55e46affbe344cf9657adad4ad # v0.10.1
+    with:
+      semgrep-configs: "p/default p/secrets p/github-actions p/typescript"
+      trivy-ignorefile: .trivyignore   # the accepted advisories of scripts/yarn-audit.sh
+
+  # Coverage guard of the weekly CVE check (gcp-backstage-plugins/backstage-gcp-core#143): the `security` job above runs Trivy, which exits 0 on a
+  # tree it could not read. This job is a second Trivy run (its own DB download, about a minute a week) that writes a JSON report and fails when yarn.lock, or the
+  # @backstage/* packages in it, were not analysed (scripts/trivy-coverage-check.py). Weekly only: no second scan per PR.
+  # Same Trivy image as the harness security.yml (aquasec/trivy:0.62.1); the DB download is the only network use.
+  scan-coverage:
+    if: (github.event_name == 'schedule' && github.event.schedule == '47 5 * * 1') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Trivy report of the lockfile
+        run: |
+          docker run --rm -v "$PWD":/src -v "$RUNNER_TEMP":/out aquasec/trivy:0.62.1 fs /src \
+            --scanners vuln --list-all-pkgs --format json --output /out/trivy-report.json --no-progress --quiet
+      - name: yarn.lock and @backstage/* were analysed
+        run: python3 scripts/trivy-coverage-check.py "$RUNNER_TEMP/trivy-report.json"
 
   # Rules check (ADOPTION.md §Plugging a step; needs a harness version that has rules-check.yml): the project's
   # mechanical rules in stele.md, checked by stele on the PR's changed files; without stele.md, a notice and green.

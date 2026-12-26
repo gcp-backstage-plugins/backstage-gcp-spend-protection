@@ -4,8 +4,9 @@ name: CI
 # in each, every step runs even if the previous one failed, so one run gives every finding. `scripts/local-check.sh` replays the same steps locally.
 # Nothing on a draft: it runs on the move to "Ready" (ready_for_review) and on pushes to master.
 # This file runs markdownlint, actionlint, the JSON and README checks, the genericity guard and the check of relative
-# links. The `docs` and `security` jobs of harness.yml are commented out: zizmor, SAST, SCA and secret scanning do not
-# run in CI, and the decisions and job-timeout checks run only in scripts/local-check.sh.
+# links. The `security` job of harness.yml runs SAST, SCA and secret scanning, with the accepted advisories of
+# .trivyignore. Its `docs` job is commented out: zizmor does not run in CI, and the decisions and job-timeout checks run
+# only in scripts/local-check.sh.
 # The `node` job runs the Backstage yarn workspace: install, tsc, lint, test with coverage, build, generated-file checks.
 on:
   push:
