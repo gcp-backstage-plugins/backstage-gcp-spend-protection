@@ -3,9 +3,9 @@ name: CI
 # Project checks, in two Linux jobs, `check` and `node` (budget: .harness/docs/CI-BUDGET.md §2, CI-BASELINE.md §5):
 # in each, every step runs even if the previous one failed, so one run gives every finding. `scripts/local-check.sh` replays the same steps locally.
 # Nothing on a draft: it runs on the move to "Ready" (ready_for_review) and on pushes to master.
-# Division of work with harness.yml (do not pay twice): this file runs markdownlint, actionlint, the JSON and README
-# checks and the genericity guard; the `docs` job of harness.yml runs zizmor, links, decisions and job timeouts, the
-# `security` job SAST, SCA and secrets.
+# This file runs markdownlint, actionlint, the JSON and README checks, the genericity guard and the check of relative
+# links. The `docs` and `security` jobs of harness.yml are commented out: zizmor, SAST, SCA and secret scanning do not
+# run in CI, and the decisions and job-timeout checks run only in scripts/local-check.sh.
 # The `node` job runs the Backstage yarn workspace: install, tsc, lint, test with coverage, build, generated-file checks.
 on:
   push:
@@ -73,6 +73,10 @@ jobs:
       - name: Diagrams up to date with their sources
         if: ${{ !cancelled() }}
         run: python3 .harness/scripts/diagrams-render.py --check
+
+      - name: Documentation links (relative links and anchors)
+        if: ${{ !cancelled() }}
+        run: python3 .harness/scripts/doc-links.py
 
       # repo.genericity (docs/DECISIONS.md): no company-specific value; allow-list in scripts/
       - name: Genericity guard
