@@ -72,6 +72,7 @@ function setup(
     email?: string;
     groups?: string[];
     resolverDown?: boolean;
+    now?: Date;
     pendingOfAnother?: boolean;
     auditDown?: boolean;
   } = {},
@@ -194,7 +195,7 @@ function setup(
       },
     },
     logger: mockServices.logger.mock(),
-    now: () => now,
+    now: () => opts.now ?? now,
     currency: 'EUR',
     pacing: DEFAULT_PACING_CONFIG,
     access: {
@@ -352,6 +353,19 @@ const CONFIGURE = [
 ];
 
 describe('GET /v1/projects', () => {
+  it.each([
+    ['2026-12-01T07:59:00Z', '2026-11', '2026-11-29'],
+    ['2026-12-01T08:00:00Z', '2026-12', '2026-11-30'],
+  ])(
+    "at %s shows Google's month and its complete days",
+    async (at, month, lastDay) => {
+      const { app } = setup({ now: new Date(at) });
+      const res = await request(app).get('/v1/projects');
+      expect(res.body.periodKey).toBe(month);
+      expect(res.body.projects[0].dailySpend[29].date).toBe(lastDay);
+    },
+  );
+
   it('lists exactly the projects gcp-core grants to the caller, enriched', async () => {
     const { app } = setup();
     const res = await request(app).get('/v1/projects');

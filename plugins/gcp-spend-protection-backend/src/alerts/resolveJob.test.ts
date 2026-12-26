@@ -68,4 +68,47 @@ describeWithPostgres('alert-resolve job on PostgreSQL 16', () => {
     expect(run.status).toBe('failed');
     expect(JSON.stringify(run)).not.toContain('example.com');
   });
+
+  const signal = (projectId: string, periodKey: string, at: string) => ({
+    projectId,
+    signalType: 'GROWTH' as const,
+    severity: 'WARNING' as const,
+    periodKey,
+    currentCost: 1,
+    observedAt: new Date(at),
+  });
+  const resolveAt = (at: string) =>
+    runAlertResolution({
+      store,
+      quietHours: 48,
+      logger: mockServices.logger.mock(),
+      now: () => new Date(at),
+    });
+
+  it.each([
+    ['winter', '2026-12-01T07:59:00Z', '2026-12-01T08:00:00Z', '2026-11'],
+    ['summer', '2027-07-01T06:59:00Z', '2027-07-01T07:00:00Z', '2027-06'],
+  ])(
+    "keeps an alert until Google's month ends (%s)",
+    async (_season, before, after, period) => {
+      const { id } = await store.applyAlertSignal(
+        signal(`demo-project-${period}`, period, before),
+      );
+      await resolveAt(before);
+      expect((await store.getAlert(id))?.status).toBe('OPEN');
+      await resolveAt(after);
+      expect(await store.getAlert(id)).toMatchObject({
+        status: 'RESOLVED',
+        resolution: 'new_period',
+      });
+    },
+  );
+
+  it('keeps an alert stored under the UTC month, ahead of the billing month at the upgrade', async () => {
+    const { id } = await store.applyAlertSignal(
+      signal('demo-project-003', '2028-01', '2028-01-01T03:00:00Z'),
+    );
+    await resolveAt('2028-01-01T04:00:00Z');
+    expect((await store.getAlert(id))?.status).toBe('OPEN');
+  });
 });

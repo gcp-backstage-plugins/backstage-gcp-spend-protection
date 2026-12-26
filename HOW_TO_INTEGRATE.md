@@ -543,10 +543,8 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 ### Hard caps
 
 A project saved with a **hard** cap asks the plugin to stop its spend once the month-to-date net cost reaches
-`threshold × (1 + margin)`. **A month, for a cap, its cost and a lift, is the Cloud Billing month: it starts at
-midnight US Pacific time** ([budgets](https://docs.cloud.google.com/billing/docs/how-to/budgets)), 07:00 or 08:00 UTC.
-The page's month-to-date figure and the pacing alerts still use the UTC month, so they differ from the cap's for those
-hours. What "stop" means is an **enforcement provider**:
+`threshold × (1 + margin)`. **A month is the Cloud Billing month: it starts at midnight US Pacific time**
+([budgets](https://docs.cloud.google.com/billing/docs/how-to/budgets)), 07:00 or 08:00 UTC. What "stop" means is an **enforcement provider**:
 
 | `enforcement.defaultProvider` | What it does |
 |---|---|
@@ -901,6 +899,24 @@ on a new branch in the meantime.
 - Whenever `gcpSpendProtection` is configured, the `alert-resolve` job runs every 30 minutes (one instance at a time)
   and resolves alerts of a past month or without a signal for `alerts.quietHoursToResolve` hours, with or without the
   billing export.
+
+**Months and days are Google's.** A month starts and a day is cut at midnight US Pacific time, as in
+[Cloud Billing reports](https://docs.cloud.google.com/billing/docs/how-to/reports): the page's month and month to date,
+the daily figures, pacing, caps and the resolution of alerts of a past month. **Upgrading** from a version that counted
+them in UTC: the next scan reads its window again (`growthDetection.baselineDays` + 1 days, and the month to date) and
+replaces the cached days from the first one the export answers, so a figure may move from one day or month to the one
+before; older days keep their UTC cut. An open alert stored under the next month (raised in the first hours of a UTC month) stays
+open until it is quiet or that month ends. Both versions must not run side by side: the older one writes UTC days.
+
+**To go back** to a version that counted in UTC: no migration to undo. Stop every backend instance and start the older
+version. It overwrites the days it reads again but removes none, so a cost could stay on two neighbouring days; to
+avoid that, delete what it will read again before starting it (its next scan writes it back), on the plugin's database:
+
+```sql
+DELETE FROM spend_cost_daily WHERE usage_date >= LEAST(date_trunc('month', now())::date, current_date - 29);
+```
+
+`29` is `growthDetection.baselineDays` + 1.
 
 ### Going live, and upgrading to gcp-core 0.2.0
 

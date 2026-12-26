@@ -4,11 +4,12 @@
  */
 import type { BigQueryParam } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
+  addDays,
+  billingDay,
+  billingDayStart,
   simulateProjectCosts,
   SimulationScenario,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
-
-const DAY = 86_400_000;
 
 export interface SimulatedExportProject {
   projectId: string;
@@ -34,7 +35,7 @@ export function simulatedBillingExportHandlers(options: {
       historyDays: 40,
     }),
   );
-  const today = Math.floor(options.now.getTime() / DAY) * DAY;
+  const today = billingDay(options.now);
   const from = (params: Record<string, BigQueryParam>) =>
     params.from instanceof Date ? params.from.getTime() : 0;
 
@@ -84,22 +85,22 @@ export function simulatedBillingExportHandlers(options: {
       ],
     },
     {
-      match: /DATE\(usage_start_time\)/,
+      match: /AS usage_date/,
       rows: params =>
         sims.flatMap(sim => {
           const days = sim.dailyNetCosts.map((netCost, i) => ({
-            day: today - (sim.dailyNetCosts.length - i) * DAY,
+            day: addDays(today, i - sim.dailyNetCosts.length),
             netCost,
           }));
           const partial = sim.hourly
-            .filter(h => h.hourStart.getTime() >= today)
+            .filter(h => h.hourStart >= billingDayStart(today))
             .reduce((s, h) => s + h.netCost, 0);
           days.push({ day: today, netCost: partial });
           return days
-            .filter(d => d.day >= from(params))
+            .filter(d => billingDayStart(d.day).getTime() >= from(params))
             .map(d => ({
               project_id: sim.projectId,
-              usage_date: new Date(d.day).toISOString().slice(0, 10),
+              usage_date: d.day,
               net_cost: d.netCost,
             }));
         }),

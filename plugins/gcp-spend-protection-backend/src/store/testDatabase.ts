@@ -13,6 +13,17 @@ export const describeWithPostgres: jest.Describe = TEST_PG_URL
   ? describe
   : describe.skip;
 
+/**
+ * A `date` column is a day, not an instant: the driver turns it into local midnight, one day early once written in UTC
+ * on a server east of it. Every query must read it as text (`usage_date::text`); reading it as a date fails here, in
+ * any time zone.
+ */
+const refuseDates = (knex: Knex) =>
+  // 1082: the type id of `date` in PostgreSQL.
+  knex.client.driver.types.setTypeParser(1082, () => {
+    throw new Error('a date column was not read as text');
+  });
+
 export async function createTestDatabase(): Promise<{
   knex: Knex;
   drop: () => Promise<void>;
@@ -28,6 +39,7 @@ export async function createTestDatabase(): Promise<{
     connection: url.toString(),
     pool: { min: 0, max: 5 },
   });
+  refuseDates(knex);
   return {
     knex,
     drop: async () => {
