@@ -1173,27 +1173,100 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
       expect(starts(google).filter(c => c.includes('/web')).length).toBe(9);
     });
 
-    it('gives up after 7 days: stays off, mailed, and nothing says it tries again', async () => {
-      const { lift, follow, view, google } = await two();
+    /** Seven days of failed starts, then the next pass. */
+    const weekLater = async (follow: () => Promise<void>) => {
+      await knex('spend_workload_stops')
+        .whereNotNull('start_failed_since')
+        .update({
+          start_failed_since: new Date(Date.now() - 7 * 86_400_000),
+        });
+      await passes(follow, 3);
+    };
+
+    /** A higher cap, still under the spend: a lift that ended holds no more. */
+    const raise = () =>
+      knex('spend_project_policies').update({ monthly_threshold: 700 });
+
+    it('stops asking after 7 days, tells once, and takes no new cap until it is settled (#148)', async () => {
+      const { lift, follow, view, google, runAgain } = await two();
       refuseWeb(google);
       await lift();
       await knex('spend_workload_stops').update({
         start_failed_since: new Date(Date.now() - 6.9 * 86_400_000),
       });
       await passes(follow, 1);
-      expect((await view()).cap.status).toBe('lift_unconfirmed');
-      await knex('spend_workload_stops').update({
-        start_failed_since: new Date(Date.now() - 7 * 86_400_000),
-      });
       const asked = starts(google).length;
       mails.length = 0;
-      await passes(follow, 3);
+      await weekLater(follow);
       expect(starts(google)).toHaveLength(asked);
-      expect((await view()).cap.status).toBe('lifted');
+      expect((await view()).cap.status).toBe('lift_unconfirmed');
+      const { note } = (await view()).cap;
+      expect(note).toMatch(/web stays off, not started by the plugin anymore/);
+      expect(note).toContain('No new cap is applied to this project');
+      expect(note).not.toContain('asks again');
       const mail = about(/web stays off, not started by the plugin anymore/);
       expect(mail).toHaveLength(1);
       expect(mail[0]).toContain('FORBIDDEN');
-      expect(mail[0]).not.toContain('asks again');
+      expect(mail[0]).toMatch(/FinOps release/);
+      // A crossing, of the same cap or of a higher one: nothing is stopped.
+      const stops = () =>
+        google.calls.filter(c => c.startsWith('instances.stop')).length;
+      const before = stops();
+      await runAgain();
+      await raise();
+      await runAgain();
+      expect(stops()).toBe(before);
+      expect(await knex('spend_caps')).toHaveLength(1);
+    });
+
+    it('is settled once somebody starts the machine, and takes a cap again', async () => {
+      const { lift, follow, view, google, runAgain } = await two();
+      refuseWeb(google);
+      await lift();
+      await weekLater(follow);
+      [...google.vms.values()].find(v => v.name === 'web')!.status = 'RUNNING';
+      await passes(follow, 1);
+      expect((await view()).cap.status).toBe('lifted');
+      await raise();
+      await runAgain();
+      expect(await knex('spend_caps')).toHaveLength(2);
+      expect(vmStates(google).web).not.toBe('RUNNING');
+    });
+
+    it('is settled once FinOps releases it, and takes a cap again', async () => {
+      const google = createSimulatedWorkloadApi();
+      google.addVm(PROJECT, 'web');
+      const t = await start(google, { finops: true });
+      await t.save();
+      await t.run();
+      refuseWeb(google);
+      await t.lift();
+      await weekLater(t.follow);
+      const res = await request(t.server)
+        .post(`${BASE}/projects/${PROJECT}/lift-cap`)
+        .set(AUTH)
+        .send({ release: true });
+      expect(res.status).toBe(200);
+      await raise();
+      await t.runAgain();
+      expect(await knex('spend_caps')).toHaveLength(2);
+    });
+
+    it('does not start a machine given up before, and holds its project (upgrade)', async () => {
+      const { lift, follow, view, google } = await two();
+      refuseWeb(google);
+      await lift();
+      // As the previous version left a machine it had given up, its lift not ended.
+      await knex('spend_workload_stops')
+        .whereNotNull('start_failed_since')
+        .update({
+          state: 'left',
+          start_failed_since: new Date(Date.now() - 8 * 86_400_000),
+        });
+      const asked = starts(google).length;
+      await passes(follow, 2);
+      expect(starts(google)).toHaveLength(asked);
+      expect((await view()).cap.status).toBe('lift_unconfirmed');
     });
 
     it('a VM that runs again leaves the list at the next pass', async () => {

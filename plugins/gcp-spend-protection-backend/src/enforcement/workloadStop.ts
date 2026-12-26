@@ -616,6 +616,11 @@ export function createWorkloadStopProvider(
         notBefore(startAfter);
       };
 
+      const givenUp = (row: WorkloadStop) =>
+        !!row.startFailedSince &&
+        deps.now().getTime() - row.startFailedSince.getTime() >=
+          START_GIVE_UP_MS;
+
       const liftVm = async (stored: WorkloadStop) => {
         const name = short(stored.resource);
         const before = stored.before as VmBefore;
@@ -677,6 +682,10 @@ export function createWorkloadStopProvider(
           ) {
             current = { ...current, startRequestId: null };
           }
+        }
+        // Seven days asked: not asked again, and the cap stays unsettled (`workload-start-limit`).
+        if (givenUp(current)) {
+          return save(current, { startRequestId: null });
         }
         if (
           current.startAfter &&
@@ -750,21 +759,10 @@ export function createWorkloadStopProvider(
 
       for (const row of await records.list(capId)) {
         const name = short(row.resource);
-        const expired =
-          !!row.startFailedSince &&
-          (row.state === 'stopped' || row.state === 'planned') &&
-          deps.now().getTime() - row.startFailedSince.getTime() >=
-            START_GIVE_UP_MS;
-        if (expired) await save(row, { state: 'left', startRequestId: null });
-        // Given up: looked at only to see it running again.
-        if (expired || (row.state === 'left' && row.startError)) {
-          try {
-            const vm = await clients.getInstance(row.resource);
-            if (vm.status === 'RUNNING') await back(row);
-          } catch (e) {
-            logger.warn(`${name} not read: ${errorSummary(e)}`);
-          }
-          continue;
+        // Given up by an earlier version: held like the others until somebody settles it.
+        if (row.state === 'left' && row.startError) {
+          row.state = 'stopped';
+          await save(row, {});
         }
         if (row.state !== 'stopped' && row.state !== 'planned') continue;
         if (signal.aborted || deps.now().getTime() - began > LIFT_BUDGET_MS) {
@@ -793,16 +791,14 @@ export function createWorkloadStopProvider(
       const off = after.filter(
         r => r.startError && (r.state === 'stopped' || r.state === 'planned'),
       );
-      const down = off
-        .filter(r => r.startFailedSince)
+      const failing = off.filter(r => r.startFailedSince);
+      const down = failing
+        .filter(r => !givenUp(r))
         .map(
           r => `${short(r.resource)} could not be started (${r.startError}).`,
         );
-      const unproven = off
-        .filter(r => !r.startFailedSince)
-        .map(r => `${short(r.resource)} stays off: ${UNPROVEN}.`);
-      const givenUp = after
-        .filter(r => r.startError && r.state === 'left')
+      const abandoned = failing
+        .filter(givenUp)
         .map(
           r =>
             `${short(
@@ -811,11 +807,19 @@ export function createWorkloadStopProvider(
               r.startError
             }).`,
         );
+      const unproven = off
+        .filter(r => !r.startFailedSince)
+        .map(r => `${short(r.resource)} stays off: ${UNPROVEN}.`);
       // What to do comes first: a long list is cut at its end.
       const needs = [
-        ...(off.length || givenUp.length
+        ...(off.length
           ? [
               'Free capacity or quota, or grant the permission a start needs, then start them in Compute Engine if they should run, or have FinOps release the cap.',
+            ]
+          : []),
+        ...(abandoned.length
+          ? [
+              'No new cap is applied to this project until they run again or FinOps releases the cap.',
             ]
           : []),
         ...(down.length
@@ -825,7 +829,7 @@ export function createWorkloadStopProvider(
           : []),
         ...unproven,
         ...down,
-        ...givenUp,
+        ...abandoned,
       ];
       const actions = [
         ...(restored.length ? [`running again: ${named(restored)}`] : []),
@@ -837,7 +841,7 @@ export function createWorkloadStopProvider(
         return {
           status: 'lifted',
           actions,
-          ...(restored.length || left.length || givenUp.length
+          ...(restored.length || left.length
             ? { report: actions.join('\n') }
             : {}),
         };

@@ -736,7 +736,10 @@ At the crossing (billing export, as for `webhook`), for a project listed now:
   releases the cap (`{"release": true}`).
 - **A start that fails** (no capacity, quota, a permission missing): tried again after 5 minutes, then twice as long
   each time, at most every 6 hours; the others are started meanwhile. The mail and the page name each VM and the reason.
-  **After 7 days** the VM stays off: the plugin stops asking, says so in a mail, and the lift ends (proposed).
+  **After 7 days** the plugin stops asking and says so in a mail and on the page. The lift stays not confirmed, and **no
+  new cap is applied to the project**, Google spend caps included, until it is settled: somebody starts the VM (seen
+  within 5 minutes), or FinOps releases the cap (`POST /api/gcp-spend-protection/v1/projects/<gcp-project-id>/lift-cap`
+  with `{"release": true}`).
 - A VM that got the exclusion label since the cap is not started, and is named as left as it is (proposed).
 - **Mails**: the end of a lift (what runs again, what was left and why), and what a person has to do, once per VM and
   state. Another refused call (a list or a read) is tried five times, then FinOps is mailed with the error: the plugin

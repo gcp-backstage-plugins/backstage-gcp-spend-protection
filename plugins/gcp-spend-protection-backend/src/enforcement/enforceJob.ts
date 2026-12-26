@@ -7,6 +7,7 @@
  * Calls for one project run one at a time, across replicas and between the job and a lift (advisory lock).
  */
 import type { LoggerService } from '@backstage/backend-plugin-api';
+import { WORKLOAD_STOP_PROVIDER } from './workloadStop';
 import { redactText } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import {
   AuditLog,
@@ -569,8 +570,17 @@ async function runNativeCaps(deps: EnforcementDeps): Promise<void> {
   const stillArmed: Record<string, string[]> = {};
   const before = await deps.store.getState<StoredNativeCheck>(NATIVE_CHECK_KEY);
   const ceiling = armingCeiling(max);
+  // A workload stop not settled keeps every new cap off the project, Google's included (#148).
+  const unsettled = new Set(
+    (await deps.caps.list())
+      .filter(c => c.provider === WORKLOAD_STOP_PROVIDER && !!c.liftRequestedAt)
+      .filter(c => !!capInForce([c]))
+      .map(c => c.projectId),
+  );
   for (const projectId of projects) {
-    const arming = ceiling.forOneProject();
+    const arming = unsettled.has(projectId)
+      ? { full: () => true, used: () => {} }
+      : ceiling.forOneProject();
     try {
       await withAdvisoryLock(deps.knex, lockKey(projectId), async () => {
         const result = await reconcileProject(native, projectId, {
