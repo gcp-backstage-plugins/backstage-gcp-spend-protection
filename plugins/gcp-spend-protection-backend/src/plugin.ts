@@ -362,9 +362,8 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             },
             installation: installationLabel,
             account: async projectId =>
-              (await listInventory()).find(
-                p => p.projectId === projectId,
-              )?.billingAccountId ?? config?.billingAccountId,
+              (await listInventory()).find(p => p.projectId === projectId)
+                ?.billingAccountId ?? config?.billingAccountId,
             now: () => new Date(),
           }),
           // No `problem`: a configuration that stops nothing must still lift what was stopped.
@@ -664,6 +663,15 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
 
         if (config) {
           const gcpCore = deps.gcpCore;
+          if (
+            config.mutationMode === 'gitops' &&
+            config.mode !== 'active' &&
+            !gcpCore.settings.shadowMode
+          ) {
+            logger.info(
+              `budget-sync runs in shadow mode with gcpCore.shadowMode off: nothing is sent to the GitOps provider, so neither the token nor the budget file is tested: set gcpCore.shadowMode: true to test them`,
+            );
+          }
           await deps.scheduler.scheduleTask({
             id: BUDGET_SYNC_JOB,
             frequency: { cron: config.budgetSync.scheduleCron },

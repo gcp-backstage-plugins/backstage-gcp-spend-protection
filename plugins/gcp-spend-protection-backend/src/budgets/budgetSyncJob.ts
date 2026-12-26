@@ -1516,8 +1516,10 @@ async function syncGitOps(
     };
   }
   let alertContacts: string[] = [];
+  // With only the plugin's switch on, nothing is sent, not even a read: an open request is looked at once live.
+  const silent = shadow && !deps.coreShadowMode;
   try {
-    if (row.changeRequest) {
+    if (row.changeRequest && !silent) {
       // Whether the request was opened for the latest save, from the save it records (the status may be FAILED
       // after a provider error while polling); rows from before that record fall back to the status.
       const ofLatestSave = row.changeRequestFor
@@ -1555,6 +1557,71 @@ async function syncGitOps(
     const path = budgetPath(pathTemplate, target.projectId);
     alertContacts = await contactsForGit(deps, target.projectId);
     const content = stableJson(buildBudgetFile({ ...target, alertContacts }));
+    // Built at each use: the branch name is one per attempt (gcp-core refuses an existing branch).
+    const request = () => ({
+      repository,
+      baseBranch,
+      // One branch per attempt: gcp-core refuses an existing branch.
+      branch: `${BRANCH_PREFIX}${target.projectId}-${deps.now().getTime()}`,
+      title: `Budget of ${target.projectId}: ${target.amount} ${target.currency}`,
+      description: `Monthly budget of ${target.projectId} set to ${target.amount} ${target.currency} in Backstage (gcp-spend-protection).`,
+      mutations: [replaceFileMutation(path, content)],
+      actorEmail: policy.updatedBy,
+      // Checked by gcp-core, then written byte for byte in the title, commit message and description
+      // (`name-123456` included), except a part a forge reads as a reference: a `gh-`/`gl-` word, or a prefix
+      // of `gcpCore.referencePrefixes`, gets a zero-width space before its digits.
+      projectId: target.projectId,
+    });
+    // Counted, never named.
+    const details: Record<string, unknown> = {
+      amount: target.amount,
+      currency: target.currency,
+      path,
+      ...(alertContacts.length ? { alertContacts: alertContacts.length } : {}),
+    };
+    // With gcp-core in shadow mode, the token and the target file are tested by reads alone (#126).
+    let tested: string | undefined;
+    if (deps.coreShadowMode && deps.gitops.id === 'simulated') {
+      // gcp-core's default: it would answer for a repository nobody has read.
+      details.preview = 'simulated';
+      tested =
+        'the Git provider is simulated, nothing was tested: set gcpCore.gitops.provider (gitlab or github)';
+    } else if (deps.coreShadowMode) {
+      const preview = await deps.gitops.previewChangeRequest?.(request());
+      details.preview = preview?.status ?? 'not checked';
+      if (preview?.status === 'refused') {
+        const { reason, code, message, paths } = preview.refusal!;
+        // The error filter hides a long path in a message: it is said apart, as it is, only when it is the budget file
+        // or a directory above it. A provider of the adopter may name anything there: the filtered message says the rest.
+        const file = (paths?.length ? paths : [path])
+          .filter(p => p === path || path.startsWith(`${p}/`))
+          .join(', ');
+        const error = `${errorSummary(
+          withoutContacts(
+            new GcpCoreError(
+              code,
+              `the GitOps preview refused (${reason}): ${message}`,
+            ),
+            alertContacts,
+          ),
+        )}${file ? ` (file: ${file})` : ''}`;
+        await deps.audit.append({
+          actor: ACTOR,
+          action: 'budget.sync',
+          target: target.projectId,
+          dryRun: true,
+          details: { ...details, reason, ...(file ? { file } : {}) },
+        });
+        return { status: 'FAILED', error };
+      }
+      tested = preview
+        ? `the repository was read: ${
+            preview.status === 'no_change'
+              ? 'the file already holds this budget'
+              : 'the change request would be opened'
+          }; not checked: ${preview.notChecked.join(', ')}`
+        : 'the repository was not checked: the GitOps provider has no preview';
+    }
     const result = await shadowWriteKeepingWrites({
       onAuditFailure: () => {
         deps.auditFailures.n++;
@@ -1565,33 +1632,10 @@ async function syncGitOps(
       target: target.projectId,
       actor: ACTOR,
       audit: deps.audit,
-      // Counted, never named.
-      details: {
-        amount: target.amount,
-        currency: target.currency,
-        path,
-        ...(alertContacts.length
-          ? { alertContacts: alertContacts.length }
-          : {}),
-      },
+      details,
       write: async () => {
         try {
-          return await deps.gitops.openChangeRequest({
-            repository,
-            baseBranch,
-            // One branch per attempt: gcp-core refuses an existing branch.
-            branch: `${BRANCH_PREFIX}${target.projectId}-${deps
-              .now()
-              .getTime()}`,
-            title: `Budget of ${target.projectId}: ${target.amount} ${target.currency}`,
-            description: `Monthly budget of ${target.projectId} set to ${target.amount} ${target.currency} in Backstage (gcp-spend-protection).`,
-            mutations: [replaceFileMutation(path, content)],
-            actorEmail: policy.updatedBy,
-            // Checked by gcp-core, then written byte for byte in the title, commit message and description
-            // (`name-123456` included), except a part a forge reads as a reference: a `gh-`/`gl-` word, or a prefix
-            // of `gcpCore.referencePrefixes`, gets a zero-width space before its digits.
-            projectId: target.projectId,
-          });
+          return await deps.gitops.openChangeRequest(request());
         } catch (e) {
           // gcp-core audits the provider's write in its own log (`gcpcore.gitops.change_request.open`, overrides.audit)
           // and throws AuditAfterWriteError when that row fails after the request was opened: the request exists,
@@ -1610,7 +1654,9 @@ async function syncGitOps(
         }
       },
     });
-    if (!result.executed) return { status: 'SHADOW' };
+    if (!result.executed) {
+      return { status: 'SHADOW', ...(tested ? { error: tested } : {}) };
+    }
     const opened = result.result;
     if (opened.status === 'opened' && opened.changeRequest) {
       return { status: 'AWAITING_MERGE', changeRequest: opened.changeRequest };
