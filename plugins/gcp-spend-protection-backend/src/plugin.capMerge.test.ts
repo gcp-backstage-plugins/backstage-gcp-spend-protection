@@ -386,6 +386,11 @@ describeWithPostgres(
           .post(`${BASE}/projects/${PROJECT}/lift-cap`)
           .set(AUTH)
           .send({});
+      const restore = () =>
+        request(server)
+          .post(`${BASE}/projects/${PROJECT}/restore-cap-amount`)
+          .set(AUTH)
+          .send({});
       const settings = async () =>
         (await request(server).get(`${BASE}/settings`).set(AUTH)).body;
       const audited = async () =>
@@ -401,6 +406,7 @@ describeWithPostgres(
         save,
         view,
         lift,
+        restore,
         settings,
         audited,
         mails,
@@ -736,33 +742,6 @@ describeWithPostgres(
       expect((await shadow.view()).hardCap).toBeUndefined();
     });
 
-    it('saves a policy only once the merge being recorded is done', async () => {
-      const t = await start();
-      await t.save('SOFT');
-      let saved = false;
-      let release = () => {};
-      const held = new Promise<void>(r => {
-        release = r;
-      });
-      let locked = () => {};
-      const taken = new Promise<void>(r => {
-        locked = r;
-      });
-      const holder = knex.transaction(async trx => {
-        await createCapGateStore(trx).lock(PROJECT);
-        locked();
-        await held;
-      });
-      await taken;
-      const writing = t.save().then(() => {
-        saved = true;
-      });
-      await new Promise(r => setTimeout(r, 300));
-      expect(saved).toBe(false);
-      release();
-      await Promise.all([holder, writing]);
-    });
-
     describe('an open request that carries something else than the saved policy', () => {
       it.each([
         ['turned soft', ['SOFT', 500, 20]],
@@ -969,6 +948,60 @@ describeWithPostgres(
       expect((await t.lift()).status).toBe(200);
       const [cap] = await knex('spend_caps');
       expect(Number(cap.held_up_to)).toBe(600);
+      // The lift held 600 only: the merged raise arms Google's cap again.
+      await t.sync();
+      t.forge.merge();
+      await t.sync();
+      await t.enforce();
+      const [armed] = await knex('spend_native_caps');
+      expect(armed.state).toBe('armed');
+      expect(
+        ([...google.budgets.values()][0] as any).amount.specifiedAmount.units,
+      ).toBe('1200');
+    });
+
+    it('restores a Google cap changed by hand to what is in force, not to what waits', async () => {
+      const google = createSimulatedSpendCapApi();
+      const t = await start(
+        createForge(),
+        { provider: 'gcp-native-spend-cap' },
+        google,
+      );
+      await t.save();
+      await t.sync();
+      t.forge.merge();
+      await t.sync();
+      await t.enforce();
+      const budget = () => [...google.budgets.values()][0] as any;
+      budget().amount.specifiedAmount.units = '50';
+      await t.enforce();
+      await t.save('HARD', 1000);
+      expect((await t.restore()).status).toBeLessThan(300);
+      expect(budget().amount.specifiedAmount.units).toBe('600');
+    });
+
+    it('applies a cancelled request again once its values are saved again', async () => {
+      const t = await inForce();
+      await t.save('HARD', 1000);
+      await t.sync();
+      await t.save('SOFT');
+      await t.save('HARD', 1000);
+      expect((await t.view()).capChange.changeRequestUrl).toBe(
+        t.forge.requests[1].url,
+      );
+      t.forge.merge(1);
+      await t.sync();
+      expect((await t.view()).capChange).toBeUndefined();
+    });
+
+    it('says nothing of a merged file while a request is open', async () => {
+      const t = await inForce();
+      await t.save('HARD', 1000);
+      await t.sync();
+      t.forge.edit({ hardCapMarginPct: 90 });
+      await knex('spend_cap_gate').update({ checked_at: null });
+      await t.sync();
+      expect(t.mails.filter(m => /differs/.test(m.text))).toEqual([]);
     });
 
     it('saves a policy only once the merge being recorded is done', async () => {
