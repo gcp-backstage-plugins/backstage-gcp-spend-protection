@@ -57,6 +57,9 @@ Deviations from the spec that an agent proposes (each with its ADR and a `status
 bind until the operator accepts them; the accepted one moves to the table above as `in force`. Kept outside the
 table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 
+- 2026-12-26 · `engines.billing-day` · A day of a cost is cut at midnight US Pacific time, as in Google's billing reports:
+  what the code does since #130. `engines.billing-month` speaks of the month only. Source: Agent proposal, 2026-12-26.
+  Status: proposed.
 - 2026-12-25 · `enforcement.native-arm-ahead` · The Google spend caps are created as soon as a hard cap is saved, before
   the crossing (no call pauses a service on demand), without reading the billing export; the plugin's net-cost crossing
   triggers nothing for this provider (#25). Source: Agent proposal, 2026-12-25. Status: proposed.
