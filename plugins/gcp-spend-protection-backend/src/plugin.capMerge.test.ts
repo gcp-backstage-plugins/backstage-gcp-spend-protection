@@ -876,6 +876,9 @@ describeWithPostgres(
         t.now.net = 100_000;
         await t.enforce();
         expect(t.caps).toEqual([840]);
+        // Superseded: it applies nothing, and nothing is left to say of the project.
+        expect((await t.view()).capChange).toBeUndefined();
+        expect(await t.audited()).toContain('cap.change.cancelled');
       });
 
       it('applies a first cap once the file is set back to the saved values', async () => {
@@ -992,6 +995,7 @@ describeWithPostgres(
       t.forge.merge(1);
       await t.sync();
       expect((await t.view()).capChange).toBeUndefined();
+      expect(await t.audited()).not.toContain('cap.change.cancelled');
     });
 
     it('says nothing of a merged file while a request is open', async () => {
