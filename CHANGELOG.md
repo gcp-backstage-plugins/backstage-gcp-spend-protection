@@ -17,6 +17,10 @@ Whatever the commit you come from:
 
 ### To go back
 
+> [!WARNING]
+> **Going back to a version without `20261231000000_cap_gate.js` applies every saved hard cap at once, the ones refused
+> in Git included.** Merge, or save back what waits or was refused, before you go back.
+
 1. **Lift every cap first** and wait until no project says `lift not confirmed`
    ([Going back to an earlier version](HOW_TO_INTEGRATE.md#going-back-to-an-earlier-version)). Save the projects that
    use Google spend caps as soft caps and let a run pass: those caps stay armed at Google whatever version runs.
@@ -34,7 +38,7 @@ Whatever the commit you come from:
 
    | Migration | Came with | Undoing it forgets |
    |---|---|---|
-   | `20261231000000_cap_gate.js` | #141 | the caps that wait for a merge: **the older version applies every saved cap at once** |
+   | `20261231000000_cap_gate.js` | #141 | what waits or was refused: **the older version applies every saved cap at once** |
    | `20261230000000_budget_amounts.js` | #127 | what was written to Google and the noted differences |
    | `20261229010000_workload_stops.js` | #129 | **the saved state of what was stopped**: restore by hand what is not restored |
    | `20261229000000_native_spend_caps.js` | #128 | which Google spend caps the plugin armed |
@@ -75,8 +79,9 @@ Whatever the commit you come from:
 - The next scan reads its window again and replaces the cached days: a figure may move from one day or month to the one
   before (#134).
 - Before `gitops.writeHardCap: true`, copy the new `schemas/budget-file.schema.json` into your budgets repository: the
-  older copy refuses the new fields. Turning it on keeps the caps already saved in force; turning it off applies at once
-  what waited for a merge (#141).
+  older copy refuses the new fields. Turning it on keeps the caps already saved in force; turning it off (or moving to `api` mode)
+  applies at once what **waited** for a merge; a cap **refused** in Git is not applied, the one before it stays until the
+  next save (#141).
 - Only if you use the workload stop, grant: `compute.instances.list`, `.get`, `.stop`, `.start`,
   `compute.zoneOperations.list`, `compute.addresses.list`; for Cloud Run `run.services.list`, `.get`, `.update`, and
   `iam.serviceAccounts.actAs` on the service accounts you list ([IAM](docs/iam-permissions.md)). Unused, nothing is
