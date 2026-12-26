@@ -254,6 +254,46 @@ describeWithPostgres('runSpendScan: guards of the engines', () => {
     });
   });
 
+  it('takes the first day of the growth history whatever the order of the answer', async () => {
+    const daily = Array.from({ length: 10 }, (_, i) => ({
+      project_id: 'demo-explosion',
+      usage_date: dateKey(today - (i + 1) * DAY),
+      net_cost: 100,
+    }));
+    const hourly = Array.from({ length: 24 }, (_, i) => ({
+      project_id: 'demo-explosion',
+      hour_start: new Date(
+        Math.floor(now.getTime() / HOUR) * HOUR - (24 - i) * HOUR,
+      ).toISOString(),
+      net_cost: 100,
+    }));
+    // The latest day first, the oldest in the middle.
+    daily.push(...daily.splice(3, 4));
+    await scan(reader(daily, hourly));
+    const [growth] = await store.listAlerts({
+      projectIds: ['demo-explosion'],
+      signalTypes: ['GROWTH'],
+    });
+    expect(growth.details).toMatchObject({ historyDays: 10 });
+  });
+
+  it('replaces the cache from the earliest day of the answer, whatever its order', async () => {
+    await store.upsertDailyCosts([
+      { projectId: 'demo-normal', usageDate: '2026-11-10', netCost: 9 },
+    ]);
+    const row = (usage_date: string) => ({
+      project_id: 'demo-explosion',
+      usage_date,
+      net_cost: 1,
+    });
+    await scan(
+      reader([row('2026-11-18'), row('2026-11-09'), row('2026-11-12')]),
+    );
+    expect(
+      await store.dailyCosts('demo-normal', '2026-11-01', '2026-11-30'),
+    ).toEqual([]);
+  });
+
   it('raises PACING only when both the project policy and the configuration enable it', async () => {
     const monthDays = Array.from({ length: 19 }, (_, i) => ({
       project_id: 'demo-pacing',
