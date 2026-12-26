@@ -1201,7 +1201,6 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
       google.addVm(PROJECT, 'db');
       google.slow.startError = '';
       refuseWeb(google);
-      google.fail('instances.getInstance', {});
       await lift();
       expect((await view()).cap.note).toContain('web could not be started');
       // Looked at again within minutes, however far the next start is.
@@ -1255,6 +1254,65 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
         about(/web: left as it is, it has the exclusion label since/),
       ).toHaveLength(1);
     });
+
+    const webRow = () =>
+      knex('spend_workload_stops').where('resource', 'like', '%/web').first();
+
+    it('does not say "stays off" of a VM that runs when the 7 days end', async () => {
+      const { lift, follow, view, google } = await two();
+      refuseWeb(google);
+      await lift();
+      await knex('spend_workload_stops').update({
+        start_failed_since: new Date(Date.now() - 8 * 86_400_000),
+      });
+      [...google.vms.values()].find(v => v.name === 'web')!.status = 'RUNNING';
+      mails.length = 0;
+      await passes(follow, 1);
+      expect((await view()).cap.status).toBe('lifted');
+      expect(about(/stays off/)).toEqual([]);
+    });
+
+    it('counts the 7 days from the first failure, and asks again within minutes', async () => {
+      const { lift, follow, google } = await two();
+      refuseWeb(google);
+      await lift();
+      const since = (await webRow()).start_failed_since;
+      await passes(follow, 8);
+      expect((await webRow()).start_failed_since).toEqual(since);
+      // The next start is hours away: the VM is still looked at within 5 minutes.
+      const [cap] = await knex('spend_caps');
+      expect(cap.next_attempt_at.getTime() - Date.now()).toBeLessThan(310_000);
+    });
+
+    it('a VM deleted since is not listed as given up', async () => {
+      const { lift, follow, view, google } = await two();
+      refuseWeb(google);
+      await lift();
+      [...google.vms.values()].find(v => v.name === 'web')!.id = '4242';
+      mails.length = 0;
+      await passes(follow, 1);
+      expect((await view()).cap.status).toBe('lifted');
+      expect(about(/stays off/)).toEqual([]);
+    });
+
+    it.each(['refused', 'under way'])(
+      'spends no attempt on a VM that cannot be read while another is %s',
+      async other => {
+        const { lift, follow, google } = await two();
+        if (other === 'refused') refuseWeb(google);
+        else google.slow.start = true;
+        google.fail('instances.get', {
+          code: 'FORBIDDEN',
+          resource: 'batch',
+          times: 1000,
+        });
+        await lift();
+        await passes(follow, 8);
+        expect((await knex('spend_caps').first()).lift_attempts).toBeLessThan(
+          5,
+        );
+      },
+    );
 
     it('shows no note once the lift ended', async () => {
       const { lift, follow, view, google } = await two();

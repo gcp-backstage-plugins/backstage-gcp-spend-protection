@@ -920,6 +920,45 @@ describeWithPostgres('hard-cap enforcement on PostgreSQL 16', () => {
       };
     };
 
+    it('keeps what a lift said while the provider cannot be asked, drops it once it says nothing, and mails the error when it stops asking', async () => {
+      await policy();
+      let answer: 'note' | 'lost' | 'quiet' = 'note';
+      const { deps, at, notifications } = setup({
+        lift: async () => {
+          if (answer === 'lost') {
+            throw new GcpCoreError('UPSTREAM_UNAVAILABLE', 'compute is down');
+          }
+          return {
+            status: 'failed',
+            actions: [],
+            error: 'not yet',
+            ...(answer === 'note' ? { report: 'vm-1 stays off.' } : {}),
+            retryAfterSeconds: 60,
+          };
+        },
+      });
+      await runEnforcement(deps);
+      await liftIt(deps);
+      const note = async () => (await caps())[0].liftNote;
+      let minutes = 0;
+      const again = async (next: typeof answer) => {
+        answer = next;
+        at(later((minutes += 400)));
+        await runEnforcement(deps);
+      };
+      expect(await note()).toBe('vm-1 stays off.');
+      await again('lost');
+      expect(await note()).toBe('vm-1 stays off.');
+      await again('quiet');
+      expect(await note()).toBeNull();
+      for (let i = 0; i < 6; i++) await again('lost');
+      const last = notifications.outbox.filter(m =>
+        /does not ask again/.test(m.text),
+      );
+      expect(last).toHaveLength(1);
+      expect(last[0].text).toContain('UPSTREAM_UNAVAILABLE');
+    });
+
     it('is not said to be enforced, and is asked again with the same id until confirmed', async () => {
       await policy();
       const { state, lift } = failing();
