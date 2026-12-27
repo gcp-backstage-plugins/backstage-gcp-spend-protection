@@ -598,8 +598,11 @@ force stays until it is lifted. The states are in
 
 **Lifting.** `POST /api/gcp-spend-protection/v1/projects/<gcp-project-id>/lift-cap` with `{}`, by someone with
 `gcp.spend.project.configure` and configure access to the project, or with `gcp.spend.admin.manage`. **Where the
-environment is `hard_admin_only`, or cannot be read, only `gcp.spend.admin.manage` lifts.** There is no button on the
-page yet. The provider receives the state it returned when it capped. **Until the provider answers `lifted`, the page
+environment is `hard_admin_only`, or cannot be read, only `gcp.spend.admin.manage` lifts.** On the page, a project a
+cap holds has a card at the top, and its row says so and leads there. Someone who may not lift is told who can. The
+card follows the lift by itself and says how it ended; when no answer comes (a proxy time-out), it says "being
+checked", not that the lift failed. FinOps gets **Release: restored by hand** once a lift does not end.
+The provider receives the state it returned when it capped. **Until the provider answers `lifted`, the page
 says `lift not confirmed`, not `capped`**, and the job asks again with the same `capId`, up to 5 times. Such a cap holds
 back the next one: each run that would cap logs it, the page says it, and `finopsRecipients` are mailed once a month;
 they are also mailed after the fifth failed lift, whatever the spend.
@@ -849,7 +852,7 @@ In `gitops` mode with `writeHardCap: true`. "Cap" is the whole setting: hard or 
 | The switch is turned off, or `api` mode (at the next start) | a cap that **waited applies**; a cap **refused in Git does not**: the one before stays until the next save | each is logged and audited |
 | The project leaves the inventory | nothing new is capped | as for any project |
 
-**To stop a cap at once**, lift it (no merge): **Lift the cap**, at the top of the project's panel on `/gcp-spend`, which
+**To stop a cap at once**, lift it (no merge): **Lift the cap**, on the project's card at the top of `/gcp-spend`, which
 asks why; or the API. Who may: an owner with configure access to the project, or FinOps; only FinOps
 where the environment keeps hard caps to FinOps (`POST /api/gcp-spend-protection/v1/projects/<gcp-project-id>/lift-cap`).
 

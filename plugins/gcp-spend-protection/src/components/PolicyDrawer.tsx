@@ -38,7 +38,6 @@ import {
   notEnforcedWarning,
   pausedAtOnce,
 } from './view';
-import { LiftCap } from './LiftCap';
 
 /** What the number controls took: digits, with a decimal point for an amount. `Number()` alone takes `0x10`. */
 const AMOUNT = /^\s*(\d+(\.\d*)?|\.\d+)\s*$/;
@@ -363,11 +362,6 @@ export function PolicyDrawer(props: {
       <DialogHeader>Spend policy of {project.displayName}</DialogHeader>
       <DialogBody style={{ overflowWrap: 'anywhere' }}>
         <Flex direction="column" gap="3">
-          <LiftCap
-            project={project}
-            settings={settings}
-            onSaved={props.onSaved}
-          />
           {project.budgetDifference && (
             <Flex direction="column" gap="1">
               <Alert
@@ -409,12 +403,12 @@ export function PolicyDrawer(props: {
                   : ''
               }. To stop it at once, lift the cap: an owner with configure access to this project can, or FinOps (only FinOps where the environment keeps hard caps to FinOps). ${
                 project.lift
-                  ? 'The button is at the top of this panel.'
-                  : 'Once it stops something, a "Lift the cap" button appears at the top of this panel.'
+                  ? 'Close this panel: "Lift the cap" is at the top of the page.'
+                  : 'Once it stops something, a "Lift the cap" button appears at the top of the page.'
               }`}
             />
           )}
-          {!project.lift && project.cap?.note && (
+          {project.cap?.note && (
             <Alert status="warning" title={project.cap.note} />
           )}
           {/* Whatever the form says: what Google can still do to this project. */}

@@ -1,148 +1,255 @@
 /**
- * Lifting the hard cap of a project from its drawer (#149): who may, why, what happens next and where the lift stands.
+ * The hard cap of one project, at the top of the page (#149): what stopped, who may lift it and why, what happens next,
+ * and the lift followed to its end. The words are those of the cap that acted, not of today's configuration.
  * The backend decides who may (`lift.allowed`) and checks it again.
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useApi } from '@backstage/frontend-plugin-api';
 import { Alert, Button, Flex, Text, TextAreaField } from '@backstage/ui';
 import { gcpSpendApiRef, GcpSpendApiError } from '../api/GcpSpendClient';
 import type { ProjectSpend, SpendSettings } from '../api/types';
-import { capState } from './view';
 
-const NEXT: Record<string, string> = {
-  'reversible-workload-stop':
-    'Lifting starts again what the cap stopped. It is followed until each is read back running; what stays off is named here.',
-  'gcp-native-spend-cap': 'Lifting resumes the services Google paused.',
-  webhook: 'Lifting tells the receiver to undo the stop.',
+type Cap = NonNullable<ProjectSpend['cap']>;
+
+/** What the last request of this person got back; the state read since says the rest. */
+type Answer = {
+  kind: 'lifted' | 'under_way' | 'unconfirmed' | 'unknown' | 'refused';
+  release: boolean;
+  /** The cap as it was when asked. */
+  before: Cap | undefined;
+  refusal?: string;
 };
+
+/**
+ * What a failed request says of the lift. A refusal of the backend is certain. A time-out, a lost connection or an
+ * error of a proxy or of the server is not: the lift may have been made.
+ */
+function kindOf(e: unknown): Answer['kind'] {
+  if (!(e instanceof GcpSpendApiError)) return 'unknown';
+  if (e.code === 'UPSTREAM_ERROR') return 'unconfirmed';
+  if (e.code === 'PROVIDER_UNAVAILABLE' || e.code === 'UPSTREAM_UNAVAILABLE') {
+    return 'refused';
+  }
+  return e.status >= 500 || e.status === 408 ? 'unknown' : 'refused';
+}
+
+function whatLiftingDoes(provider: string, cap: Cap | undefined): string {
+  switch (provider) {
+    case 'reversible-workload-stop':
+      return [
+        'Lifting starts again what this cap stopped, and nothing else. Each is read back running; what stays off is named here.',
+        cap?.keptRunning
+          ? `${cap.keptRunning} resource(s) it could not stop kept running.`
+          : '',
+        cap?.status === 'lift_unconfirmed'
+          ? 'What cannot be started is tried for 7 days, then left off: no new cap is applied to this project until it runs again or FinOps releases the cap.'
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+    case 'gcp-native-spend-cap':
+      return `Lifting resumes ${
+        cap?.pausedServices?.join(', ') || 'the services Google paused'
+      }; it can take up to one hour.`;
+    case 'webhook':
+      return "Lifting tells your organization's receiver to undo the stop.";
+    default:
+      return `Lifting asks the provider ${provider} to undo the cap.`;
+  }
+}
+
+/** A provider's report, one line each. */
+function Lines(props: { text: string }) {
+  return (
+    <Flex direction="column" gap="1" style={{ overflowWrap: 'anywhere' }}>
+      {props.text.split('\n').map((line, i) => (
+        <Text as="p" key={i}>
+          {line}
+        </Text>
+      ))}
+    </Flex>
+  );
+}
 
 export function LiftCap(props: {
   project: ProjectSpend;
   settings: SpendSettings;
-  onSaved: () => Promise<void> | void;
+  /** Reads the projects again, keeping what is on screen. */
+  onRefresh: () => Promise<void> | void;
+  /** Whether the state has to be read again by itself: an answer is awaited. */
+  onWatch: (watching: boolean) => void;
 }) {
-  const { project, settings } = props;
+  const { project, settings, onWatch } = props;
   const api = useApi(gcpSpendApiRef);
   const [reason, setReason] = useState('');
-  const [missing, setMissing] = useState(false);
+  const [tried, setTried] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; text: string }>();
-  const offer = project.lift;
-  if (!offer && !result) return null;
-  const underWay = project.cap?.status === 'lift_unconfirmed';
+  const [answer, setAnswer] = useState<Answer>();
 
-  async function lift(release: boolean) {
+  const { cap, lift: offer } = project;
+  const held = !!offer;
+  const underWay = cap?.status === 'lift_unconfirmed';
+  const watching =
+    held && !!answer && !['refused', 'unconfirmed'].includes(answer.kind);
+  useEffect(() => onWatch(watching), [watching, onWatch]);
+
+  async function ask(release: boolean) {
     const why = reason.trim();
     if (!why) {
-      setMissing(true);
+      setTried(true);
       return;
     }
     setBusy(true);
-    setResult(undefined);
+    setAnswer(undefined);
+    const before = cap ?? undefined;
     try {
       const done = await api.liftCap(project.projectId, {
         reason: why,
         ...(release ? { release } : {}),
       });
-      setResult({
-        ok: true,
-        text:
-          done.cap?.status === 'lift_unconfirmed'
-            ? 'Lift under way: it is followed every minute.'
-            : 'The cap is lifted.',
+      setAnswer({
+        kind: done.cap?.status === 'lift_unconfirmed' ? 'under_way' : 'lifted',
+        release,
+        before,
       });
-      await props.onSaved();
     } catch (e) {
-      setResult({
-        ok: false,
-        text:
-          e instanceof GcpSpendApiError
-            ? e.message
-            : 'The cap could not be lifted.',
+      setAnswer({
+        kind: kindOf(e),
+        release,
+        before,
+        refusal: e instanceof Error ? e.message : undefined,
       });
+    }
+    try {
+      await props.onRefresh();
     } finally {
       setBusy(false);
     }
   }
 
+  const provider =
+    cap?.provider ?? answer?.before?.provider ?? settings.enforcementProvider;
+  const armed = [
+    ...new Set([
+      ...(cap?.armedServices ?? answer?.before?.armedServices ?? []),
+      ...(project.armedAtGoogle ?? []),
+    ]),
+  ];
+  const stillArmed = armed.length
+    ? `Spend caps are still armed for ${armed.join(
+        ', ',
+      )}: Google can still pause what reaches its amount.`
+    : '';
+
+  let heading = 'not confirmed, it may be in force';
+  if (underWay) heading = 'Lift under way, not confirmed';
+  else if (cap?.status === 'enforced') heading = 'in force';
+
+  let said: { alert: boolean; text: string } | undefined;
+  if (answer?.kind === 'refused') {
+    said = { alert: true, text: `Not lifted: ${answer.refusal}` };
+  } else if (held && answer?.kind === 'unconfirmed') {
+    said = {
+      alert: true,
+      text: 'The provider did not confirm the lift. The cap may still hold; the plugin asks again.',
+    };
+  } else if (held && answer) {
+    let text = 'The cap is lifted.';
+    if (underWay || answer.kind === 'under_way') {
+      text = 'Lift under way: it is followed every minute.';
+    } else if (answer.kind === 'unknown') {
+      text =
+        'Being checked: no answer came, so it is not known whether the lift was made. It is read again by itself.';
+    }
+    said = { alert: false, text };
+  }
+
+  const lifted = cap?.status === 'lifted' || answer?.kind === 'lifted';
+  let end = 'No cap holds this project.';
+  if (lifted) {
+    end = answer?.release
+      ? 'The cap is lifted. Recorded as restored by hand: the provider was not called.'
+      : 'The cap is lifted.';
+  }
+  const resumed = answer?.release ? [] : answer?.before?.pausedServices ?? [];
+
   return (
     <Flex direction="column" gap="2">
-      {offer && (
+      {held ? (
         <>
-          <Alert
-            status="danger"
-            icon
-            title={`Hard cap: ${
-              underWay
-                ? 'Lift under way, not confirmed'
-                : capState(project) ?? 'holds this project'
-            }`}
-          />
-          {project.cap?.note && (
-            <Alert status="warning" icon title={project.cap.note} />
-          )}
+          <Alert status="danger" icon title={`Hard cap: ${heading}`} />
+          {cap?.note && <Lines text={cap.note} />}
           <Text as="p">
-            {NEXT[settings.enforcementProvider] ??
-              'Lifting asks the provider to undo the cap.'}{' '}
-            The cap then does not apply again this billing month unless the
+            {whatLiftingDoes(provider, cap ?? undefined)} {stillArmed} The
+            lifted cap then does not apply again this billing month unless the
             budget or the margin is raised.
           </Text>
-          {offer.allowed ? (
-            <>
-              <TextAreaField
-                label="Why lift it"
-                isRequired
-                value={reason}
-                maxLength={500}
-                onChange={v => {
-                  setReason(v);
-                  setMissing(false);
-                }}
-                isInvalid={missing}
-              />
-              {missing && (
-                <Alert
-                  role="alert"
-                  status="danger"
-                  icon
-                  title="Say why before you lift it."
-                />
-              )}
-              <Flex gap="2" style={{ flexWrap: 'wrap' }}>
-                <Button
-                  variant="primary"
-                  isPending={busy}
-                  onPress={() => lift(false)}
-                >
-                  Lift the cap
-                </Button>
-                {underWay && settings.canManage && (
-                  <Button
-                    variant="secondary"
-                    isPending={busy}
-                    onPress={() => lift(true)}
-                  >
-                    Release: restored by hand
-                  </Button>
-                )}
-              </Flex>
-            </>
-          ) : (
-            <Text as="p">
-              Who can lift it: an owner with configure access to this project,
-              or FinOps; only FinOps where the environment keeps hard caps to
-              FinOps.
+        </>
+      ) : (
+        <>
+          <Alert role="status" status="success" icon title={end} />
+          {lifted && cap?.outcome && <Lines text={cap.outcome} />}
+          {!!resumed.length && (
+            <Text as="p">Resuming, within an hour: {resumed.join(', ')}.</Text>
+          )}
+          {stillArmed && <Text as="p">{stillArmed}</Text>}
+        </>
+      )}
+      {said && (
+        <Alert
+          role={said.alert ? 'alert' : 'status'}
+          status={said.alert ? 'danger' : 'info'}
+          icon
+          title={said.text}
+        />
+      )}
+      {offer && !offer.allowed && (
+        <Text as="p">
+          {offer.finopsOnly
+            ? 'Who can lift it: FinOps only, as the environment keeps hard caps to FinOps or cannot be read.'
+            : 'Who can lift it: an owner of this project with configure access, or FinOps.'}
+        </Text>
+      )}
+      {offer?.allowed && (
+        <>
+          <TextAreaField
+            label="Why lift it"
+            isRequired
+            value={reason}
+            maxLength={500}
+            onChange={setReason}
+            // The library's error colour is under 4.5:1 at this size, in both themes.
+            style={{ '--bui-fg-danger': 'var(--bui-fg-primary)' } as object}
+            validationBehavior="aria"
+            validate={v =>
+              tried && !v.trim() ? 'Say why before you lift it.' : true
+            }
+          />
+          <Flex gap="2" style={{ flexWrap: 'wrap' }}>
+            <Button
+              variant="primary"
+              isPending={busy}
+              onPress={() => ask(false)}
+            >
+              {underWay ? 'Ask to lift again' : 'Lift the cap'}
+            </Button>
+            {underWay && settings.canManage && (
+              <Button
+                variant="secondary"
+                isPending={busy}
+                onPress={() => ask(true)}
+              >
+                Release: restored by hand
+              </Button>
+            )}
+          </Flex>
+          {underWay && settings.canManage && (
+            <Text as="p" variant="body-small">
+              Release only once the project is restored by hand: it records the
+              cap as lifted without calling the provider.
             </Text>
           )}
         </>
-      )}
-      {result && (
-        <Alert
-          role={result.ok ? 'status' : 'alert'}
-          status={result.ok ? 'success' : 'danger'}
-          icon
-          title={result.text}
-        />
       )}
     </Flex>
   );

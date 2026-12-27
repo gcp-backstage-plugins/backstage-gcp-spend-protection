@@ -185,8 +185,8 @@ export interface ProjectSummary {
     description: string | null;
     netCost: number;
   }>;
-  /** While a cap holds: whether the caller may lift it. */
-  lift?: { allowed: boolean };
+  /** While a cap holds: whether the caller may lift it, and whether only FinOps may. */
+  lift?: { allowed: boolean; finopsOnly?: true };
   budgetSync: {
     status: string;
     lastError: string | null;
@@ -594,11 +594,12 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         status === 'unknown' ||
         status === 'lift_unconfirmed';
       if (!holds || !deps.enforcement) return {};
-      const allowed =
-        isAdmin ||
-        (readsAddresses(p) &&
-          (await deps.enforcement.ownerMayLift(p.projectId)));
-      return { lift: { allowed } };
+      const ownerMay = await deps.enforcement.ownerMayLift(p.projectId);
+      const allowed = isAdmin || (readsAddresses(p) && ownerMay);
+      // Who to turn to: an owner is not the answer where only FinOps may.
+      return {
+        lift: { allowed, ...(ownerMay ? {} : { finopsOnly: true as const }) },
+      };
     };
     const capViews = await deps.enforcement?.projects(
       [...policies.values()],

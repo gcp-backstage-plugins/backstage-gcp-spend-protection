@@ -57,6 +57,10 @@ export interface CapView {
   note?: string;
   /** Workload stop: resources the cap could not stop and left running. */
   keptRunning?: number;
+  /** Of a lifted cap: what the provider said came back or stays off. */
+  outcome?: string;
+  /** Google spend caps: services with a cap still armed, not paused. */
+  armedServices?: string[];
 }
 
 export interface CapChangeView {
@@ -200,6 +204,19 @@ const pausedServices = (cap: Cap) => {
   return {
     pausedServices: (state?.services ?? []).map(s => spendCapName(s.serviceId)),
   };
+};
+
+/** Google spend caps of the project that stay armed beside the one that acted: their services can still be paused. */
+const armedServices = (cap: Cap, rows: NativeCap[]) => {
+  if (cap.provider !== NATIVE_PROVIDER) return {};
+  const armed = rows.filter(
+    r =>
+      mayBeArmed(r) &&
+      !['AWAITING_NEXT_PERIOD', 'ENFORCED'].includes(r.outputState ?? ''),
+  );
+  return armed.length
+    ? { armedServices: armed.map(r => spendCapName(r.serviceId)).sort() }
+    : {};
 };
 
 const keptRunning = (cap: Cap) => {
@@ -545,7 +562,15 @@ export function createEnforcementView(deps: {
                     capInForce([shown])
                       ? { note: shown.liftNote }
                       : {}),
+                    // Once a lift ended: what came back and what stays off.
+                    ...(shown.liftNote && shown.status === 'lifted'
+                      ? { outcome: shown.liftNote }
+                      : {}),
                     ...keptRunning(shown),
+                    ...armedServices(
+                      shown,
+                      nativeRows.filter(r => r.projectId === id),
+                    ),
                   }
                 : null,
             },

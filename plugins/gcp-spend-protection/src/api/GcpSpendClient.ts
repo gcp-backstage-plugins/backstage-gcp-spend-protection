@@ -62,7 +62,16 @@ export class GcpSpendClient implements GcpSpendApi {
     const base = await this.deps.discoveryApi.getBaseUrl(
       GCP_SPEND_PROTECTION_PLUGIN_ID,
     );
-    const res = await this.deps.fetchApi.fetch(`${base}/v1${path}`, init);
+    // Every body sent is JSON, and says so here: a browser would otherwise call it text, and the backend read none.
+    const res = await this.deps.fetchApi.fetch(
+      `${base}/v1${path}`,
+      init?.body
+        ? {
+            ...init,
+            headers: { ...init.headers, 'content-type': 'application/json' },
+          }
+        : init,
+    );
     if (!res.ok) {
       let envelope:
         | { error?: { code?: string; message?: string; details?: any } }
@@ -128,7 +137,6 @@ export class GcpSpendClient implements GcpSpendApi {
       `/projects/${encodeURIComponent(projectId)}/policy`,
       {
         method: 'PUT',
-        headers: { 'content-type': 'application/json' },
         body: JSON.stringify(change),
       },
     );

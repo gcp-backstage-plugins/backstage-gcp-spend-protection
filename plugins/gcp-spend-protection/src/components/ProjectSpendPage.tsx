@@ -29,6 +29,7 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-core-react';
 import { gcpSpendApiRef, GcpSpendApiError } from '../api/GcpSpendClient';
 import type { MyRequest, ProjectSpend, SpendSettings } from '../api/types';
+import { LiftCap } from './LiftCap';
 import { PolicyDrawer } from './PolicyDrawer';
 import { Sparkline } from './Sparkline';
 import {
@@ -80,6 +81,21 @@ const PROJECT_COLUMNS = [
   'Budget',
 ];
 
+/** While an answer or the end of a lift is awaited. */
+const WATCH_EVERY_MS = 15_000;
+
+const liftCardId = (projectId: string) => `gcp-spend-lift-${projectId}`;
+
+/** From the row to the card at the top: its reason field, or its name for who may not lift. */
+function goToLift(projectId: string) {
+  const card = document.getElementById(liftCardId(projectId));
+  const target =
+    card?.querySelector<HTMLElement>('textarea') ??
+    card?.querySelector<HTMLElement>('h3');
+  target?.focus();
+  target?.scrollIntoView?.({ block: 'center' });
+}
+
 const ragOf = (indicator: string | undefined) => {
   if (indicator === 'CRITICAL') return 'red' as const;
   if (indicator === 'WARNING' || indicator === 'AHEAD') return 'amber' as const;
@@ -93,13 +109,24 @@ export function ProjectSpendPage() {
   const [filters, setFilters] = useState<ProjectFilters>({});
   const [editing, setEditing] = useState<string>();
 
-  /** `quiet`: keep the current rows on screen while reloading (after a save); a failure still replaces them. */
+  /** A read that followed a lift failed: what is on screen stays, and is said to be old. */
+  const [stale, setStale] = useState(false);
+  // The projects whose lift waits for an answer, and a count of the reads made for them.
+  const [watched, setWatched] = useState<ReadonlySet<string>>(new Set());
+  const [reads, setReads] = useState(0);
+  // Seen stopped since the page opened: the end of its lift is told here, not only to whoever asked.
+  const stopped = useRef(new Set<string>());
+
+  /**
+   * `quiet`: keep the current rows on screen while reloading (after a save); a failure still replaces them. `keep`: as
+   * `quiet`, and a failure leaves them too, marked as old.
+   */
   // Only the latest load may set the state: an older one answering last would show stale rows.
   const latest = useRef(0);
   const load = useCallback(
-    async (quiet = false) => {
+    async (mode: 'first' | 'quiet' | 'keep' = 'first') => {
       const seq = ++latest.current;
-      if (!quiet) setState({ kind: 'loading' });
+      if (mode === 'first') setState({ kind: 'loading' });
       try {
         const [settings, list, requests] = await Promise.all([
           api.getSettings(),
@@ -107,6 +134,7 @@ export function ProjectSpendPage() {
           api.listMyRequests(),
         ]);
         if (seq !== latest.current) return;
+        setStale(false);
         setState({
           kind: 'ready',
           data: { settings, projects: list.projects, requests },
@@ -115,6 +143,8 @@ export function ProjectSpendPage() {
         if (seq !== latest.current) return;
         if (e instanceof GcpSpendApiError && e.status === 403) {
           setState({ kind: 'forbidden', message: e.message });
+        } else if (mode === 'keep') {
+          setStale(true);
         } else {
           setState({
             kind: 'error',
@@ -132,6 +162,33 @@ export function ProjectSpendPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  const follow = useCallback(() => load('keep'), [load]);
+  const watching =
+    watched.size > 0 ||
+    (state.kind === 'ready' &&
+      state.data.projects.some(
+        p => p.lift && p.cap?.status === 'lift_unconfirmed',
+      ));
+  useEffect(() => {
+    if (!watching) return undefined;
+    // One read at a time: the next is set once this one has ended.
+    const timer = setTimeout(
+      () => follow().finally(() => setReads(n => n + 1)),
+      WATCH_EVERY_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [watching, reads, follow]);
+
+  const watch = useCallback((projectId: string, on: boolean) => {
+    setWatched(before => {
+      if (before.has(projectId) === on) return before;
+      const next = new Set(before);
+      if (on) next.add(projectId);
+      else next.delete(projectId);
+      return next;
+    });
+  }, []);
 
   const data = state.kind === 'ready' ? state.data : undefined;
   const environments = useMemo(
@@ -183,6 +240,8 @@ export function ProjectSpendPage() {
 
   const { settings, projects, requests } = state.data;
   const shown = filterProjects(projects, filters);
+  for (const p of projects) if (p.lift) stopped.current.add(p.projectId);
+  const liftCards = projects.filter(p => stopped.current.has(p.projectId));
   const editingProject = projects.find(p => p.projectId === editing);
   const select = (
     label: string,
@@ -215,10 +274,56 @@ export function ProjectSpendPage() {
             Project spend
           </Text>
           <ShadowModeBadge shadowMode={settings.shadowMode} />
-          <Button variant="secondary" onPress={() => load()}>
+          <Button variant="secondary" onPress={() => load('quiet')}>
             Refresh
           </Button>
         </Flex>
+        {stale && (
+          <Alert
+            role="alert"
+            status="warning"
+            icon
+            title="The state could not be read again: what is shown may be old."
+          />
+        )}
+        {!!liftCards.length && (
+          <section aria-labelledby="gcp-spend-stopped">
+            <Flex direction="column" gap="3">
+              <Text
+                as="h2"
+                id="gcp-spend-stopped"
+                variant="title-small"
+                weight="bold"
+              >
+                Hard caps
+              </Text>
+              {liftCards.map(p => (
+                <Box
+                  key={p.projectId}
+                  id={liftCardId(p.projectId)}
+                  p="3"
+                  style={{
+                    border: '1px solid var(--bui-border-2)',
+                    borderRadius: 'var(--bui-radius-3)',
+                    maxWidth: '48rem',
+                  }}
+                >
+                  <Flex direction="column" gap="2">
+                    <Text as="h3" weight="bold" tabIndex={-1}>
+                      {p.displayName}
+                    </Text>
+                    <ProjectLift
+                      project={p}
+                      settings={settings}
+                      onRefresh={follow}
+                      onWatch={watch}
+                    />
+                  </Flex>
+                </Box>
+              ))}
+            </Flex>
+          </section>
+        )}
         <Text as="p" variant="body-small">
           Months and days are counted in US Pacific time, as Google bills them.
         </Text>
@@ -303,11 +408,25 @@ export function ProjectSpendPage() {
           project={editingProject}
           settings={settings}
           onClose={() => setEditing(undefined)}
-          onSaved={() => load(true)}
+          onSaved={() => load('quiet')}
         />
       )}
     </Box>
   );
+}
+
+function ProjectLift(props: {
+  project: ProjectSpend;
+  settings: SpendSettings;
+  onRefresh: () => Promise<void>;
+  onWatch: (projectId: string, watching: boolean) => void;
+}) {
+  const { onWatch, project } = props;
+  const watch = useCallback(
+    (watching: boolean) => onWatch(project.projectId, watching),
+    [onWatch, project.projectId],
+  );
+  return <LiftCap {...props} onWatch={watch} />;
 }
 
 function Note(props: { children: React.ReactNode }) {
@@ -338,9 +457,29 @@ function ProjectRow(props: {
             {p.projectId}
             {p.environment ? ` · ${p.environment}` : ''}
           </Note>
-          {/* Here, not in a last column: the table is wider than a screen beside a side navigation. */}
-          {p.lift && !p.lift.allowed && (
-            <Note>Lifting the cap: an owner of the project, or FinOps.</Note>
+          {/* Here, not in a last column: the first is the one a narrow screen shows. */}
+          {p.lift && (
+            <Box mt="2">
+              <Text as="div" weight="bold">
+                <span aria-hidden="true">⛔ </span>Stopped by a hard cap
+              </Text>
+              {!p.lift.allowed && (
+                <Note>
+                  {p.lift.finopsOnly
+                    ? 'Lifting the cap: FinOps only.'
+                    : 'Lifting the cap: an owner of the project, or FinOps.'}
+                </Note>
+              )}
+              <Button
+                variant="secondary"
+                onPress={() => goToLift(p.projectId)}
+                aria-label={`${p.lift.allowed ? 'Lift' : 'See'} the cap of ${
+                  p.displayName
+                }`}
+              >
+                {p.lift.allowed ? 'Lift the cap' : 'See the cap'}
+              </Button>
+            </Box>
           )}
           {p.accessLevel !== 'read' && (
             <Box mt="2">

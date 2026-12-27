@@ -601,3 +601,185 @@ describe('ProjectSpendPage', () => {
     expect(screen.getByRole('row', { name: /Newest/ })).toBeInTheDocument();
   });
 });
+
+describe('ProjectSpendPage and a hard cap that stopped something (#149)', () => {
+  const stopped = (over = {}) =>
+    project({
+      cap: { status: 'enforced', provider: 'reversible-workload-stop' },
+      lift: { allowed: true },
+      ...over,
+    });
+  const running = () => project({ cap: { status: 'lifted' } });
+  const listing = (read: () => ReturnType<typeof project>[]) =>
+    jest.fn(async () => ({ periodKey: '2026-12', projects: read() }));
+  const section = () =>
+    screen.getByRole('region', { name: 'Hard caps' });
+  const row = () => screen.getByRole('row', { name: /Demo A/ });
+  const ask = async () => {
+    await userEvent.type(
+      within(section()).getByRole('textbox', { name: /Why lift it/ }),
+      'over',
+    );
+    await userEvent.click(
+      within(section()).getByRole('button', { name: 'Lift the cap' }),
+    );
+  };
+
+  it('puts it first on the page, before the filters and the table', async () => {
+    renderPage(fakeApi({ listProjects: listing(() => [stopped()]) }));
+    const table = await screen.findByRole('grid', { name: 'Project spend' });
+    expect(
+      within(section()).getByRole('heading', { name: 'Demo A' }),
+    ).toBeInTheDocument();
+    const filter = screen.getByRole('button', { name: /Environment/ });
+    for (const later of [filter, table]) {
+      expect(section().compareDocumentPosition(later)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+    }
+  });
+
+  it('shows no such section while nothing is stopped', async () => {
+    renderPage(fakeApi());
+    await screen.findByRole('row', { name: /Demo A/ });
+    expect(screen.queryByRole('region', { name: 'Hard caps' })).toBeNull();
+  });
+
+  it('is shown whatever the filters hide', async () => {
+    renderPage(fakeApi({ listProjects: listing(() => [stopped()]) }));
+    await screen.findByRole('row', { name: /Demo A/ });
+    choose('Alert level', 'Critical');
+    expect(screen.queryByRole('row', { name: /Demo A/ })).toBeNull();
+    expect(section()).toBeInTheDocument();
+  });
+
+  // The first column is the one a narrow screen shows.
+  it('says it in the first cell of the row, with a way to the button', async () => {
+    renderPage(fakeApi({ listProjects: listing(() => [stopped()]) }));
+    await screen.findByRole('row', { name: /Demo A/ });
+    const first = within(row()).getByRole('rowheader');
+    expect(first).toHaveTextContent('Stopped by a hard cap');
+    await userEvent.click(
+      within(first).getByRole('button', { name: 'Lift the cap of Demo A' }),
+    );
+    expect(
+      within(section()).getByRole('textbox', { name: /Why lift it/ }),
+    ).toHaveFocus();
+  });
+
+  it('leads someone who may not lift to who can', async () => {
+    renderPage(
+      fakeApi({
+        listProjects: listing(() => [
+          stopped({ lift: { allowed: false, finopsOnly: true } }),
+        ]),
+      }),
+    );
+    await screen.findByRole('row', { name: /Demo A/ });
+    expect(row()).toHaveTextContent('Lifting the cap: FinOps only.');
+    await userEvent.click(
+      within(row()).getByRole('button', { name: 'See the cap of Demo A' }),
+    );
+    expect(
+      within(section()).getByRole('heading', { name: 'Demo A' }),
+    ).toHaveFocus();
+  });
+
+  it('keeps telling the end of a lift once nothing holds the project', async () => {
+    let now = stopped();
+    renderPage(
+      fakeApi({
+        listProjects: listing(() => [now]),
+        liftCap: jest.fn(async () => {
+          now = running();
+          return { cap: { status: 'lifted' as const } };
+        }),
+      }),
+    );
+    await screen.findByRole('row', { name: /Demo A/ });
+    await ask();
+    expect(
+      await within(section()).findByText('The cap is lifted.'),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() =>
+      expect(
+        within(section()).getByText('The cap is lifted.'),
+      ).toBeInTheDocument(),
+    );
+  });
+
+  it('shows Release once a lift failed, without a reload by hand', async () => {
+    let now = stopped();
+    renderPage(
+      fakeApi({
+        getSettings: jest.fn(async () => ({ ...settings, canManage: true })),
+        listProjects: listing(() => [now]),
+        liftCap: jest.fn(async () => {
+          now = stopped({ cap: { status: 'lift_unconfirmed' } });
+          throw new GcpSpendApiError(502, 'UPSTREAM_ERROR', 'no');
+        }),
+      }),
+    );
+    await screen.findByRole('row', { name: /Demo A/ });
+    expect(screen.queryByRole('button', { name: /Release/ })).toBeNull();
+    await ask();
+    expect(
+      await screen.findByRole('button', { name: 'Release: restored by hand' }),
+    ).toBeInTheDocument();
+    expect(row()).toHaveTextContent('lift not confirmed');
+    expect(row()).not.toHaveTextContent('capped');
+  });
+
+  describe('followed by itself', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+    const pass = (seconds: number) =>
+      act(() => jest.advanceTimersByTimeAsync(seconds * 1000));
+
+    it('reads again while a lift is under way, to its end, and then stops', async () => {
+      let now = stopped({ cap: { status: 'lift_unconfirmed' } });
+      const listProjects = listing(() => [now]);
+      renderPage(fakeApi({ listProjects }));
+      await pass(1);
+      expect(listProjects).toHaveBeenCalledTimes(1);
+      await pass(15);
+      expect(listProjects).toHaveBeenCalledTimes(2);
+      now = running();
+      await pass(15);
+      expect(within(section()).getByText('The cap is lifted.')).toBeVisible();
+      await pass(60);
+      expect(listProjects).toHaveBeenCalledTimes(3);
+    });
+
+    it('does not read again for a cap nobody is lifting', async () => {
+      const listProjects = listing(() => [stopped()]);
+      renderPage(fakeApi({ listProjects }));
+      await pass(1);
+      await pass(60);
+      expect(listProjects).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the page when a read fails, says it may be old, and goes on', async () => {
+      let down = false;
+      renderPage(
+        fakeApi({
+          listProjects: listing(() => {
+            if (down) throw new Error('down');
+            return [stopped({ cap: { status: 'lift_unconfirmed' } })];
+          }),
+        }),
+      );
+      await pass(1);
+      down = true;
+      await pass(15);
+      expect(section()).toBeInTheDocument();
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /could not be read again.*may be old/,
+      );
+      down = false;
+      await pass(15);
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+  });
+});

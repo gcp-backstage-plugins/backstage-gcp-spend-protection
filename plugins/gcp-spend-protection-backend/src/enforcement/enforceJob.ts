@@ -1304,7 +1304,8 @@ async function liftOne(
         heldUpTo: Math.max(cap.heldUpTo ?? 0, cap.capAmount, amountNow ?? 0),
       }
     : { ...asked, error: null, updatedAt: now };
-  if (report) lifted.liftNote = report;
+  // An answer with nothing to say ends what an earlier attempt said; a release keeps it: it still stays off.
+  if (answeredNow) lifted.liftNote = report ?? null;
   await deps.caps.save(lifted, {
     action: release ? 'release' : 'lift',
     status: 'lifted',

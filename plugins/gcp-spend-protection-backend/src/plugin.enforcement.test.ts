@@ -19,6 +19,9 @@ import {
 import { gcpSpendEnforcementExtensionPoint } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-node';
 import { Knex } from 'knex';
 import request from 'supertest';
+// The page's own client, against the started router: a request a browser would send wrong fails here (#149).
+// eslint-disable-next-line @backstage/no-relative-monorepo-imports
+import { GcpSpendClient } from '../../gcp-spend-protection/src/api/GcpSpendClient';
 import { gcpSpendProtectionPlugin } from './plugin';
 import { createTestDatabase, describeWithPostgres } from './store/testDatabase';
 
@@ -384,13 +387,140 @@ describeWithPostgres('hard caps of the started plugin', () => {
     });
 
     it.each([
-      ['a reader of the project', { level: 'read' as const }],
-      ['an owner where only FinOps caps', { devModes: 'hard_admin_only' }],
-    ])('says no to %s', async (_n, later) => {
+      ['a reader of the project', { level: 'read' as const }, {}],
+      [
+        'an owner where only FinOps caps',
+        { devModes: 'hard_admin_only' },
+        { finopsOnly: true },
+      ],
+    ])('says no to %s', async (_n, later, why) => {
       const first = await capped();
       await first.tasks.get('enforce-caps')!();
       const then = await capped(later);
-      expect((await then.view()).lift).toEqual({ allowed: false });
+      expect((await then.view()).lift).toEqual({ allowed: false, ...why });
+    });
+
+    it.each(['applying', 'enforced', 'unknown'])(
+      'offers the lift of a cap that reads %s',
+      async status => {
+        const t = await capped();
+        await t.tasks.get('enforce-caps')!();
+        await knex('spend_caps').update({ status });
+        expect((await t.view()).lift).toEqual({ allowed: true });
+      },
+    );
+
+    it.each(['failed', 'dry_run', 'lifted'])(
+      'offers no lift of a cap that reads %s',
+      async status => {
+        const t = await capped();
+        await t.tasks.get('enforce-caps')!();
+        await knex('spend_caps').update({ status });
+        expect((await t.view()).lift).toBeUndefined();
+      },
+    );
+
+    it.each([
+      ['blank', '   '],
+      ['longer than 500 characters', 'x'.repeat(501)],
+    ])('refuses a reason that is %s, and lifts nothing', async (_n, reason) => {
+      const t = await capped();
+      await t.tasks.get('enforce-caps')!();
+      const res = await request(t.server)
+        .post(`${BASE}/projects/${PROJECT}/lift-cap`)
+        .set(AUTH)
+        .send({ reason });
+      expect(res.status).toBe(400);
+      expect(t.lifted).toHaveLength(0);
+    });
+
+    /** As a browser's `fetchApi`: the token added, everything else as the client gave it. */
+    const pageClient = (server: any) =>
+      new GcpSpendClient({
+        discoveryApi: {
+          getBaseUrl: async (id: string) =>
+            `http://127.0.0.1:${server.address().port}/api/${id}`,
+        },
+        fetchApi: {
+          fetch: (url: any, init?: RequestInit) => {
+            const headers = new Headers(init?.headers);
+            headers.set('authorization', AUTH.authorization);
+            return fetch(url, { ...init, headers });
+          },
+        },
+      });
+
+    const audited = async (action: string) =>
+      (await knex('spend_audit_log').where('action', action)).map(r =>
+        JSON.stringify(r),
+      );
+
+    const ADMIN = [
+      'gcp.spend.project.read',
+      'gcp.spend.project.configure',
+      'gcp.spend.admin.manage',
+    ];
+
+    it('gets the reason of the page’s client', async () => {
+      const t = await capped();
+      await t.tasks.get('enforce-caps')!();
+      await pageClient(t.server).liftCap(PROJECT, { reason: 'page reason' });
+      expect((await audited('cap.lift.reason')).join()).toContain(
+        'page reason',
+      );
+    });
+
+    it('releases, and calls no provider, when the page’s client says so', async () => {
+      const t = await capped({ liftFails: true, permissions: ADMIN });
+      await t.tasks.get('enforce-caps')!();
+      const client = pageClient(t.server);
+      await expect(
+        client.liftCap(PROJECT, { reason: 'x' }),
+      ).rejects.toMatchObject({ status: 502 });
+      const calls = t.lifted.length;
+      await expect(
+        client.liftCap(PROJECT, { reason: 'by hand', release: true }),
+      ).resolves.toMatchObject({ cap: { status: 'lifted' } });
+      expect(t.lifted).toHaveLength(calls);
+    });
+
+    it('understands every write of the page’s client', async () => {
+      const t = await capped();
+      const client = pageClient(t.server);
+      await client.updatePolicy(PROJECT, {
+        monthlyThreshold: 400,
+        capMode: 'SOFT',
+      });
+      expect((await t.view()).policy.monthlyThreshold).toBe(400);
+      // Nothing to restore here: what matters is that each is understood, never a 400.
+      for (const write of [
+        () => client.restoreBudgetAmount(PROJECT),
+        () => client.restoreCapAmount(PROJECT),
+      ]) {
+        const status = await write().then(
+          () => 200,
+          e => e.status,
+        );
+        expect(status).not.toBe(400);
+      }
+    });
+
+    it('tells the provider that acted, and of a lift only what this end said', async () => {
+      const t = await capped();
+      await t.tasks.get('enforce-caps')!();
+      expect((await t.view()).cap).toMatchObject({ provider: 'custom-test' });
+      await knex('spend_caps').update({ lift_note: 'vm-1 stays off.' });
+      await request(t.server)
+        .post(`${BASE}/projects/${PROJECT}/lift-cap`)
+        .set(AUTH)
+        .send({ reason: 'x' });
+      // The provider answered with nothing to say: the older note is not shown as the end's.
+      expect((await t.view()).cap).not.toHaveProperty('outcome');
+      await knex('spend_caps').update({ lift_note: 'running again: vm-1' });
+      expect((await t.view()).cap).toMatchObject({
+        status: 'lifted',
+        outcome: 'running again: vm-1',
+      });
     });
 
     it('records the reason of a lift', async () => {
@@ -401,11 +531,9 @@ describeWithPostgres('hard caps of the started plugin', () => {
         .set(AUTH)
         .send({ reason: 'the load test is over' });
       expect(res.status).toBe(200);
-      const [row] = await knex('spend_audit_log').where(
-        'action',
-        'cap.lift.reason',
+      expect((await audited('cap.lift.reason')).join()).toContain(
+        'the load test is over',
       );
-      expect(JSON.stringify(row)).toContain('the load test is over');
     });
   });
 
