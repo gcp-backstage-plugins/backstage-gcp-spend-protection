@@ -100,7 +100,8 @@ function goToLift(projectId: string) {
     card?.querySelector<HTMLElement>('textarea') ??
     card?.querySelector<HTMLElement>('h3');
   target?.focus();
-  target?.scrollIntoView?.({ block: 'center' });
+  // The top of the card, so that the name of the project stays above the field.
+  card?.scrollIntoView?.({ block: 'start' });
 }
 
 const ragOf = (indicator: string | undefined) => {
