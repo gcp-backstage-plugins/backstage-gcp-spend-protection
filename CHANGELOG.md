@@ -63,6 +63,23 @@ Whatever the commit you come from:
 5. Start the older version. To go back to a version that counted days in UTC, see also the statement in
    [the playbook](HOW_TO_INTEGRATE.md#phase-6-verify-in-shadow-mode).
 
+## 2026-12-27
+
+### Added
+
+- `gitops.writeHardCap`, **off by default**: the budget file of a hard-cap project carries `capMode`,
+  `hardCapMarginPct` and `capEnforcement`, a note of who would act that enforces nothing (#141). With it on, **a hard
+  cap (new, raised, lowered, another margin, turned soft) takes effect when its change request is merged**; until then
+  the previous one stays. A lift is immediate
+  (the table "When a saved cap takes effect" in the [playbook](HOW_TO_INTEGRATE.md)) (#141).
+
+### To do when you upgrade
+
+- Before `gitops.writeHardCap: true`, copy the new `schemas/budget-file.schema.json` into your budgets repository: the
+  older copy refuses the new fields. Turning it on keeps the caps already saved in force; turning it off (or moving to `api` mode)
+  applies at once what **waited** for a merge; a cap **refused** in Git is not applied, the one before it stays until the
+  next save (#141).
+
 ## 2026-12-26
 
 ### Added
@@ -72,11 +89,6 @@ Whatever the commit you come from:
   VMs and VMs with a local SSD stay up ([playbook](HOW_TO_INTEGRATE.md#stopping-workloads-reversible-workload-stop)) (#129).
 - In `gitops` mode with gcp-core in shadow mode, the `budget-sync` job tests the token and the budget file with reads
   only, and says what no read tests (#137).
-- `gitops.writeHardCap`, **off by default**: the budget file of a hard-cap project carries `capMode`,
-  `hardCapMarginPct` and `capEnforcement`, a note of who would act that enforces nothing (#141). With it on, **a hard
-  cap (new, raised, lowered, another margin, turned soft) takes effect when its change request is merged**; until then
-  the previous one stays. A lift is immediate
-  (the table "When a saved cap takes effect" in the [playbook](HOW_TO_INTEGRATE.md)) (#141).
 
 ### Changed
 
@@ -87,10 +99,6 @@ Whatever the commit you come from:
 
 - The next scan reads its window again and replaces the cached days: a figure may move from one day or month to the one
   before (#134).
-- Before `gitops.writeHardCap: true`, copy the new `schemas/budget-file.schema.json` into your budgets repository: the
-  older copy refuses the new fields. Turning it on keeps the caps already saved in force; turning it off (or moving to `api` mode)
-  applies at once what **waited** for a merge; a cap **refused** in Git is not applied, the one before it stays until the
-  next save (#141).
 - Only if you use the workload stop, grant: `compute.instances.list`, `.get`, `.stop`, `.start`,
   `compute.zoneOperations.list`, `compute.addresses.list`; for Cloud Run `run.services.list`, `.get`, `.update`, and
   `iam.serviceAccounts.actAs` on the service accounts you list ([IAM](docs/iam-permissions.md)). Unused, nothing is

@@ -42,7 +42,7 @@ lifted, arms Google spend caps per service, or stops some VMs and Cloud Run serv
 come from GitHub (nothing is on npm yet), pinned to one commit, the one recommended today:
 
 ```text
-RECOMMENDED-COMMIT-NOT-SET-YET
+c0fa991e44c2872c506049797f99db8b8017cf04
 ```
 
 It is the `<sha>` of [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github); the whole playbook is
@@ -71,6 +71,9 @@ A hard cap is not a hard limit on the bill:
 
 ## What's new
 
+- **2026-12-27**: the budget file can carry the hard cap, off until you set `gitops.writeHardCap`; with it on, **a hard
+  cap waits for the merge** of its change request (a lift does not)
+  ([#141](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/141)).
 - **2026-12-26**: a month starts and a day is cut at midnight US Pacific time, as Google bills; read before you upgrade
   ([#134](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/134)).
 - **2026-12-26**: a hard cap can stop some VMs and Cloud Run services and restore them, on the projects you allow;
@@ -78,9 +81,6 @@ A hard cap is not a hard limit on the bill:
   ([#129](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/129)).
 - **2026-12-26**: in `gitops` mode, a shadow run tests the token and the budget file with reads only
   ([#137](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/137)).
-- **2026-12-26**: the budget file can carry the hard cap, off until you set `gitops.writeHardCap`; with it on, **a hard
-  cap waits for the merge** of its change request (a lift does not)
-  ([#141](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/141)).
 - **2026-12-25**: hard caps through your webhook, or Google spend caps per service
   ([#122](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/122),
   [#128](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/128)).
