@@ -8,6 +8,7 @@ import {
   toErrorBody,
 } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import {
+  addDays,
   billingDay,
   EnvironmentPolicy,
   evaluatePolicyChange,
@@ -16,13 +17,21 @@ import {
 import express from 'express';
 import Router from 'express-promise-router';
 import { z } from 'zod';
-import { savePolicy } from '../store/savePolicy';
+import {
+  ExceptionSettings,
+  grantException,
+  inForce,
+  spendToDate,
+  stopsAt,
+} from '../requests/exceptions';
 import type {
   ProjectPolicy,
   SpendStore,
   ThresholdRequest,
 } from '../store/SpendStore';
+import type { RequestDecisions } from '../store/RequestDecisions';
 import type { TransactionalWrites } from '../store/transactionalWrites';
+import { errorSummary } from '../util/errorSummary';
 import type { RequestAccess } from './projectsRouter';
 
 export interface ExceptionsRouterDeps {
@@ -30,9 +39,14 @@ export interface ExceptionsRouterDeps {
   now: () => Date;
   currency?: string;
   access: RequestAccess;
-  store: Pick<SpendStore, 'listThresholdRequests' | 'getPolicy'>;
+  store: Pick<SpendStore, 'listThresholdRequests' | 'getPolicy' | 'dailyCosts'>;
   environments: Readonly<Record<string, EnvironmentPolicy>>;
-  environmentOf(projectId: string): Promise<string | undefined>;
+  decisions: Pick<RequestDecisions, 'active'>;
+  /** A reader of the inventory for one request: the inventory is read once, at the first project asked. */
+  readProjects(): (
+    projectId: string,
+  ) => Promise<{ environment?: string } | undefined>;
+  settings: ExceptionSettings & { maxDays: number };
   capAppliesOn: 'save' | 'merge';
   writes: TransactionalWrites;
   /** After a decision is saved: the requester is told. */
@@ -68,8 +82,16 @@ class Refused extends Error {
     super(message);
   }
 }
-const alreadyDecided = () =>
-  new Refused(409, 'ALREADY_DECIDED', 'the request is already decided');
+const alreadyDecided = (r?: ThresholdRequest) =>
+  new Refused(
+    409,
+    'ALREADY_DECIDED',
+    r?.decidedBy
+      ? `the request of ${r.projectId} is already decided: ${
+          r.status === 'APPROVED' ? 'approved' : 'refused'
+        } by ${r.decidedBy}`
+      : 'the request is already decided',
+  );
 const requestChanged = () =>
   new Refused(
     409,
@@ -125,7 +147,7 @@ export function createExceptionsRouter(
         'somebody else has to decide your own request',
       );
     }
-    if (request.status !== 'PENDING') throw alreadyDecided();
+    if (request.status !== 'PENDING') throw alreadyDecided(request);
     if (versionOf(request) !== read) throw requestChanged();
     return { who, request };
   }
@@ -135,14 +157,16 @@ export function createExceptionsRouter(
     const now = (await deps.store.listThresholdRequests()).find(
       r => r.id === id,
     );
-    return now?.status === 'PENDING' ? requestChanged() : alreadyDecided();
+    return now?.status === 'PENDING' ? requestChanged() : alreadyDecided(now);
   }
 
   async function tell() {
     try {
       await deps.tell();
     } catch (e) {
-      deps.logger.warn(`decision saved, its mail waits for spend-notify: ${e}`);
+      deps.logger.warn(
+        `decision saved, its mail waits for spend-notify: ${errorSummary(e)}`,
+      );
     }
   }
 
@@ -153,11 +177,30 @@ export function createExceptionsRouter(
       const pending = await deps.store.listThresholdRequests({
         status: ['PENDING'],
       });
+      const lookup = deps.readProjects();
+      const now = deps.now();
       const requests = [];
       for (const r of pending) {
         const current = await deps.store.getPolicy(r.projectId);
-        const environment =
-          (await deps.environmentOf(r.projectId)) ?? current?.environment ?? '';
+        let listed: string | undefined;
+        let environmentKnown = true;
+        try {
+          listed = (await lookup(r.projectId))?.environment;
+        } catch (e) {
+          // The queue still opens: a request can be refused without it.
+          environmentKnown = false;
+          deps.logger.warn(`inventory not read: ${errorSummary(e)}`);
+        }
+        const environment = listed ?? current?.environment ?? '';
+        const policy = deps.environments[environment];
+        const marginPct =
+          r.requestedCapMode === 'HARD'
+            ? r.requestedMarginPct ?? policy?.defaultHardCapMarginPct ?? null
+            : null;
+        const { base } = inForce(
+          await deps.decisions.active(r.projectId),
+          current,
+        );
         requests.push({
           id: r.id,
           version: versionOf(r),
@@ -165,14 +208,24 @@ export function createExceptionsRouter(
           requesterEmail: r.requesterEmail,
           requestedThreshold: r.requestedThreshold,
           requestedCapMode: r.requestedCapMode,
-          requestedMarginPct: r.requestedMarginPct,
+          requestedMarginPct: marginPct,
           justification: r.justification,
           createdAt: versionOf(r),
+          environment: environment || null,
+          environmentKnown,
+          spendToDate: await spendToDate(deps.store, r.projectId, now),
           currentThreshold: current?.monthlyThreshold ?? null,
           currentCapMode: current?.capMode ?? null,
-          ceiling:
-            deps.environments[environment]?.maxSelfServiceThreshold ?? null,
+          currentStopsAt: current ? stopsAt(current) : null,
+          ceiling: policy?.maxSelfServiceThreshold ?? null,
+          afterLastDay: base
+            ? {
+                monthlyThreshold: base.monthlyThreshold,
+                stopsAt: stopsAt(base),
+              }
+            : null,
           currency: current?.currency ?? deps.currency ?? null,
+          lastDayMax: addDays(billingDay(now), deps.settings.maxDays),
           ownRequest: r.requesterEmail === who.email,
           changedSince: !!current && current.updatedAt > r.createdAt,
           ticketKey: r.ticketKey ?? null,
@@ -190,16 +243,28 @@ export function createExceptionsRouter(
       const now = deps.now();
       if (
         !body.success ||
-        (body.data.expiresOn && body.data.expiresOn < billingDay(now))
+        (body.data.expiresOn &&
+          (body.data.expiresOn < billingDay(now) ||
+            body.data.expiresOn >
+              addDays(billingDay(now), deps.settings.maxDays)))
       ) {
         throw new Refused(400, 'INVALID_REQUEST', 'invalid approval');
       }
       const { who, request } = await decidable(req, body.data.version);
       const { projectId } = request;
+      let listed: string | undefined;
+      try {
+        listed = (await deps.readProjects()(projectId))?.environment;
+      } catch (e) {
+        deps.logger.warn(`inventory not read: ${errorSummary(e)}`);
+        throw new Refused(
+          503,
+          'UPSTREAM_UNAVAILABLE',
+          "the project's environment cannot be read now: try again later, or reject",
+        );
+      }
       const environment =
-        (await deps.environmentOf(projectId)) ??
-        (await deps.store.getPolicy(projectId))?.environment ??
-        '';
+        listed ?? (await deps.store.getPolicy(projectId))?.environment ?? '';
       const threshold =
         body.data.monthlyThreshold ?? request.requestedThreshold;
       const decision = evaluatePolicyChange({
@@ -225,10 +290,13 @@ export function createExceptionsRouter(
         );
       }
       const expiresOn = body.data.expiresOn ?? null;
+      const spent = await spendToDate(deps.store, projectId, now);
       let waitsForMerge = false;
+      let previousThreshold: number | null = null;
       await deps.writes(async tx => {
         await tx.capGate.lock(projectId);
         const current = await tx.store.getPolicy(projectId);
+        previousThreshold = current?.monthlyThreshold ?? null;
         if (
           current &&
           current.updatedAt > request.createdAt &&
@@ -266,43 +334,20 @@ export function createExceptionsRouter(
           savedByAdmin: true,
           updatedAt: now,
         };
-        waitsForMerge = await savePolicy(tx, next, {
+        waitsForMerge = await grantException(tx, {
+          requestId: request.id,
+          requestedThreshold: request.requestedThreshold,
+          requester: request.requesterEmail,
+          by: who.email,
+          current,
+          next,
+          expiresOn,
+          spent,
           capAppliesOn: deps.capAppliesOn,
-          actor: who.email,
+          settings: deps.settings,
           now,
         });
         await tx.outbox.queueBudgetSync(projectId, now);
-        const currency = next.currency ?? '';
-        const lines = [
-          `${who.email} approved your request on ${projectId}: the monthly threshold is ${threshold} ${currency}.`,
-          ...(threshold === request.requestedThreshold
-            ? []
-            : [`You asked for ${request.requestedThreshold} ${currency}.`]),
-          ...(expiresOn ? [`It holds until ${expiresOn} included.`] : []),
-          ...(waitsForMerge
-            ? ['The hard cap applies once its change request is merged.']
-            : []),
-        ];
-        await tx.decisions.record({
-          requestId: request.id,
-          projectId,
-          approvedThreshold: threshold,
-          expiresOn,
-          previous: current
-            ? {
-                monthlyThreshold: current.monthlyThreshold,
-                capMode: current.capMode,
-                hardCapMarginPct: current.hardCapMarginPct,
-                savedByAdmin: !!current.savedByAdmin,
-              }
-            : null,
-          savedAt: now,
-          mail: {
-            to: request.requesterEmail,
-            subject: `Budget exception approved for ${projectId}`,
-            text: lines.join('\n'),
-          },
-        });
         await tx.audit.append({
           actor: who.email,
           action: 'threshold_request.approve',
@@ -313,7 +358,7 @@ export function createExceptionsRouter(
             requestedThreshold: request.requestedThreshold,
             approvedThreshold: threshold,
             expiresOn,
-            previousThreshold: current?.monthlyThreshold ?? null,
+            previousThreshold,
           },
         });
       });
@@ -346,13 +391,21 @@ export function createExceptionsRouter(
           requestId: request.id,
           projectId: request.projectId,
           approvedThreshold: null,
+          approvedCapMode: null,
+          approvedMarginPct: null,
           expiresOn: null,
           previous: null,
           savedAt: null,
           mail: {
             to: request.requesterEmail,
             subject: `Budget exception refused for ${request.projectId}`,
-            text: `${who.email} refused your request of ${request.requestedThreshold} on ${request.projectId}.\nReason: ${reason}`,
+            text: `${who.email} refused your request of ${
+              request.requestedThreshold
+            } on ${request.projectId}.\nReason: ${reason}${
+              deps.settings.shadow
+                ? '\nThe plugin runs in shadow mode: nothing is written outside Backstage.'
+                : ''
+            }`,
           },
         });
         await tx.audit.append({

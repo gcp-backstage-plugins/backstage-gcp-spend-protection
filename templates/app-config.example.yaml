@@ -57,6 +57,12 @@ gcpSpendProtection:
       - finops@example.com
     itsm: false # true: also record an ITSM event (gcp-core ITSM) per request
 
+  # Exception requests decided by FinOps. A hard cap that comes back with the end of one is told in the approval
+  # mail, and again this many days before; an approval holds at most maxDays.
+  exceptions:
+    capReturnReminderDays: 3
+    maxDays: 366
+
   billingExport:
     enabled: true
     # Standard usage cost export table: <project>.<dataset>.<table>.

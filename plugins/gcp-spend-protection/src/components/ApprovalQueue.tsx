@@ -2,7 +2,7 @@
  * The exception requests FinOps has to decide (spec §5.2, #21): approve with an amount and an optional last day, or
  * reject with a reason. Nobody decides their own request. Shown to `gcp.spend.admin.manage` only.
  */
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useApi } from '@backstage/frontend-plugin-api';
 import {
   Alert,
@@ -21,7 +21,8 @@ import {
 } from '@backstage/ui';
 import { gcpSpendApiRef, GcpSpendApiError } from '../api/GcpSpendClient';
 import type { ExceptionRequest } from '../api/types';
-import { formatMoney, safeHref, statusLabel } from './view';
+import { hardCapAmount } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import { formatMoney, readAmount, safeHref, statusLabel } from './view';
 
 type Deciding = { request: ExceptionRequest; as: 'approve' | 'reject' };
 
@@ -35,12 +36,21 @@ const Icon = (props: { children: string }) => (
   <span aria-hidden="true">{props.children}</span>
 );
 
-export function ApprovalQueue(props: { onDecided: () => void }) {
+export function ApprovalQueue(props: {
+  onDecided: () => void;
+  shadowMode?: boolean;
+}) {
   const api = useApi(gcpSpendApiRef);
   const [requests, setRequests] = useState<ExceptionRequest[]>();
   const [failed, setFailed] = useState<string>();
   const [notice, setNotice] = useState<{ ok: boolean; text: string }>();
   const [deciding, setDeciding] = useState<Deciding>();
+  const heading = useRef<HTMLDivElement>(null);
+  const [settled, setSettled] = useState(0);
+  // The card that was decided is gone: the focus goes to the queue, which says what happened.
+  useEffect(() => {
+    if (settled) heading.current?.focus();
+  }, [settled]);
 
   const load = useCallback(async () => {
     try {
@@ -57,15 +67,17 @@ export function ApprovalQueue(props: { onDecided: () => void }) {
   const done = (ok: boolean, text: string) => {
     setDeciding(undefined);
     setNotice({ ok, text });
-    load();
+    load().then(() => setSettled(n => n + 1));
     props.onDecided();
   };
 
   return (
     <Flex direction="column" gap="2">
-      <Text as="h2" variant="title-x-small" weight="bold">
-        Requests to decide{requests?.length ? ` (${requests.length})` : ''}
-      </Text>
+      <div ref={heading} tabIndex={-1}>
+        <Text as="h2" variant="title-x-small" weight="bold">
+          Requests to decide{requests?.length ? ` (${requests.length})` : ''}
+        </Text>
+      </div>
       {notice && (
         <Alert
           role={notice.ok ? 'status' : 'alert'}
@@ -112,7 +124,14 @@ export function ApprovalQueue(props: { onDecided: () => void }) {
       {deciding && (
         <Decision
           key={`${deciding.as}-${deciding.request.id}`}
-          {...deciding}
+          as={deciding.as}
+          // As last read: a refusal reads the list again.
+          request={
+            requests?.find(r => r.id === deciding.request.id) ??
+            deciding.request
+          }
+          shadowMode={props.shadowMode}
+          reload={load}
           onClose={() => setDeciding(undefined)}
           onDone={done}
         />
@@ -143,13 +162,34 @@ function Item(props: {
           {statusLabel(r.requestedCapMode).toLowerCase()} cap
         </Text>
         <Text as="p" variant="body-small">
-          Asked by {r.requesterEmail} on {r.createdAt.slice(0, 10)}. Now{' '}
+          Asked by {r.requesterEmail} on {r.createdAt.slice(0, 10)}.
+          Environment: {r.environment ?? 'unknown'}.
+        </Text>
+        <Text as="p" variant="body-small">
+          Now{' '}
           {r.currentThreshold === null
             ? 'no threshold saved'
             : money(r.currentThreshold)}
           {r.ceiling === null ? '' : `, self-service up to ${money(r.ceiling)}`}
-          .
+          {r.currentStopsAt === null
+            ? ''
+            : `, hard cap stopping at ${money(r.currentStopsAt)}`}
+          . Spent this month: {money(r.spendToDate)}.
         </Text>
+        {r.requestedCapMode === 'HARD' && r.requestedMarginPct !== null && (
+          <Text as="p" variant="body-small">
+            Hard cap asked with a margin of {r.requestedMarginPct}%: the project
+            would stop at{' '}
+            {money(hardCapAmount(r.requestedThreshold, r.requestedMarginPct))}.
+          </Text>
+        )}
+        {!r.environmentKnown && (
+          <Alert
+            status="warning"
+            icon
+            title="The project inventory cannot be read: you can reject; an approval may be refused."
+          />
+        )}
         <Text as="p" variant="body-small">
           Why: {r.justification}
         </Text>
@@ -200,6 +240,8 @@ function Item(props: {
 
 function Decision(
   props: Deciding & {
+    shadowMode?: boolean;
+    reload: () => Promise<void>;
     onClose: () => void;
     onDone: (ok: boolean, text: string) => void;
   },
@@ -212,16 +254,38 @@ function Decision(
   const [over, setOver] = useState(false);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
-  const [refused, setRefused] = useState<string>();
+  const [refused, setRefused] = useState<{ text: string; n: number }>();
+  const afterRefusal = useRef<HTMLDivElement>(null);
   const approve = as === 'approve';
-  const threshold = Number(amount.trim().replace(',', '.'));
+  const read = readAmount(amount);
+  const threshold = read.error ? undefined : read.amount;
+  const late = !!until && until > r.lastDayMax;
   const valid = approve
-    ? Number.isFinite(threshold) && threshold > 0 && (!r.changedSince || over)
+    ? threshold !== undefined && !late && (!r.changedSince || over)
     : !!reason.trim();
+  const money = (v: number) => formatMoney(v, r.currency);
+  const stops =
+    approve &&
+    threshold !== undefined &&
+    r.requestedCapMode === 'HARD' &&
+    r.requestedMarginPct !== null
+      ? hardCapAmount(threshold, r.requestedMarginPct)
+      : null;
+  const back = until ? r.afterLastDay : null;
+  const capBack =
+    back?.stopsAt !== null &&
+    back?.stopsAt !== undefined &&
+    (stops === null || back.stopsAt < stops);
+
+  // The choice the refusal asks for, or else what it says.
+  useEffect(() => {
+    if (!refused) return;
+    const choice = afterRefusal.current?.querySelector('input');
+    (choice ?? afterRefusal.current)?.focus();
+  }, [refused]);
 
   const send = async () => {
     setBusy(true);
-    setRefused(undefined);
     try {
       if (approve) {
         const { waitsForMerge } = await api.approveException(r.id, {
@@ -232,7 +296,7 @@ function Decision(
         });
         props.onDone(
           true,
-          `Approved for ${r.projectId}: ${formatMoney(threshold, r.currency)}.${
+          `Approved for ${r.projectId}: ${money(threshold!)}.${
             waitsForMerge
               ? ' The hard cap applies once its change request is merged.'
               : ''
@@ -250,8 +314,9 @@ function Decision(
         props.onDone(false, messageOf(e));
         return;
       }
+      await props.reload();
       setBusy(false);
-      setRefused(messageOf(e));
+      setRefused(before => ({ text: messageOf(e), n: (before?.n ?? 0) + 1 }));
     }
   };
 
@@ -270,6 +335,13 @@ function Decision(
       </DialogHeader>
       <DialogBody style={{ overflowWrap: 'anywhere' }}>
         <Flex direction="column" gap="3">
+          {props.shadowMode && (
+            <Alert
+              status="info"
+              icon
+              title="Shadow mode: the decision is recorded in Backstage; nothing is written outside it and no cap acts."
+            />
+          )}
           {approve ? (
             <>
               <TextField
@@ -277,7 +349,29 @@ function Decision(
                 inputMode="decimal"
                 value={amount}
                 onChange={setAmount}
+                isInvalid={!!read.error}
               />
+              {read.error ? (
+                <Alert role="alert" status="danger" title={read.error} />
+              ) : (
+                <Text as="p" variant="body-small">
+                  {threshold === undefined
+                    ? 'Type the amount to approve.'
+                    : `Read as ${money(threshold)} a month.`}{' '}
+                  Spent this month: {money(r.spendToDate)}.
+                  {stops === null
+                    ? ''
+                    : ` The project stops at ${money(stops)}.`}
+                </Text>
+              )}
+              {stops !== null && r.spendToDate >= stops && (
+                <Alert
+                  role="alert"
+                  status="danger"
+                  icon
+                  title="This hard cap is under what is already spent: the project is stopped at the next cap run."
+                />
+              )}
               <TextField
                 label="Holds until (optional)"
                 aria-describedby={untilId}
@@ -287,12 +381,24 @@ function Decision(
               />
               {/* Primary colour: the field's own description is under 4.5:1 on the dark dialog. */}
               <Text as="p" id={untilId} variant="body-small">
-                After this day, what was saved before comes back.
+                After this day, what was saved before comes back. The furthest
+                day is {r.lastDayMax}.
               </Text>
-              {r.changedSince && (
-                <Checkbox isSelected={over} onChange={setOver}>
-                  Approve over the policy saved since this request
-                </Checkbox>
+              {late && (
+                <Alert
+                  role="alert"
+                  status="danger"
+                  title={`Choose a day up to ${r.lastDayMax}.`}
+                />
+              )}
+              {capBack && (
+                <Alert
+                  status="warning"
+                  icon
+                  title={`After ${until} the hard cap comes back: the project stops at ${money(
+                    back!.stopsAt!,
+                  )}.`}
+                />
               )}
             </>
           ) : (
@@ -304,8 +410,15 @@ function Decision(
             />
           )}
           {refused && (
-            <Alert role="alert" status="danger" icon title={refused} />
+            <Alert role="alert" status="danger" icon title={refused.text} />
           )}
+          <div ref={afterRefusal} tabIndex={-1}>
+            {approve && r.changedSince && (
+              <Checkbox isSelected={over} onChange={setOver}>
+                Approve over the policy saved since this request
+              </Checkbox>
+            )}
+          </div>
         </Flex>
       </DialogBody>
       <DialogFooter>

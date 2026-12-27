@@ -17,8 +17,7 @@ Whatever the commit you come from:
 
 ### To go back
 
-> [!WARNING]
-> **Going back to a version without `20261231000000_cap_gate.js` applies every saved hard cap at once, the ones refused
+> [!WARNING] > **Going back to a version without `20261231000000_cap_gate.js` applies every saved hard cap at once, the ones refused
 > in Git included.** Merge, or save back what waits or was refused, before you go back.
 
 1. **Remove every cap first.** With `gitops.writeHardCap`, a soft save only takes effect once merged, so do not stop
@@ -45,20 +44,20 @@ Whatever the commit you come from:
      --migrations-table-name spend_knex_migrations
    ```
 
-   | Migration | Came with | Undoing it forgets |
-   |---|---|---|
-   | `20270101000000_request_decisions.js` | #21 | the amounts and last days of the approvals: none ends by itself after it |
-   | `20261231010000_workload_restore_errors.js` | #150 | why a stopped resource could not be restored |
-   | `20261231000000_cap_gate.js` | #141 | what waits or was refused: **the older version applies every saved cap at once** |
-   | `20261230000000_budget_amounts.js` | #127 | what was written to Google and the noted differences |
-   | `20261229010000_workload_stops.js` | #129 | **the saved state of what was stopped**: restore by hand what is not restored |
-   | `20261229000000_native_spend_caps.js` | #128 | which Google spend caps the plugin armed |
-   | `20261228000000_alert_contacts_git.js` | #123 | which addresses may go to Git |
-   | `20261227000000_spend_caps.js` | #122 | the caps and their history |
-   | `20261226000000_budget_creations.js` | #118 | the proof that a budget is the plugin's |
-   | `20261225000000_alert_recipients.js` | #114 | the existing channels named and the default recipients switch |
-   | `20261224000000_alert_channels.js` | #106 | which channels the plugin created |
-   | `20261223000000_alert_contacts.js` | #106 | the alert contacts |
+   | Migration                                   | Came with | Undoing it forgets                                                               |
+   | ------------------------------------------- | --------- | -------------------------------------------------------------------------------- |
+   | `20270101000000_request_decisions.js`       | #21       | the amounts and last days of the approvals: none ends by itself after it         |
+   | `20261231010000_workload_restore_errors.js` | #150      | why a stopped resource could not be restored                                     |
+   | `20261231000000_cap_gate.js`                | #141      | what waits or was refused: **the older version applies every saved cap at once** |
+   | `20261230000000_budget_amounts.js`          | #127      | what was written to Google and the noted differences                             |
+   | `20261229010000_workload_stops.js`          | #129      | **the saved state of what was stopped**: restore by hand what is not restored    |
+   | `20261229000000_native_spend_caps.js`       | #128      | which Google spend caps the plugin armed                                         |
+   | `20261228000000_alert_contacts_git.js`      | #123      | which addresses may go to Git                                                    |
+   | `20261227000000_spend_caps.js`              | #122      | the caps and their history                                                       |
+   | `20261226000000_budget_creations.js`        | #118      | the proof that a budget is the plugin's                                          |
+   | `20261225000000_alert_recipients.js`        | #114      | the existing channels named and the default recipients switch                    |
+   | `20261224000000_alert_channels.js`          | #106      | which channels the plugin created                                                |
+   | `20261223000000_alert_contacts.js`          | #106      | the alert contacts                                                               |
 
    Older migrations (`20261209…` to `20261215…`) come with the first versions and are undone the same way.
 
@@ -77,6 +76,9 @@ Whatever the commit you come from:
 
 - FinOps approves or rejects the exception requests on the page or through `/v1/admin/exceptions`: another amount and a
   last day if need be, a reason to reject, never one's own request; the requester is mailed (#21).
+- `exceptions.capReturnReminderDays` (3) and `exceptions.maxDays` (366): a hard cap that comes back with the end of an
+  exception is told to FinOps and the requester in the approval mail and again before the day (#21).
+- No e-mail address in the logs, also inside the text of a mail provider (#21).
 
 - `gitops.writeHardCap`, **off by default**: the budget file of a hard-cap project carries `capMode`,
   `hardCapMarginPct` and `capEnforcement`, a note of who would act that enforces nothing (#141). With it on, **a hard
@@ -147,6 +149,7 @@ Whatever the commit you come from:
 
   Save as soft caps those that should not act, or stay in `mode: shadow` first: each crossing is then recorded as
   `dry_run` and nothing is called (#122).
+
 - **Live before 2026-12-22:** set `gcpCore.shadowMode: false` next to `gcpSpendProtection.mode: active`, or budget writes
   stop: gcp-core 0.2.0 starts in shadow mode
   ([playbook](HOW_TO_INTEGRATE.md#going-live-and-upgrading-to-gcp-core-020)) (#94).

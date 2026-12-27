@@ -25,6 +25,7 @@ const AUTH = { authorization: 'Bearer mock-user-token' };
 const REQUESTER = 'owner@example.com';
 const FINOPS = 'finops@example.com';
 const PROJECT = 'demo-project-001';
+const OTHER = 'demo-project-002';
 
 describeWithPostgres('exception requests decided by FinOps', () => {
   let knex: Knex;
@@ -41,6 +42,7 @@ describeWithPostgres('exception requests decided by FinOps', () => {
       'spend_threshold_requests',
       'spend_project_policies',
       'spend_audit_log',
+      'spend_cost_daily',
     ]) {
       if (await knex.schema.hasTable(table)) {
         await knex(table)
@@ -56,6 +58,8 @@ describeWithPostgres('exception requests decided by FinOps', () => {
   interface Options {
     admin?: boolean;
     writeHardCap?: boolean;
+    mode?: 'shadow' | 'active';
+    exceptions?: object;
   }
 
   async function start(email: string, options: Options = {}) {
@@ -65,7 +69,13 @@ describeWithPostgres('exception requests decided by FinOps', () => {
       tasks.set(task.id, task.fn as () => Promise<void>);
     });
     const mails: Array<{ to: string[]; subject: string; text: string }> = [];
-    const down = { mail: false };
+    const down = {
+      mail: false,
+      mailError: undefined as string | undefined,
+      mailThrows: false,
+      inventory: false,
+    };
+    const inventoryReads = { count: 0 };
     const logger = mockServices.logger.mock();
     logger.child.mockReturnValue(logger);
     const { server } = await startTestBackend({
@@ -97,14 +107,16 @@ describeWithPostgres('exception requests decided by FinOps', () => {
               inventory: {
                 value: {
                   id: 'test',
-                  listProjects: async () => [
-                    {
-                      projectId: PROJECT,
+                  listProjects: async () => {
+                    inventoryReads.count++;
+                    if (down.inventory) throw new Error('inventory is down');
+                    return [PROJECT, OTHER].map(projectId => ({
+                      projectId,
                       displayName: 'Project',
                       environment: 'dev',
                       labels: {},
-                    },
-                  ],
+                    }));
+                  },
                 },
               },
               notifications: {
@@ -114,7 +126,12 @@ describeWithPostgres('exception requests decided by FinOps', () => {
                     subject: string;
                     text: string;
                   }) => {
-                    if (down.mail) return { status: 'failed' };
+                    if (down.mailThrows) {
+                      throw new Error(`550 refused ${m.to.join(',')}`);
+                    }
+                    if (down.mail) {
+                      return { status: 'failed', error: down.mailError };
+                    }
                     mails.push(m);
                     return { status: 'sent' };
                   },
@@ -134,9 +151,11 @@ describeWithPostgres('exception requests decided by FinOps', () => {
         mockServices.rootConfig.factory({
           data: {
             gcpSpendProtection: {
-              mode: 'active',
               mutationMode: 'gitops',
               currency: 'EUR',
+              mode: options.mode ?? 'active',
+              notifications: { finopsRecipients: [FINOPS] },
+              exceptions: options.exceptions ?? {},
               gitops: {
                 repository: 'platform/budgets',
                 writeHardCap: options.writeHardCap ?? false,
@@ -185,7 +204,18 @@ describeWithPostgres('exception requests decided by FinOps', () => {
     const policy = async () =>
       (await get(`/projects/${PROJECT}`)).body.project.policy;
     const expire = () => tasks.get('spend-notify')!();
-    return { get, post, save, queue, policy, mails, expire, down };
+    return {
+      get,
+      post,
+      save,
+      queue,
+      policy,
+      mails,
+      expire,
+      down,
+      inventoryReads,
+      logger,
+    };
   }
 
   /** A current policy of 400 and a pending request for 900, by the requester. */
@@ -479,5 +509,380 @@ describeWithPostgres('exception requests decided by FinOps', () => {
       await finops.expire();
       expect(await finops.policy()).toMatchObject({ monthlyThreshold: 300 });
     });
+  });
+
+  type Server = Awaited<ReturnType<typeof start>>;
+
+  /** A request of `amount` by the owner, approved by FinOps, with a last day `days` from now or none. */
+  async function grant(
+    owner: Server,
+    finops: Server,
+    amount: number,
+    days?: number,
+    extra: object = {},
+  ) {
+    const asked = await owner.save(amount, {
+      justification: `for ${amount}`,
+      ...extra,
+    });
+    expect(asked.status).toBe(202);
+    const q = (await finops.queue()).find((r: any) => r.projectId === PROJECT);
+    const res = await approve(finops, q, {
+      overChange: true,
+      ...(days === undefined ? {} : { expiresOn: today(days) }),
+    });
+    expect(res.status).toBe(200);
+  }
+
+  const saved = async (t: Server, amount: number) =>
+    expect((await t.save(amount)).status).toBe(200);
+
+  /** One day passes: every last day comes one closer, then the job runs. */
+  async function nextDay(t: Server) {
+    for (const r of await knex('spend_request_decisions').whereNotNull(
+      'expires_on',
+    )) {
+      const day = new Date(`${r.expires_on}T00:00:00Z`).getTime() - 86_400_000;
+      await knex('spend_request_decisions')
+        .where({ request_id: r.request_id })
+        .update({ expires_on: new Date(day).toISOString().slice(0, 10) });
+    }
+    await t.expire();
+  }
+  const threshold = async (t: Server) =>
+    (await t.policy()).monthlyThreshold as number;
+
+  describe('with exceptions that follow one another', () => {
+    it('ends with what applied before the first, or what a person saved since', async () => {
+      const owner = await start(REQUESTER, { admin: false });
+      const finops = await start(FINOPS);
+      let seed = 20261227;
+      const random = (n: number) => {
+        seed = (seed * 48271) % 2147483647;
+        return seed % n;
+      };
+      for (let run = 0; run < 14; run++) {
+        for (const table of [
+          'spend_request_decisions',
+          'spend_threshold_requests',
+          'spend_project_policies',
+        ]) {
+          await knex(table).del();
+        }
+        expect((await owner.save(400)).status).toBe(200);
+        let base = 400;
+        let current = 400;
+        let chain: Array<{ amount: number; left: number }> = [];
+        const steps: string[] = [];
+        const check = async () =>
+          expect({ run, steps, now: await threshold(owner) }).toEqual({
+            run,
+            steps,
+            now: current,
+          });
+        const pass = async () => {
+          finops.mails.length = 0;
+          const before = chain.length;
+          chain = chain
+            .map(c => ({ ...c, left: c.left - 1 }))
+            .filter(c => c.left >= 0);
+          if (before > chain.length) {
+            current = chain.at(-1)?.amount ?? base;
+          }
+          steps.push('day');
+          await nextDay(finops);
+          await check();
+          // What the requester is told is what applies.
+          const said = finops.mails
+            .map(m => /threshold is (?:back to )?(\d+)/.exec(m.text)?.[1])
+            .filter(Boolean)
+            .map(Number);
+          expect({ steps, said }).toEqual({
+            steps,
+            said: said.map(() => current),
+          });
+        };
+        for (let step = 0; step < 7; step++) {
+          const op = random(10);
+          const amount = 600 + run * 20 + step;
+          if (op < 5) {
+            const left = op === 4 ? undefined : random(4);
+            if (!chain.length) base = current;
+            chain = left === undefined ? [] : [...chain, { amount, left }];
+            current = amount;
+            steps.push(`grant ${amount} ${left ?? 'for ever'}`);
+            await grant(owner, finops, amount, left);
+          } else if (op < 6) {
+            current = 100 + step;
+            chain = [];
+            steps.push(`save ${current}`);
+            await saved(owner, current);
+          } else {
+            await pass();
+            continue;
+          }
+          await check();
+        }
+        while (chain.length) await pass();
+        await pass();
+      }
+    }, 120_000);
+
+    it('keeps the first base and tells the first requester their exception was replaced', async () => {
+      const owner = await pending();
+      const finops = await start(FINOPS);
+      const [q] = await finops.queue();
+      await approve(finops, q, { expiresOn: today(2) });
+      finops.mails.length = 0;
+      await grant(owner, finops, 1000, 5);
+      expect(finops.mails.map(m => m.subject)).toContain(
+        `Budget exception of ${PROJECT} was replaced`,
+      );
+      for (let i = 0; i < 3; i++) await nextDay(finops);
+      expect(await threshold(finops)).toBe(1000);
+      for (let i = 0; i < 3; i++) await nextDay(finops);
+      expect(await threshold(finops)).toBe(400);
+    });
+
+    it('holds through its last day', async () => {
+      await pending();
+      const finops = await start(FINOPS);
+      const [q] = await finops.queue();
+      await approve(finops, q, { expiresOn: today(0) });
+      await finops.expire();
+      expect(await threshold(finops)).toBe(900);
+      await nextDay(finops);
+      expect(await threshold(finops)).toBe(400);
+    });
+
+    it('says to the requester that a policy saved since stays', async () => {
+      const owner = await pending();
+      const finops = await start(FINOPS);
+      const [q] = await finops.queue();
+      await approve(finops, q, { expiresOn: today(0) });
+      await owner.save(300);
+      finops.mails.length = 0;
+      await nextDay(finops);
+      expect(finops.mails).toHaveLength(1);
+      expect(finops.mails[0].text).toMatch(/saved again.*stays.*300 EUR/);
+    });
+  });
+
+  describe('with a hard cap that comes back', () => {
+    const spend = (netCost: number) =>
+      knex('spend_cost_daily').insert({
+        project_id: PROJECT,
+        usage_date: new Date().toLocaleDateString('en-CA', {
+          timeZone: 'America/Los_Angeles',
+        }),
+        net_cost: netCost,
+      });
+    const HARD = {
+      capMode: 'HARD',
+      hardCapMarginPct: 20,
+      hardCapConfirmed: true,
+    };
+    /** A hard cap of 400 (stops at 480), then a soft exception of 900 until `days` from now. */
+    async function lifted(days: number, options: Options = {}) {
+      const owner = await start(REQUESTER, { admin: false });
+      expect((await owner.save(400, HARD)).status).toBe(200);
+      await spend(700);
+      const finops = await start(FINOPS, options);
+      expect(
+        (await owner.save(900, { justification: 'a load test' })).status,
+      ).toBe(202);
+      const [q] = await finops.queue();
+      expect(
+        (await approve(finops, q, { expiresOn: today(days) })).status,
+      ).toBe(200);
+      return { owner, finops, q };
+    }
+
+    it('gives the approver what the decision needs', async () => {
+      const owner = await start(REQUESTER, { admin: false });
+      expect((await owner.save(400, HARD)).status).toBe(200);
+      await spend(700);
+      await owner.save(900, { justification: 'x', ...HARD });
+      const finops = await start(FINOPS);
+      const [q] = await finops.queue();
+      expect(q).toMatchObject({
+        environment: 'dev',
+        environmentKnown: true,
+        spendToDate: 700,
+        requestedMarginPct: 20,
+        currentStopsAt: 480,
+        afterLastDay: { monthlyThreshold: 400, stopsAt: 480 },
+      });
+    });
+
+    it('tells FinOps and the requester in the approval mail', async () => {
+      const { finops } = await lifted(10);
+      const [mail] = finops.mails;
+      expect(mail.to).toEqual([REQUESTER, FINOPS]);
+      expect(mail.text).toContain(`On ${today(11)}`);
+      expect(mail.text).toContain('reaches 480 EUR');
+      expect(mail.text).toContain('Spent so far this month: 700 EUR');
+      expect(mail.text).toContain('already above');
+    });
+
+    it('tells them again three days before, once', async () => {
+      const { finops } = await lifted(5);
+      finops.mails.length = 0;
+      await finops.expire();
+      expect(finops.mails).toEqual([]);
+      await nextDay(finops);
+      await nextDay(finops);
+      await finops.expire();
+      expect(finops.mails).toEqual([]);
+      await nextDay(finops);
+      await finops.expire();
+      expect(finops.mails).toHaveLength(1);
+      expect(finops.mails[0].to).toEqual([REQUESTER, FINOPS]);
+      expect(finops.mails[0].subject).toContain('comes back');
+      expect(finops.mails[0].text).toContain('480 EUR');
+      expect(finops.mails[0].text).toContain('700 EUR');
+    });
+
+    it('takes the number of days of the notice from the configuration', async () => {
+      const { finops } = await lifted(5, {
+        exceptions: { capReturnReminderDays: 8 },
+      });
+      // The end is within the notice: the approval mail was it.
+      finops.mails.length = 0;
+      await finops.expire();
+      expect(finops.mails).toEqual([]);
+      const again = await start(FINOPS, {
+        exceptions: { capReturnReminderDays: 1 },
+      });
+      for (let i = 0; i < 4; i++) await nextDay(again);
+      expect(again.mails).toEqual([]);
+    });
+
+    it('tries again a notice that could not leave', async () => {
+      const { finops } = await lifted(5);
+      finops.mails.length = 0;
+      finops.down.mail = true;
+      for (let i = 0; i < 3; i++) await nextDay(finops);
+      finops.down.mail = false;
+      finops.down.mailThrows = true;
+      await finops.expire();
+      finops.down.mailThrows = false;
+      await finops.expire();
+      expect(finops.mails).toHaveLength(1);
+    });
+
+    it('gives no notice when the policy was saved since', async () => {
+      const { owner, finops } = await lifted(5);
+      await owner.save(300);
+      finops.mails.length = 0;
+      for (let i = 0; i < 3; i++) await nextDay(finops);
+      expect(finops.mails).toEqual([]);
+    });
+
+    it('says the cap is back when the exception ends', async () => {
+      const { finops } = await lifted(0);
+      finops.mails.length = 0;
+      await nextDay(finops);
+      expect(finops.mails[0].text).toContain('reaches 480 EUR');
+    });
+  });
+
+  it('says in the mails that shadow mode writes nothing', async () => {
+    await pending();
+    const finops = await start(FINOPS, { mode: 'shadow' });
+    const [q] = await finops.queue();
+    await approve(finops, q);
+    expect(finops.mails[0].text).toContain('shadow mode');
+    await grant(await start(REQUESTER, { admin: false }), finops, 1100);
+  });
+
+  it('says who already decided', async () => {
+    await pending();
+    const finops = await start(FINOPS);
+    const [q] = await finops.queue();
+    await approve(finops, q);
+    const res = await approve(finops, q);
+    expect(res.body.error.message).toBe(
+      `the request of ${PROJECT} is already decided: approved by ${FINOPS}`,
+    );
+  });
+
+  it('limits the last day', async () => {
+    await pending();
+    const finops = await start(FINOPS, { exceptions: { maxDays: 30 } });
+    const [q] = await finops.queue();
+    expect(q.lastDayMax).toBe(
+      new Date(
+        new Date(
+          `${new Date().toLocaleDateString('en-CA', {
+            timeZone: 'America/Los_Angeles',
+          })}T00:00:00Z`,
+        ).getTime() +
+          30 * 86_400_000,
+      )
+        .toISOString()
+        .slice(0, 10),
+    );
+    expect((await approve(finops, q, { expiresOn: today(40) })).status).toBe(
+      400,
+    );
+    expect((await approve(finops, q, { expiresOn: q.lastDayMax })).status).toBe(
+      200,
+    );
+  });
+
+  it('reads the inventory once for the whole queue', async () => {
+    await pending();
+    await knex('spend_threshold_requests').insert({
+      ...(await knex('spend_threshold_requests').first()),
+      id: 4242,
+      project_id: OTHER,
+    });
+    const finops = await start(FINOPS);
+    finops.inventoryReads.count = 0;
+    expect(await finops.queue()).toHaveLength(2);
+    expect(finops.inventoryReads.count).toBe(1);
+  });
+
+  it('opens the queue and takes a refusal when the inventory cannot be read', async () => {
+    await pending();
+    const finops = await start(FINOPS);
+    finops.down.inventory = true;
+    const res = await finops.get('/admin/exceptions');
+    expect(res.status).toBe(200);
+    const [q] = res.body.requests;
+    expect(q).toMatchObject({ environmentKnown: false, environment: 'dev' });
+    const refused = await approve(finops, q);
+    expect([refused.status, refused.body.error.code]).toEqual([
+      503,
+      'UPSTREAM_UNAVAILABLE',
+    ]);
+    expect(
+      (
+        await finops.post(`/admin/exceptions/${q.id}/reject`, {
+          version: q.version,
+          reason: 'no',
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  it.each([
+    ['answered', { mail: true, mailError: `550 no box for ${REQUESTER}` }],
+    ['thrown', { mailThrows: true }],
+  ])('logs no address when the provider error is %s', async (_, down) => {
+    await pending();
+    const finops = await start(FINOPS);
+    const [q] = await finops.queue();
+    Object.assign(finops.down, down);
+    await approve(finops, q);
+    await finops.expire();
+    const logged = JSON.stringify([
+      finops.logger.warn.mock.calls,
+      finops.logger.error.mock.calls,
+      finops.logger.info.mock.calls,
+    ]);
+    expect(logged).toContain('not sent yet');
+    expect(logged).not.toContain('@');
   });
 });

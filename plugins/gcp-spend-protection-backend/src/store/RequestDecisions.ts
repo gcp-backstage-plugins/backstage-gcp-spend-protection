@@ -18,6 +18,8 @@ export type PreviousPolicy = {
 
 export interface DecisionMail {
   to: string;
+  /** Others told the same: FinOps, when a hard cap comes back. */
+  cc?: string[];
   subject: string;
   text: string;
 }
@@ -26,10 +28,13 @@ export interface Decision {
   requestId: number;
   projectId: string;
   approvedThreshold: number | null;
+  approvedCapMode: CapMode | null;
+  approvedMarginPct: number | null;
   expiresOn: string | null;
   previous: PreviousPolicy;
   /** `updatedAt` of the policy the approval saved: another save since then ends the expiry. */
   savedAt: Date | null;
+  remindedAt?: Date | null;
   mail: DecisionMail;
 }
 
@@ -39,10 +44,19 @@ export function createRequestDecisions(knex: Knex) {
     projectId: r.project_id,
     approvedThreshold:
       r.approved_threshold === null ? null : Number(r.approved_threshold),
+    approvedCapMode: r.approved_cap_mode,
+    approvedMarginPct:
+      r.approved_margin_pct === null ? null : Number(r.approved_margin_pct),
     expiresOn: r.expires_on,
+    remindedAt: r.reminded_at ? new Date(r.reminded_at) : null,
     previous: r.previous_json ? JSON.parse(r.previous_json) : null,
     savedAt: r.saved_at ? new Date(r.saved_at) : null,
-    mail: { to: r.mail_to, subject: r.mail_subject, text: r.mail_text },
+    mail: {
+      to: r.mail_to,
+      ...(r.mail_cc ? { cc: JSON.parse(r.mail_cc) as string[] } : {}),
+      subject: r.mail_subject,
+      text: r.mail_text,
+    },
   });
   return {
     /** False when the request is no longer pending, or no longer the version read. */
@@ -73,13 +87,54 @@ export function createRequestDecisions(knex: Knex) {
         request_id: d.requestId,
         project_id: d.projectId,
         approved_threshold: d.approvedThreshold,
+        approved_cap_mode: d.approvedCapMode,
+        approved_margin_pct: d.approvedMarginPct,
+        reminded_at: d.remindedAt ?? null,
         expires_on: d.expiresOn,
         previous_json: d.previous ? JSON.stringify(d.previous) : null,
         saved_at: d.savedAt,
         mail_to: d.mail.to,
+        mail_cc: d.mail.cc?.length ? JSON.stringify(d.mail.cc) : null,
         mail_subject: d.mail.subject,
         mail_text: d.mail.text,
       });
+    },
+    /** The dated approvals of a project that are not ended, in the order they were given. */
+    async active(projectId: string): Promise<Decision[]> {
+      const rows = await knex(DECISIONS)
+        .where({ project_id: projectId })
+        .whereNotNull('expires_on')
+        .whereNull('expired_at')
+        .orderBy('request_id');
+      return rows.map(toDecision);
+    },
+    /** Every dated approval that is not ended, whatever the project. */
+    async running(): Promise<Decision[]> {
+      const rows = await knex(DECISIONS)
+        .whereNotNull('expires_on')
+        .whereNull('expired_at')
+        .orderBy('request_id');
+      return rows.map(toDecision);
+    },
+    /** The policy saved at `at` is still the doing of these approvals. */
+    async retouch(requestIds: number[], at: Date): Promise<void> {
+      if (!requestIds.length) return;
+      await knex(DECISIONS)
+        .whereIn('request_id', requestIds)
+        .update({ saved_at: at });
+    },
+    /** Takes the reminder of one approval; false when it is taken. */
+    async claimReminder(requestId: number, at: Date): Promise<boolean> {
+      const changed = await knex(DECISIONS)
+        .where({ request_id: requestId })
+        .whereNull('reminded_at')
+        .update({ reminded_at: at });
+      return changed === 1;
+    },
+    async releaseReminder(requestId: number): Promise<void> {
+      await knex(DECISIONS)
+        .where({ request_id: requestId })
+        .update({ reminded_at: null });
     },
     /** Approvals whose last day is before `today` and which are not ended yet. */
     async due(today: string): Promise<Decision[]> {
@@ -99,12 +154,15 @@ export function createRequestDecisions(knex: Knex) {
     },
     /** Replaces the mail the requester is owed. */
     async owe(requestId: number, mail: DecisionMail): Promise<void> {
-      await knex(DECISIONS).where({ request_id: requestId }).update({
-        mail_to: mail.to,
-        mail_subject: mail.subject,
-        mail_text: mail.text,
-        mailed_at: null,
-      });
+      await knex(DECISIONS)
+        .where({ request_id: requestId })
+        .update({
+          mail_to: mail.to,
+          mail_cc: mail.cc?.length ? JSON.stringify(mail.cc) : null,
+          mail_subject: mail.subject,
+          mail_text: mail.text,
+          mailed_at: null,
+        });
     },
     async unsent(): Promise<Decision[]> {
       const rows = await knex(DECISIONS)

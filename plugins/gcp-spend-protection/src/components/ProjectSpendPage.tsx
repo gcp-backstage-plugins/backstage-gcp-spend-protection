@@ -260,6 +260,14 @@ export function ProjectSpendPage() {
             )}`}
           />
         )}
+        {settings.canManage && (
+          <ApprovalQueue
+            // Read again with the page.
+            key={loads}
+            shadowMode={settings.shadowMode}
+            onDecided={() => load(true)}
+          />
+        )}
         {projects.length === 0 ? (
           <EmptyState
             title="No project to show"
@@ -294,13 +302,6 @@ export function ProjectSpendPage() {
               </TableRoot>
             </Box>
           </>
-        )}
-        {settings.canManage && (
-          <ApprovalQueue
-            // Read again with the page.
-            key={loads}
-            onDecided={() => load(true)}
-          />
         )}
         <MyRequests
           requests={requests}

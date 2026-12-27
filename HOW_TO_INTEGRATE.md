@@ -203,7 +203,7 @@ and when somebody asks for it back; a save that leaves it, or puts it back befor
 - **the plugin's pacing alerts and hard cap use Backstage's amount**; Google's alert e-mails, its Pub/Sub budget
   notifications and the budget alerts the plugin raises from those notifications follow Google's;
 - **"Put Backstage's amount back"** (the drawer, or `POST
-  /api/gcp-spend-protection/v1/projects/<gcp-project-id>/budget/restore-amount` with `gcp.spend.project.configure` and
+/api/gcp-spend-protection/v1/projects/<gcp-project-id>/budget/restore-amount` with `gcp.spend.project.configure` and
   configure access) writes it at the next sync; saving a new amount replaces Google's too;
 - setting Google back to Backstage's amount by hand ends the difference.
 
@@ -376,6 +376,7 @@ Whoever may save the project's policy (`gcp.spend.project.configure`) may use bo
 - **Turned off by someone else** (in the console, by another tool): the plugin did not do it and does not take it over,
   even if somebody asks for the same later on an adopted budget. When it knows no alert recipient of that budget that
   works:
+
   - on an **adopted** budget (`budgets.adopt`) it never turns them back on;
   - on a budget **it created**, it turns them back on only when it is sure no one is left: the budget has no channel, or
     every channel on it is an e-mail channel of the channel project and none works. A channel it cannot see (another
@@ -384,6 +385,7 @@ Whoever may save the project's policy (`gcp.spend.project.configure`) may use bo
   Where it leaves them off, the sync says `FAILED` and asks you to choose: turn them back on in the console, or add a
   contact or channel that works. A budget with no contact and no channel set in the plugin is only looked at when its
   project is synced (a save, a restart that names it). This rule is the plugin's proposal.
+
 - **What the plugin turned off never stays off with nobody else to alert.** Each `budget-sync` run compares, saved or not, what the budget of
   each project with contacts or channels really carries with what is wanted: a channel unlinked in the console, or
   dropped by an instance of an older version, is linked again. When none of the channels the plugin relied on works (deleted, disabled, not verified),
@@ -455,8 +457,9 @@ install (a commit of `master`, or the one of the pull request you were asked to 
   ```
 
   Without it, `yarn build:all` or `yarn start` can stop, with or without this plugin, with `TypeError: Cannot read
-  properties of undefined (reading 'join')` at `cmd.path.join` in `CliInitializer`: the application resolved
+properties of undefined (reading 'join')` at `cmd.path.join` in `CliInitializer`: the application resolved
   `@backstage/cli-module-*` releases that the 0.36 CLI cannot load. Remove the line when you move to 1.58.
+
 - **`git`** is needed wherever `yarn install` runs, the image build included: in `packages/backend/Dockerfile` of a new
   application, add `git ca-certificates` to the `apt-get install` line, else the image build stops (`spawn git ENOENT`).
 - **First install.** Yarn builds each package from its repository and prints nothing meanwhile: allow several minutes.
@@ -473,6 +476,7 @@ install (a commit of `master`, or the one of the pull request you were asked to 
         user: ${POSTGRES_USER}
         password: ${POSTGRES_PASSWORD}
   ```
+
 - **`ldapts` 9.3.11** (a dependency of gcp-core) was published on 2026-12-22. A Yarn that holds back young releases
   (`npmMinimalAgeGate`; `create-app` sets `3d`) refuses it until that delay has passed (2026-12-25 with 3 days,
   2026-12-29 with 7). Until then, add `'ldapts@9.3.11'` to `npmPreapprovedPackages` in `.yarnrc.yml`.
@@ -513,23 +517,26 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 
    ```ts
    backend.add(import('@gcp-backstage/backstage-plugin-gcp-core-backend'));
-   backend.add(import('@gcp-backstage/backstage-plugin-gcp-spend-protection-backend'));
+   backend.add(
+     import('@gcp-backstage/backstage-plugin-gcp-spend-protection-backend'),
+   );
    // gcp-core-backend: once, also when another plugin of the suite already asked for it
    ```
 
    The frontend needs no code when `app.packages` is `all`, else see
    [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx).
+
 5. From the root: `yarn install`, then `yarn tsc`, `yarn build:all` and `yarn start`. Commit the `package.json` files
    and `yarn.lock`; a CI that runs `yarn install --immutable` then installs the same commit.
 
 **To move to a newer commit**: replace `<sha>` in every line above, copy the gcp-core lines of this repository's root
 `package.json` at the new commit (and give `gcp-core-backend` the same one), run `yarn install`; database migrations run when the backend starts.
 
-| What you see | What to do |
-| --- | --- |
-| `yarn install`: a `@gcp-backstage/…` package is not found on the registry (`404`) | A line of step 1 is missing: add the one for the package the message names |
-| `yarn install`: `Packing … failed`, and in the log file Yarn names, `Node … does not satisfy …` | Install and build with a Node of the range above |
-| `yarn install`: `Packing … failed`, and in that log, `prepack-git: the build of … failed` | The errors are above that line; check the commit you pinned passed CI |
+| What you see                                                                                    | What to do                                                                 |
+| ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `yarn install`: a `@gcp-backstage/…` package is not found on the registry (`404`)               | A line of step 1 is missing: add the one for the package the message names |
+| `yarn install`: `Packing … failed`, and in the log file Yarn names, `Node … does not satisfy …` | Install and build with a Node of the range above                           |
+| `yarn install`: `Packing … failed`, and in that log, `prepack-git: the build of … failed`       | The errors are above that line; check the commit you pinned passed CI      |
 
 **To try it without cloud access**: configure PostgreSQL (above) and copy `templates/app-config.example.yaml` as it is, with `mode: shadow`: no
 `gcpCore` block is needed, and the backend warns about the keys whose environment variables are unset (and logs an error
@@ -547,13 +554,13 @@ A project saved with a **hard** cap asks the plugin to stop its spend once the m
 `threshold × (1 + margin)`. **A month is the Cloud Billing month: it starts at midnight US Pacific time**
 ([budgets](https://docs.cloud.google.com/billing/docs/how-to/budgets)), 07:00 or 08:00 UTC. What "stop" means is an **enforcement provider**:
 
-| `enforcement.defaultProvider` | What it does |
-|---|---|
-| `webhook` | Calls your endpoint, which stops and restarts the project's workloads (contract below) |
-| `dry-run` | Records and logs the crossing; nothing is stopped |
-| `custom-<name>` | A provider your backend module adds (below); if no module adds it, nothing is capped (the log says so) |
-| `gcp-native-spend-cap` (default) | Arms a Google spend cap on each eligible service you list; Google pauses the service itself (below). Not available until `nativeSpendCap` names services and who may be capped |
-| `reversible-workload-stop` | Stops the project's running VMs and scales its Cloud Run services to zero; a lift puts back what it stopped (below). Not available until `reversibleWorkloadStop` names resource types and who may be stopped |
+| `enforcement.defaultProvider`    | What it does                                                                                                                                                                                                  |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `webhook`                        | Calls your endpoint, which stops and restarts the project's workloads (contract below)                                                                                                                        |
+| `dry-run`                        | Records and logs the crossing; nothing is stopped                                                                                                                                                             |
+| `custom-<name>`                  | A provider your backend module adds (below); if no module adds it, nothing is capped (the log says so)                                                                                                        |
+| `gcp-native-spend-cap` (default) | Arms a Google spend cap on each eligible service you list; Google pauses the service itself (below). Not available until `nativeSpendCap` names services and who may be capped                                |
+| `reversible-workload-stop`       | Stops the project's running VMs and scales its Cloud Run services to zero; a lift puts back what it stopped (below). Not available until `reversibleWorkloadStop` names resource types and who may be stopped |
 
 The page says `(not enforced)` next to a hard cap, and why in the drawer, whenever a crossing would not stop anything:
 shadow mode, no billing export, simulated gcp-core clients, a provider that is not available or is a dry run, an
@@ -619,17 +626,17 @@ Every enforce, lift and release is in `spend_audit_log` (`cap.enforce`, `cap.lif
 #### Google spend caps (`gcp-native-spend-cap`)
 
 ```yaml
-  enforcement:
-    defaultProvider: gcp-native-spend-cap
-    nativeSpendCap:
-      # Cloud Billing service ids, only these four accept a spend cap: AEFD-7695-64FA Gemini API,
-      # C7E2-9256-1C43 Gemini Enterprise Agent Platform, 152E-C115-5142 Cloud Run, 29E7-DA93-CA13 Cloud Run functions.
-      services: [AEFD-7695-64FA, 152E-C115-5142]
-      # Who may be capped: a project whose environment or id is listed. Both empty: nobody.
-      environments: [dev, sandbox]
-      projects: []
-      # A project carrying this label (any value) is never capped.
-      excludeLabel: spend-cap-exempt
+enforcement:
+  defaultProvider: gcp-native-spend-cap
+  nativeSpendCap:
+    # Cloud Billing service ids, only these four accept a spend cap: AEFD-7695-64FA Gemini API,
+    # C7E2-9256-1C43 Gemini Enterprise Agent Platform, 152E-C115-5142 Cloud Run, 29E7-DA93-CA13 Cloud Run functions.
+    services: [AEFD-7695-64FA, 152E-C115-5142]
+    # Who may be capped: a project whose environment or id is listed. Both empty: nobody.
+    environments: [dev, sandbox]
+    projects: []
+    # A project carrying this label (any value) is never capped.
+    excludeLabel: spend-cap-exempt
 ```
 
 **What it does.** A [spend cap budget](https://docs.cloud.google.com/billing/docs/how-to/budgets-spend-caps) covers one
@@ -683,16 +690,16 @@ account when it was written: try it on a sandbox project first.
 #### Stopping workloads (`reversible-workload-stop`)
 
 ```yaml
-  enforcement:
-    defaultProvider: reversible-workload-stop
-    reversibleWorkloadStop:
-      computeEngine: true
-      cloudRunRegions: [europe-west1] # Cloud Run is listed region by region; empty: left alone
-      # Who may be stopped: a project whose environment or id is listed. Both empty: nobody.
-      environments: [dev, sandbox]
-      projects: []
-      excludeLabel: spend-cap-exempt # on a project, a VM or a service: never stopped
-      maxResources: 100 # per attempt; more makes the cap partial, and it is retried
+enforcement:
+  defaultProvider: reversible-workload-stop
+  reversibleWorkloadStop:
+    computeEngine: true
+    cloudRunRegions: [europe-west1] # Cloud Run is listed region by region; empty: left alone
+    # Who may be stopped: a project whose environment or id is listed. Both empty: nobody.
+    environments: [dev, sandbox]
+    projects: []
+    excludeLabel: spend-cap-exempt # on a project, a VM or a service: never stopped
+    maxResources: 100 # per attempt; more makes the cap partial, and it is retried
 ```
 
 At the crossing (billing export, as for `webhook`), for a project listed now:
@@ -701,20 +708,21 @@ At the crossing (billing export, as for `webhook`), for a project listed now:
   started again; disks and reserved addresses stay, and are still billed. Anything else, or unknown, **stays up and is
   named**:
 
-  | Left up | Why |
-  |---|---|
-  | Temporary (ephemeral) public IPv4 address, external IPv6 | [released on stop](https://docs.cloud.google.com/compute/docs/instances/instance-lifecycle); **most VMs with a public address** |
-  | TPU, bare metal or unknown machine series | "You can't restart TPU compute instances" ([limitations](https://docs.cloud.google.com/compute/docs/instances/stop-start-instance#limitations)); only the series of the [machine families guide](https://docs.cloud.google.com/compute/docs/machine-resource) are stopped |
-  | Managed instance group, GKE nodes included | [the group may recreate or revert it](https://docs.cloud.google.com/compute/docs/instance-groups/working-with-managed-instances) |
-  | Local SSD, or a disk of unknown type | [data lost on stop](https://docs.cloud.google.com/compute/docs/disks/local-ssd) |
-  | Customer-supplied disk key | the start needs the key |
-  | Spot, preemptible, other non-standard provisioning | [no guaranteed capacity](https://docs.cloud.google.com/compute/docs/instances/create-use-spot) |
-  | Run time limit | [Google stops or deletes it](https://docs.cloud.google.com/compute/docs/instances/limit-vm-runtime) |
-  | Resource policy, [instance schedules](https://docs.cloud.google.com/compute/docs/instances/schedule-instance-start-stop) among them (proposed) | a schedule would act behind the cap |
-  | [Dataproc node](https://docs.cloud.google.com/dataproc/docs/guides/creating-managing-labels) (proposed) | part of a cluster |
-  | Being repaired, or carrying the exclusion label | |
+  | Left up                                                                                                                                        | Why                                                                                                                                                                                                                                                                       |
+  | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | Temporary (ephemeral) public IPv4 address, external IPv6                                                                                       | [released on stop](https://docs.cloud.google.com/compute/docs/instances/instance-lifecycle); **most VMs with a public address**                                                                                                                                           |
+  | TPU, bare metal or unknown machine series                                                                                                      | "You can't restart TPU compute instances" ([limitations](https://docs.cloud.google.com/compute/docs/instances/stop-start-instance#limitations)); only the series of the [machine families guide](https://docs.cloud.google.com/compute/docs/machine-resource) are stopped |
+  | Managed instance group, GKE nodes included                                                                                                     | [the group may recreate or revert it](https://docs.cloud.google.com/compute/docs/instance-groups/working-with-managed-instances)                                                                                                                                          |
+  | Local SSD, or a disk of unknown type                                                                                                           | [data lost on stop](https://docs.cloud.google.com/compute/docs/disks/local-ssd)                                                                                                                                                                                           |
+  | Customer-supplied disk key                                                                                                                     | the start needs the key                                                                                                                                                                                                                                                   |
+  | Spot, preemptible, other non-standard provisioning                                                                                             | [no guaranteed capacity](https://docs.cloud.google.com/compute/docs/instances/create-use-spot)                                                                                                                                                                            |
+  | Run time limit                                                                                                                                 | [Google stops or deletes it](https://docs.cloud.google.com/compute/docs/instances/limit-vm-runtime)                                                                                                                                                                       |
+  | Resource policy, [instance schedules](https://docs.cloud.google.com/compute/docs/instances/schedule-instance-start-stop) among them (proposed) | a schedule would act behind the cap                                                                                                                                                                                                                                       |
+  | [Dataproc node](https://docs.cloud.google.com/dataproc/docs/guides/creating-managing-labels) (proposed)                                        | part of a cluster                                                                                                                                                                                                                                                         |
+  | Being repaired, or carrying the exclusion label                                                                                                |                                                                                                                                                                                                                                                                           |
 
   The drawer says, before a hard cap is saved, how many of this project's VMs would stay up and why.
+
 - **Cloud Run**: each service is set to manual scaling with 0 instances
   ([manual scaling](https://docs.cloud.google.com/run/docs/configuring/services/manual-scaling)), with an annotation
   `gcp-spend-protection/cap` that marks it; requests fail until the lift. Only the scaling mode and the instance count
@@ -794,7 +802,7 @@ gcpSpendProtection:
 - `https` only, to a host of `allowedHosts`, **at a public address**: a name that resolves to a private, loopback,
   link-local or other special-purpose address is refused. No redirect is followed and no HTTP proxy is used.
 - `POST` with a JSON body. Enforce: `{"version":1,"action":"enforce","capId","projectId","periodKey",
-  "monthlyThreshold","hardCapMarginPct","capAmount","currentSpend","currency","triggerReason"}`. Lift:
+"monthlyThreshold","hardCapMarginPct","capAmount","currentSpend","currency","triggerReason"}`. Lift:
   `{"version":1,"action":"lift","capId","projectId","actor","state"}`, where `actor` is the e-mail of who lifts.
 - Headers: `Idempotency-Key: <capId>:<action>`, `x-spend-timestamp` (ISO 8601) and
   `x-spend-signature: sha256=<hex HMAC-SHA-256 of "<timestamp>.<body>" with signingSecret>`. **Verify the signature
@@ -852,22 +860,22 @@ With `gitops.writeHardCap: true` (see below), the file of a project with a hard 
 
 In `gitops` mode with `writeHardCap: true`. "Cap" is the whole setting: hard or soft, budget amount and margin.
 
-| What happens | The cap in force | The page, the API, the audit and the mails |
-| --- | --- | --- |
-| A hard cap is saved: new, raised, lowered, another margin, or turned soft | the previous one | waits for the merge of the change request, with its link |
-| The request is merged (gcp-core's `getChangeRequestState`; the file is then read) | the saved one | now in force: audit row and mail |
-| The file already holds what was saved | the saved one, at once | now in force |
-| The request is closed without a merge | the previous one | not applied; a mail to FinOps. It is read again at each run: reopened, it waits again; merged after all, it applies, unless a newer cap was merged meanwhile |
-| A newer save is **soft, or the cap in force**, while a request is open | the previous one | the open request is shown with "merging it applies nothing"; its merge is told and applies nothing (proposed) |
-| Another newer save while a request is open | once that request is merged, its cap, until the newer one is merged | the open request is shown with what its merge applies |
-| The merged file holds other values than saved (edited in the request or later) | the previous one; never a value nobody saved | the file differs; a mail to FinOps. Save again, or set the file back to the saved values: seen at the next run |
-| The Git host is down, a restart, several replicas | unchanged until the merge is read, once | waits |
-| A lift | lifted at once, no merge, and it holds | lifted |
-| Shadow mode | nothing is enforced or proposed; dry runs tell the saved cap | shadow; live, the caps saved meanwhile wait for a merge |
-| `writeHardCap` off, or `api` mode | the saved one, at once | a hard cap applies as soon as it is saved |
-| The switch is turned on | caps saved before stay in force | unchanged |
-| The switch is turned off, or `api` mode (at the next start) | a cap that **waited applies**; a cap **refused in Git does not**: the one before stays until the next save | each is logged and audited |
-| The project leaves the inventory | nothing new is capped | as for any project |
+| What happens                                                                      | The cap in force                                                                                           | The page, the API, the audit and the mails                                                                                                                   |
+| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A hard cap is saved: new, raised, lowered, another margin, or turned soft         | the previous one                                                                                           | waits for the merge of the change request, with its link                                                                                                     |
+| The request is merged (gcp-core's `getChangeRequestState`; the file is then read) | the saved one                                                                                              | now in force: audit row and mail                                                                                                                             |
+| The file already holds what was saved                                             | the saved one, at once                                                                                     | now in force                                                                                                                                                 |
+| The request is closed without a merge                                             | the previous one                                                                                           | not applied; a mail to FinOps. It is read again at each run: reopened, it waits again; merged after all, it applies, unless a newer cap was merged meanwhile |
+| A newer save is **soft, or the cap in force**, while a request is open            | the previous one                                                                                           | the open request is shown with "merging it applies nothing"; its merge is told and applies nothing (proposed)                                                |
+| Another newer save while a request is open                                        | once that request is merged, its cap, until the newer one is merged                                        | the open request is shown with what its merge applies                                                                                                        |
+| The merged file holds other values than saved (edited in the request or later)    | the previous one; never a value nobody saved                                                               | the file differs; a mail to FinOps. Save again, or set the file back to the saved values: seen at the next run                                               |
+| The Git host is down, a restart, several replicas                                 | unchanged until the merge is read, once                                                                    | waits                                                                                                                                                        |
+| A lift                                                                            | lifted at once, no merge, and it holds                                                                     | lifted                                                                                                                                                       |
+| Shadow mode                                                                       | nothing is enforced or proposed; dry runs tell the saved cap                                               | shadow; live, the caps saved meanwhile wait for a merge                                                                                                      |
+| `writeHardCap` off, or `api` mode                                                 | the saved one, at once                                                                                     | a hard cap applies as soon as it is saved                                                                                                                    |
+| The switch is turned on                                                           | caps saved before stay in force                                                                            | unchanged                                                                                                                                                    |
+| The switch is turned off, or `api` mode (at the next start)                       | a cap that **waited applies**; a cap **refused in Git does not**: the one before stays until the next save | each is logged and audited                                                                                                                                   |
+| The project leaves the inventory                                                  | nothing new is capped                                                                                      | as for any project                                                                                                                                           |
 
 **To stop a cap at once**, lift it (no merge): an owner with configure access to the project, or FinOps; only FinOps
 where the environment keeps hard caps to FinOps (`POST /api/gcp-spend-protection/v1/projects/<gcp-project-id>/lift-cap`).
@@ -1050,8 +1058,18 @@ on a new branch in the meantime.
   retried by `spend-notify`.
 - **An approval with a last day** ends the day after it (US Pacific), at the next `spend-notify` run: the policy that
   was there before is saved again (a project that had none gets its environment's `maxSelfServiceThreshold`, soft),
-  audited `threshold_request.expire`, and the requester is told. If anybody saved the policy after the approval, it is
-  left as it is. A lower threshold can put the project over its hard cap: the next `enforce-caps` run then applies it.
+  audited `threshold_request.expire`, and the requester is told. If a person saved the policy after the approval, it is
+  left as it is, and the requester is told that too. A lower threshold can put the project over its hard cap: the next
+  `enforce-caps` run then applies it.
+- **Exceptions that follow one another** before the first ends: the last one given applies; when the last that runs
+  ends, what applied before the first comes back. An approval without a last day replaces them all.
+- **A hard cap that comes back** with the end of an exception is told in the approval mail, to the requester and
+  `notifications.finopsRecipients`, with the day, the spend so far and the amount at which the project stops, and again
+  `exceptions.capReturnReminderDays` days before (default 3; not twice when the approval is that close to the end).
+  `exceptions.maxDays` (default 366) is the furthest last day that can be given. While the plugin runs in shadow mode,
+  the mails and the dialog say that nothing is written outside Backstage and no cap acts.
+- When the project inventory cannot be read, the queue still opens and a request can be rejected; an approval answers
+  503 `UPSTREAM_UNAVAILABLE`.
 - An exception request (202 above) is sent once to `notifications.finopsRecipients` by the `spend-notify` job (every
   5 minutes; retried on a provider failure), with an ITSM event when `notifications.itsm` is true. While gcp-core
   only logs (`gcpCore.notifications.mode: log`, its default) or runs in shadow, or when neither recipients nor ITSM

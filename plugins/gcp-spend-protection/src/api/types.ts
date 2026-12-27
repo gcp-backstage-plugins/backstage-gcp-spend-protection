@@ -231,8 +231,20 @@ export interface ExceptionRequest {
   requestedMarginPct: number | null;
   justification: string;
   createdAt: string;
+  /** The environment that rules the request. */
+  environment: string | null;
+  /** False: the inventory could not be read; approving may be refused. */
+  environmentKnown: boolean;
+  /** Month-to-date net cost. */
+  spendToDate: number;
   currentThreshold: number | null;
   currentCapMode: 'SOFT' | 'HARD' | null;
+  /** The amount at which the saved hard cap stops the project; null: none. */
+  currentStopsAt: number | null;
+  /** What comes back after the last day of a dated approval; null: no policy before. */
+  afterLastDay: { monthlyThreshold: number; stopsAt: number | null } | null;
+  /** The furthest last day an approval can be given. */
+  lastDayMax: string;
   ceiling: number | null;
   currency: string | null;
   /** The caller asked for it: somebody else decides. */

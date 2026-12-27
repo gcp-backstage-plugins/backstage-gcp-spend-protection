@@ -18,7 +18,7 @@ export async function sendDecisionMails(deps: DecisionMailDeps): Promise<void> {
     let problem = 'skipped';
     try {
       const sent = await deps.notifications.send({
-        to: [d.mail.to],
+        to: [d.mail.to, ...(d.mail.cc ?? [])],
         subject: d.mail.subject,
         text: d.mail.text,
         topic: 'spend.request',

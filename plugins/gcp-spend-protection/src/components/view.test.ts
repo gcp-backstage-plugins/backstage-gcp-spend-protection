@@ -10,6 +10,7 @@ import {
   percentOfThreshold,
   splitLinks,
   statusLabel,
+  readAmount,
 } from './view';
 import type { ProjectSpend } from '../api/types';
 
@@ -337,5 +338,28 @@ describe('a cap that waits for the merge of the budget file (#96)', () => {
 
   it('says nothing without a change', () => {
     expect(capChangeText(hard, 'EUR')).toBeNull();
+  });
+});
+
+describe('readAmount', () => {
+  it.each([
+    ['1500', 1500],
+    [' 1500.50 ', 1500.5],
+    ['.5', 0.5],
+    ['10.', 10],
+  ])('reads %s', (text, amount) => {
+    expect(readAmount(text)).toEqual({ amount });
+  });
+
+  it.each(['10,000', '1,5', 'ten', '0', '0.0', '1e3', `1${'0'.repeat(400)}`])(
+    'refuses %s',
+    text => {
+      expect(readAmount(text).amount).toBeUndefined();
+      expect(readAmount(text).error).toBeTruthy();
+    },
+  );
+
+  it('says nothing of an empty field', () => {
+    expect(readAmount('  ')).toEqual({});
   });
 });

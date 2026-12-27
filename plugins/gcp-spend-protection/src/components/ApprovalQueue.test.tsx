@@ -21,6 +21,12 @@ const request = (over: Partial<ExceptionRequest> = {}): ExceptionRequest => ({
   createdAt: '2026-01-10T10:00:00.000Z',
   currentThreshold: 400,
   currentCapMode: 'SOFT',
+  environment: 'dev',
+  environmentKnown: true,
+  spendToDate: 120,
+  currentStopsAt: null,
+  afterLastDay: { monthlyThreshold: 400, stopsAt: null },
+  lastDayMax: '2099-12-31',
   ceiling: 500,
   currency: 'EUR',
   ownRequest: false,
@@ -28,10 +34,10 @@ const request = (over: Partial<ExceptionRequest> = {}): ExceptionRequest => ({
   ...over,
 });
 
-function show(api: GcpSpendApi, onDecided = jest.fn()) {
+function show(api: GcpSpendApi, onDecided = jest.fn(), shadowMode?: boolean) {
   render(
     <TestApiProvider apis={[[gcpSpendApiRef, api]]}>
-      <ApprovalQueue onDecided={onDecided} />
+      <ApprovalQueue onDecided={onDecided} shadowMode={shadowMode} />
     </TestApiProvider>,
   );
   return onDecided;
@@ -181,5 +187,151 @@ describe('ApprovalQueue', () => {
     );
     expect(api.listExceptions).toHaveBeenCalledTimes(2);
     expect(onDecided).toHaveBeenCalled();
+  });
+
+  const confirmButton = () =>
+    screen.getByRole('button', { name: /Confirm approval/ });
+  const open = async (over: Partial<ExceptionRequest> = {}) => {
+    const api = fakeApi(listing(request(over)));
+    show(api);
+    await press(/Approve/);
+    return api;
+  };
+  const hard = {
+    requestedCapMode: 'HARD' as const,
+    requestedMarginPct: 20,
+    spendToDate: 700,
+  };
+
+  it.each(['10,000', '1,5', '10 000', '1e4', '0x10', '1.000,5', '0', '-4'])(
+    'refuses the amount %s with what is wanted',
+    async text => {
+      await open();
+      type(/Monthly threshold/, text);
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /for example 1500\.50|above 0/,
+      );
+      expect(confirmButton()).toBeDisabled();
+    },
+  );
+
+  it('says the amount it read before the confirmation', async () => {
+    await open();
+    type(/Monthly threshold/, '10000');
+    expect(screen.getByRole('dialog')).toHaveTextContent(
+      'Read as €10,000.00 a month.',
+    );
+  });
+
+  it('shows the environment, the spend, the cap margin and where it stops', async () => {
+    show(fakeApi(listing(request({ ...hard, currentStopsAt: 480 }))));
+    const item = await screen.findByRole('listitem');
+    for (const text of [
+      'Environment: dev',
+      'Spent this month: €700.00',
+      'margin of 20%',
+      'would stop at €1,080.00',
+      'stopping at €480.00',
+    ]) {
+      expect(item).toHaveTextContent(text);
+    }
+  });
+
+  it('says in clear that a hard cap is under what is spent', async () => {
+    await open(hard);
+    expect(screen.getByRole('dialog')).toHaveTextContent('stops at €1,080.00');
+    expect(screen.queryByText(/under what is already spent/)).toBeNull();
+    for (const amount of ['500', '583.33']) {
+      type(/Monthly threshold/, amount);
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'under what is already spent',
+      );
+    }
+  });
+
+  it('says when the hard cap comes back after the last day', async () => {
+    await open({ afterLastDay: { monthlyThreshold: 400, stopsAt: 480 } });
+    expect(screen.queryByText(/comes back: the project stops/)).toBeNull();
+    type(/Holds until/, '2099-01-31');
+    expect(screen.getByRole('dialog')).toHaveTextContent(
+      'After 2099-01-31 the hard cap comes back: the project stops at €480.00.',
+    );
+  });
+
+  it('refuses a last day beyond the limit', async () => {
+    await open({ lastDayMax: '2099-01-31' });
+    type(/Holds until/, '2099-02-01');
+    expect(screen.getByRole('dialog')).toHaveTextContent(
+      'Choose a day up to 2099-01-31.',
+    );
+    expect(confirmButton()).toBeDisabled();
+    type(/Holds until/, '2099-01-31');
+    expect(confirmButton()).toBeEnabled();
+  });
+
+  it('says shadow mode in the dialog', async () => {
+    show(fakeApi(listing(request())), jest.fn(), true);
+    await press(/Approve/);
+    expect(screen.getByRole('dialog')).toHaveTextContent('Shadow mode');
+  });
+
+  it('says when the inventory cannot be read', async () => {
+    show(fakeApi(listing(request({ environmentKnown: false }))));
+    expect(await screen.findByRole('listitem')).toHaveTextContent(
+      'inventory cannot be read',
+    );
+  });
+
+  const refusing = (code: string, after: Partial<ExceptionRequest>) => {
+    const listExceptions = jest
+      .fn()
+      .mockResolvedValueOnce([request()])
+      .mockResolvedValue([request(after)]);
+    return fakeApi({
+      listExceptions,
+      approveException: jest.fn(async () => {
+        throw new GcpSpendApiError(409, code, 'the policy was saved');
+      }),
+    });
+  };
+
+  it('reads the list again on a refusal, shows the choice and focuses it', async () => {
+    const api = refusing('POLICY_CHANGED', { changedSince: true });
+    show(api);
+    await press(/Approve/);
+    await press(/Confirm approval/);
+    const box = await screen.findByRole('checkbox', { name: /saved since/ });
+    expect(api.listExceptions).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(box).toHaveFocus());
+    expect(confirmButton()).toBeDisabled();
+  });
+
+  it('reads the list again on any refusal and focuses what it says', async () => {
+    const api = refusing('POLICY_REJECTED', { spendToDate: 777 });
+    show(api);
+    await press(/Approve/);
+    await press(/Confirm approval/);
+    await screen.findByText('the policy was saved');
+    await waitFor(() =>
+      expect(screen.getByRole('dialog')).toHaveTextContent('€777.00'),
+    );
+    expect(screen.getByRole('dialog')).toContainElement(
+      document.activeElement as HTMLElement,
+    );
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('gives the focus to the queue after a decision', async () => {
+    const listExceptions = jest
+      .fn()
+      .mockResolvedValueOnce([request()])
+      .mockResolvedValue([]);
+    show(fakeApi({ listExceptions }));
+    await press(/Approve/);
+    await press(/Confirm approval/);
+    await screen.findByText('No request is waiting.');
+    await waitFor(() =>
+      expect(document.activeElement).toHaveTextContent('Requests to decide'),
+    );
   });
 });

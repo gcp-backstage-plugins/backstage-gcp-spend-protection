@@ -6,11 +6,15 @@ exports.up = async function up(knex) {
     t.bigInteger('request_id').primary();
     t.string('project_id', 64).notNullable();
     t.decimal('approved_threshold', 18, 4);
+    t.string('approved_cap_mode', 8);
+    t.decimal('approved_margin_pct', 10, 4);
     t.string('expires_on', 10);
     t.text('previous_json');
     t.timestamp('saved_at', { useTz: true });
     t.timestamp('expired_at', { useTz: true });
+    t.timestamp('reminded_at', { useTz: true });
     t.string('mail_to', 320).notNullable();
+    t.text('mail_cc');
     t.string('mail_subject', 256).notNullable();
     t.text('mail_text').notNullable();
     t.timestamp('mailed_at', { useTz: true });
