@@ -142,6 +142,8 @@ interface Options {
   provider?: 'custom-test' | 'dry-run' | 'gcp-native-spend-cap';
   net?: number;
   gone?: boolean;
+  /** The provider cannot restore: the lift stays unconfirmed. */
+  liftFails?: boolean;
 }
 
 describeWithPostgres(
@@ -228,7 +230,10 @@ describeWithPostgres(
                     },
                     liftCap: async projectId => {
                       lifts.push(projectId);
-                      return { status: 'lifted', actions: [] };
+                      return {
+                        status: now.liftFails ? 'failed' : 'lifted',
+                        actions: [],
+                      };
                     },
                   });
                 },
@@ -1077,6 +1082,19 @@ describeWithPostgres(
       await knex('spend_cap_gate').update({ checked_at: null });
       await t.sync();
       expect(t.mails.filter(m => /differs/.test(m.text))).toEqual([]);
+    });
+
+    it('applies no newly merged cap while the lift of the last one is not confirmed (#148)', async () => {
+      const t = await inForce({ net: 900, liftFails: true });
+      await t.enforce();
+      await t.lift();
+      await t.save('HARD', 700);
+      await t.sync();
+      t.forge.merge();
+      await t.sync();
+      await t.enforce();
+      expect(t.caps).toEqual([600]);
+      expect((await t.view()).cap.status).toBe('lift_unconfirmed');
     });
 
     it('saves a policy only once the merge being recorded is done', async () => {

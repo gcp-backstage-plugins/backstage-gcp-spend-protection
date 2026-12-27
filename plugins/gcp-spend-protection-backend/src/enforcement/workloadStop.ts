@@ -590,11 +590,15 @@ export function createWorkloadStopProvider(
       let nextStart: number | undefined;
       let remaining = 0;
       const leave = async (row: WorkloadStop, why: string) => {
-        await save(row, { state: 'left', startError: null });
+        await save(row, {
+          state: 'left',
+          startError: null,
+          restoreError: null,
+        });
         left.push(`${short(row.resource)}: left as it is, ${why}`);
       };
       const back = async (row: WorkloadStop) => {
-        await save(row, { state: 'restored' });
+        await save(row, { state: 'restored', restoreError: null });
         restored.push(short(row.resource));
       };
       const notBefore = (at: Date) => {
@@ -615,6 +619,11 @@ export function createWorkloadStopProvider(
         });
         notBefore(startAfter);
       };
+
+      const givenUp = (row: WorkloadStop) =>
+        !!row.startFailedSince &&
+        deps.now().getTime() - row.startFailedSince.getTime() >=
+          START_GIVE_UP_MS;
 
       const liftVm = async (stored: WorkloadStop) => {
         const name = short(stored.resource);
@@ -677,6 +686,10 @@ export function createWorkloadStopProvider(
           ) {
             current = { ...current, startRequestId: null };
           }
+        }
+        // Seven days asked: not asked again, and the cap stays unsettled (`workload-start-limit`).
+        if (givenUp(current)) {
+          return save(current, { startRequestId: null });
         }
         if (
           current.startAfter &&
@@ -750,21 +763,10 @@ export function createWorkloadStopProvider(
 
       for (const row of await records.list(capId)) {
         const name = short(row.resource);
-        const expired =
-          !!row.startFailedSince &&
-          (row.state === 'stopped' || row.state === 'planned') &&
-          deps.now().getTime() - row.startFailedSince.getTime() >=
-            START_GIVE_UP_MS;
-        if (expired) await save(row, { state: 'left', startRequestId: null });
-        // Given up: looked at only to see it running again.
-        if (expired || (row.state === 'left' && row.startError)) {
-          try {
-            const vm = await clients.getInstance(row.resource);
-            if (vm.status === 'RUNNING') await back(row);
-          } catch (e) {
-            logger.warn(`${name} not read: ${errorSummary(e)}`);
-          }
-          continue;
+        // Given up by an earlier version: held like the others until somebody settles it.
+        if (row.state === 'left' && row.startError) {
+          row.state = 'stopped';
+          await save(row, {});
         }
         if (row.state !== 'stopped' && row.state !== 'planned') continue;
         if (signal.aborted || deps.now().getTime() - began > LIFT_BUDGET_MS) {
@@ -772,7 +774,9 @@ export function createWorkloadStopProvider(
           continue;
         }
         if (row.before.v !== 1) {
-          errors.push(`${name}: saved by a newer version, restore it by hand`);
+          const why = 'saved by a newer version, restore it by hand';
+          errors.push(`${name}: ${why}`);
+          await save(row, { restoreError: why });
           continue;
         }
         try {
@@ -780,7 +784,15 @@ export function createWorkloadStopProvider(
           else await liftService(row);
         } catch (e) {
           if (isMissing(e)) await leave(row, 'it no longer exists');
-          else errors.push(`${name}: ${errorSummary(e)}`);
+          else {
+            const why = errorSummary(e);
+            errors.push(`${name}: ${why}`);
+            // Read again: a start may have recorded something in this pass.
+            const now = (await records.list(capId)).find(
+              r => r.resource === row.resource,
+            );
+            await save(now ?? row, { restoreError: why });
+          }
         }
       }
       if (remaining) {
@@ -793,16 +805,14 @@ export function createWorkloadStopProvider(
       const off = after.filter(
         r => r.startError && (r.state === 'stopped' || r.state === 'planned'),
       );
-      const down = off
-        .filter(r => r.startFailedSince)
+      const failing = off.filter(r => r.startFailedSince);
+      const down = failing
+        .filter(r => !givenUp(r))
         .map(
           r => `${short(r.resource)} could not be started (${r.startError}).`,
         );
-      const unproven = off
-        .filter(r => !r.startFailedSince)
-        .map(r => `${short(r.resource)} stays off: ${UNPROVEN}.`);
-      const givenUp = after
-        .filter(r => r.startError && r.state === 'left')
+      const abandoned = failing
+        .filter(givenUp)
         .map(
           r =>
             `${short(
@@ -811,11 +821,33 @@ export function createWorkloadStopProvider(
               r.startError
             }).`,
         );
+      const unproven = off
+        .filter(r => !r.startFailedSince)
+        .map(r => `${short(r.resource)} stays off: ${UNPROVEN}.`);
+      // Whatever the kind and the reason, a resource still stopped is named until it is restored or left.
+      const unrestored = after
+        .filter(
+          r =>
+            r.restoreError && (r.state === 'stopped' || r.state === 'planned'),
+        )
+        .map(
+          r =>
+            `${short(
+              r.resource,
+            )} stays off, the plugin cannot read or restore it (${
+              r.restoreError
+            }).`,
+        );
       // What to do comes first: a long list is cut at its end.
       const needs = [
-        ...(off.length || givenUp.length
+        ...(off.length
           ? [
               'Free capacity or quota, or grant the permission a start needs, then start them in Compute Engine if they should run, or have FinOps release the cap.',
+            ]
+          : []),
+        ...(abandoned.length
+          ? [
+              'No new cap is applied to this project until they run again or FinOps releases the cap.',
             ]
           : []),
         ...(down.length
@@ -823,10 +855,21 @@ export function createWorkloadStopProvider(
               'The plugin asks again, at most every 6 hours, for 7 days after the first failure.',
             ]
           : []),
+        ...(unrestored.length
+          ? [
+              'Give the plugin back the permission to read and change what it cannot restore, or restore it by hand, or have FinOps release the cap.',
+            ]
+          : []),
+        ...unrestored,
         ...unproven,
         ...down,
-        ...givenUp,
+        ...abandoned,
       ];
+      if (needs.length) {
+        needs.push(
+          'The lift covers the cap as it was when it was asked: a higher one saved or merged since applies once every resource is settled.',
+        );
+      }
       const actions = [
         ...(restored.length ? [`running again: ${named(restored)}`] : []),
         ...left,
@@ -837,7 +880,7 @@ export function createWorkloadStopProvider(
         return {
           status: 'lifted',
           actions,
-          ...(restored.length || left.length || givenUp.length
+          ...(restored.length || left.length
             ? { report: actions.join('\n') }
             : {}),
         };
@@ -852,8 +895,8 @@ export function createWorkloadStopProvider(
         status: 'failed',
         actions,
         error: [...errors, ...needs, ...waiting].join('; ').slice(0, 500),
-        // While something is under way or will be asked again, no attempt of the lift is spent.
-        ...(errors.length && !waiting.length && !down.length
+        // While something is under way, held or will be asked again, no attempt of the lift is spent.
+        ...(errors.length && !waiting.length && !off.length
           ? {}
           : { retryAfterSeconds: wait() }),
         ...(needs.length ? { report: needs.join('\n') } : {}),

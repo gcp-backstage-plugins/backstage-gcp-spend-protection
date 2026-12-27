@@ -606,7 +606,9 @@ back the next one: each run that would cap logs it, the page says it, and `finop
 they are also mailed after the fifth failed lift, whatever the spend.
 Check the project, then lift again or release. Once a lift is asked, no `enforce` is sent again
 for that cap, even when the lift fails. A lift holds, for the month of the cap and the month it is made in, until the
-cap amount is raised. A cap the plugin really applied is lifted even if it has gone back to shadow mode since. Asking
+cap amount is raised above what it was when the lift was asked: one raised or merged while the lift was still under way
+applies once it is settled. A workload stop names, on the page and by mail, every VM and Cloud Run service it has not
+restored, whatever the reason (start failed, refused, not readable), until it is restored or left. A cap the plugin really applied is lifted even if it has gone back to shadow mode since. Asking
 again asks the provider again, and changes no hold when nothing is in force. A provider that stops the project after its deadline is recorded as capped again: lift
 again. When the provider cannot be called any more, restore the project by hand, then send `{"release": true}`
 (`gcp.spend.admin.manage`).
@@ -737,7 +739,10 @@ At the crossing (billing export, as for `webhook`), for a project listed now:
   releases the cap (`{"release": true}`).
 - **A start that fails** (no capacity, quota, a permission missing): tried again after 5 minutes, then twice as long
   each time, at most every 6 hours; the others are started meanwhile. The mail and the page name each VM and the reason.
-  **After 7 days** the VM stays off: the plugin stops asking, says so in a mail, and the lift ends (proposed).
+  **After 7 days** the plugin stops asking and says so in a mail and on the page. The lift stays not confirmed, and **no
+  new cap is applied to the project**, Google spend caps included, until it is settled: somebody starts the VM (seen
+  within 5 minutes), or FinOps releases the cap (`POST /api/gcp-spend-protection/v1/projects/<gcp-project-id>/lift-cap`
+  with `{"release": true}`).
 - A VM that got the exclusion label since the cap is not started, and is named as left as it is (proposed).
 - **Mails**: the end of a lift (what runs again, what was left and why), and what a person has to do, once per VM and
   state. Another refused call (a list or a read) is tried five times, then FinOps is mailed with the error: the plugin
@@ -747,7 +752,7 @@ At the crossing (billing export, as for `webhook`), for a project listed now:
 
 #### Going back to an earlier version
 
-**Lift every cap first** and wait until no project says `lift not confirmed`: the earlier version does not know these
+**Lift every cap first**, or release it, and wait until no project says `lift not confirmed`: the earlier version does not know these
 caps. The `down` migration of this version drops `spend_workload_stops`, that is the saved state of what was stopped:
 after it, what was not restored has to be restored by hand. Google spend caps stay armed at Google whatever version runs:
 follow [Removing every cap](#removing-every-cap) first.
@@ -757,7 +762,8 @@ follow [Removing every cap](#removing-every-cap) first.
 Before the plugin goes away, or an older version comes back. With `gitops.writeHardCap` on, a soft save only takes
 effect once merged, so do not stop at the save.
 
-1. On each project with a hard cap, **lift** what is applied and wait until no project says `lift not confirmed`.
+1. On each project with a hard cap, **lift** what is applied, or have FinOps **release** it where a machine cannot be
+   started again, and wait until no project says `lift not confirmed`.
 2. Save each of those projects as a soft cap.
 3. With `writeHardCap` on: merge each change request, and wait until no project says `waits for merge`, `not applied`
    or `file differs`. Or set `writeHardCap: false` and restart: what **waits** then applies at once; save again any

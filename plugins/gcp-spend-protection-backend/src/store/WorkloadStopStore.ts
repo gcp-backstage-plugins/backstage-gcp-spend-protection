@@ -41,6 +41,8 @@ export interface WorkloadStop {
   startFailedSince?: Date | null;
   /** Why it is not running again: a start that failed, or a start the plugin will not ask. */
   startError?: string | null;
+  /** Why a lift could not restore or read it; kept until it is restored or left. */
+  restoreError?: string | null;
   /** No operation will ever prove this stop. */
   unprovable?: boolean;
   /** When the last stop was asked. */
@@ -102,6 +104,7 @@ export function createWorkloadStopStore(knex: Knex): WorkloadStopStore {
           ? new Date(r.start_failed_since)
           : null,
         startError: r.start_error,
+        restoreError: r.restore_error,
         unprovable: r.unprovable,
         askedAt: r.asked_at ? new Date(r.asked_at) : null,
         updatedAt: new Date(r.updated_at),
@@ -124,6 +127,7 @@ export function createWorkloadStopStore(knex: Knex): WorkloadStopStore {
           start_after: stop.startAfter ?? null,
           start_failed_since: stop.startFailedSince ?? null,
           start_error: stop.startError ?? null,
+          restore_error: stop.restoreError ?? null,
           unprovable: stop.unprovable ?? false,
           asked_at: stop.askedAt,
           updated_at: stop.updatedAt,

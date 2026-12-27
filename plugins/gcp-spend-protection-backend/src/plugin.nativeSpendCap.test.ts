@@ -1825,6 +1825,72 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     await run();
     expect(await audits('cap.native.arm')).toHaveLength(8);
   });
+
+  it('arms no Google cap on a project whose workload stop is not settled (#148)', async () => {
+    const t = await start();
+    await t.save();
+    await knex('spend_caps').insert({
+      id: 'unsettled',
+      lift_attempts: 5,
+      project_id: PROJECT,
+      period_key: '2026-01',
+      cap_amount: 600,
+      monthly_threshold: 500,
+      margin_pct: 20,
+      current_spend: 700,
+      currency: 'EUR',
+      provider: 'reversible-workload-stop',
+      status: 'enforced',
+      shadow: false,
+      attempts: 1,
+      created_at: new Date(),
+      updated_at: new Date(),
+      lift_requested_at: new Date(),
+    });
+    await t.run();
+    expect([...t.google.budgets.values()]).toEqual([]);
+    // The restore of amounts changed by hand creates nothing either.
+    await t.restore();
+    expect([...t.google.budgets.values()]).toEqual([]);
+    await knex('spend_caps').del();
+    await t.run();
+    expect([...t.google.budgets.values()]).not.toEqual([]);
+  });
+
+  it.each([
+    ['no lift of it was asked', { lift_requested_at: null }],
+    ['it is lifted', { status: 'lifted', lifted_at: new Date('2026-01-20') }],
+    ['the lift under way is of another provider', { provider: 'custom-test' }],
+  ])('arms them when %s', async (_n, over) => {
+    const t = await start();
+    await t.save();
+    await knex('spend_caps').insert({
+      id: 'settled',
+      lift_attempts: 5,
+      project_id: PROJECT,
+      period_key: '2026-01',
+      cap_amount: 600,
+      monthly_threshold: 500,
+      margin_pct: 20,
+      current_spend: 700,
+      currency: 'EUR',
+      provider: 'reversible-workload-stop',
+      status: 'enforced',
+      shadow: false,
+      attempts: 1,
+      created_at: new Date(),
+      updated_at: new Date(),
+      lift_requested_at: new Date(),
+      ...over,
+    });
+    // By the restore of amounts as by the job.
+    await t.restore();
+    expect([...t.google.budgets.values()]).not.toEqual([]);
+    for (const table of ['spend_native_caps']) await knex(table).del();
+    t.google.budgets.clear();
+    await t.run();
+    expect([...t.google.budgets.values()]).not.toEqual([]);
+  });
 });
 
 describe('the lift of the provider', () => {
