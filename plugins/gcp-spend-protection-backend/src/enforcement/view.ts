@@ -9,6 +9,8 @@ import {
   capInForceOn,
   capSettingOf,
   sameCap,
+  refusedRequest,
+  appliesNothing,
 } from '../store/CapGateStore';
 import {
   capInForce,
@@ -40,6 +42,7 @@ import {
   nativeProblem,
 } from './nativeSpendCap';
 import type { NativeCap, NativeCapStore } from '../store/NativeCapStore';
+import { RELEASED_NOTE } from './enforceJob';
 import { availableProvider, ProviderRegistry } from './providers';
 import { WORKLOAD_STOP_PROVIDER, workloadStopProblem } from './workloadStop';
 
@@ -59,6 +62,8 @@ export interface CapView {
   keptRunning?: number;
   /** Of a lifted cap: what the provider said came back or stays off. */
   outcome?: string;
+  /** Lifted by a release: recorded as restored by hand, the provider was not called. */
+  released?: boolean;
   /** Google spend caps: services with a cap still armed, not paused. */
   armedServices?: string[];
 }
@@ -88,7 +93,7 @@ const figureOf = (
   return { capMode: policy.capMode, capAmount: capAmountOf(policy) };
 };
 
-const capChangeOf = (
+export const capChangeOf = (
   row: CapGateRow | undefined,
   saved: ProjectPolicy | undefined,
 ): CapChangeView | undefined => {
@@ -100,7 +105,9 @@ const capChangeOf = (
   const openRequest = other && {
     url: other.ref.url,
     carries: figureOf(saved, other.setting),
-    onMerge: other.cancelled ? ('nothing' as const) : ('applies' as const),
+    onMerge: appliesNothing(other)
+      ? ('nothing' as const)
+      : ('applies' as const),
   };
   const inForce = figureOf(saved, row.inForce);
   const extra = openRequest ? { openRequest } : {};
@@ -116,10 +123,11 @@ const capChangeOf = (
   if (!row.inForce) {
     return openRequest && { state: 'open_request', openRequest, inForce };
   }
-  if (problem?.setting && sameCap(problem.setting, wanted)) {
+  const refused = refusedRequest(row.requests, wanted);
+  if (refused) {
     return {
       state: 'refused',
-      changeRequestUrl: problem.url,
+      changeRequestUrl: refused.ref.url,
       inForce,
       ...extra,
     };
@@ -203,6 +211,17 @@ const pausedServices = (cap: Cap) => {
     | undefined;
   return {
     pausedServices: (state?.services ?? []).map(s => spendCapName(s.serviceId)),
+  };
+};
+
+/** What the note of a lifted cap says, a release told apart from what the provider answered. */
+const ended = (note: string | null | undefined) => {
+  if (!note) return {};
+  const [first, ...rest] = note.split('\n');
+  if (first !== RELEASED_NOTE) return { outcome: note };
+  return {
+    released: true,
+    ...(rest.length ? { outcome: rest.join('\n') } : {}),
   };
 };
 
@@ -515,7 +534,15 @@ export function createEnforcementView(deps: {
                   },
                 })
               : undefined;
-          const change = capChangeOf(gate.get(id), savedById.get(id));
+          const found = capChangeOf(gate.get(id), savedById.get(id));
+          // In shadow mode nothing is proposed: a wait without a request would never end.
+          const change =
+            deps.shadowMode &&
+            found?.state === 'waiting' &&
+            !found.changeRequestUrl &&
+            !found.openRequest
+              ? undefined
+              : found;
           // Saved as a hard cap, and no cap in force until the merge.
           const waits =
             !hardCap &&
@@ -563,9 +590,7 @@ export function createEnforcementView(deps: {
                       ? { note: shown.liftNote }
                       : {}),
                     // Once a lift ended: what came back and what stays off.
-                    ...(shown.liftNote && shown.status === 'lifted'
-                      ? { outcome: shown.liftNote }
-                      : {}),
+                    ...(shown.status === 'lifted' ? ended(shown.liftNote) : {}),
                     ...keptRunning(shown),
                     ...armedServices(
                       shown,

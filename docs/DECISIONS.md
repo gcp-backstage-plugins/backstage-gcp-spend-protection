@@ -115,7 +115,7 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   when the plugin has gone back to shadow mode since: shadow mode must not keep a project stopped. Source: Agent proposal
   from #23, 2026-12-25. Status: proposed.
 - 2026-12-25 · `enforcement.after-lift` · A lift holds, for the month of the cap and the month it is made in, until the
-  cap amount (threshold × (1 + margin)) is raised above what it was at the lift; once a lift is asked, no `enforce` is
+  cap amount (threshold × (1 + margin)) is raised above what it was when the lift was asked; once a lift is asked, no `enforce` is
   sent again for that cap; no cap is lifted automatically at a month change. Source: Agent proposal from #23,
   2026-12-25. Status: proposed.
 - 2026-12-25 · `enforcement.limits` · Defaults: the billing export a cap is decided on holds a row exported within 24
@@ -141,7 +141,7 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 - 2026-12-26 · `budget-file.cap-merge-details` · How the cap waits for the merge (`budget-file.cap-merge`): the whole cap
   setting waits (mode, budget amount, margin); a newer save that is soft, or the cap in force, cancels the requests
   still out, whose merge applies nothing; otherwise an older request applies what it carried at its merge; a closed
-  request is read again and applies if merged, unless a newer cap was merged; a file that differs is never applied;
+  request is read again and applies if merged; a merged request supersedes, for good, every one proposed before it; a file that differs is never applied;
   shadow mode tells the saved cap; with the wait off a cap that waited applies and one refused in Git does not until
   the next save; a `capEnforcement` note carries no date (#96). Source: Agent proposal, 2026-12-26. Status: proposed.
 - 2026-12-25 · `budget-file.schema-version` · The budget file keeps `schemaVersion` 1 when an optional field is added

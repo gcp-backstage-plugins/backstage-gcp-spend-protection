@@ -351,4 +351,83 @@ describe('LiftCap (#149)', () => {
       expect(button()).toBeEnabled();
     });
   });
+
+  // Every way a lift ends, and its words: nothing of another end, and nothing that still promises to ask.
+  const FINISHED = 'The cap is lifted.';
+  const RELEASED = 'Recorded as restored by hand: the provider was not called.';
+  const PROMISES =
+    /asks again|Ask again|it is followed|Being checked|under way|did not confirm/;
+  const native = { provider: 'gcp-native-spend-cap' };
+  const ask = async (name: string) => {
+    await userEvent.type(reason(), 'x');
+    await userEvent.click(screen.getByRole('button', { name }));
+  };
+  const underWayWithFinOps = () =>
+    show(
+      held({ status: 'lift_unconfirmed', pausedServices: ['Gemini API'] }),
+      fakeApi(),
+      { ...settings, canManage: true },
+    );
+
+  it.each([
+    [
+      'a lift this person asked',
+      async () => {
+        const t = show(held({ ...native, pausedServices: ['Gemini API'] }));
+        await ask('Lift the cap');
+        t.reread(ended(native));
+      },
+      [FINISHED, 'Resuming, within an hour: Gemini API.'],
+      [RELEASED],
+    ],
+    [
+      'a lift somebody else asked, or the job ended',
+      async () => {
+        show(ended({ outcome: 'running again: web' }));
+      },
+      [FINISHED, 'running again: web'],
+      [RELEASED, 'Resuming'],
+    ],
+    [
+      'a release this person asked',
+      async () => {
+        const t = underWayWithFinOps();
+        await ask('Release: restored by hand');
+        t.reread(ended({ released: true, outcome: 'web stays off.' }));
+      },
+      [FINISHED, RELEASED, 'web stays off.'],
+      ['Resuming'],
+    ],
+    [
+      'a release somebody else made',
+      async () => {
+        show(ended({ released: true, outcome: 'web stays off.' }));
+      },
+      [FINISHED, RELEASED, 'web stays off.'],
+      ['Resuming'],
+    ],
+    [
+      'a release with nothing known to be off',
+      async () => {
+        show(ended({ released: true }));
+      },
+      [FINISHED, RELEASED],
+      ['Resuming'],
+    ],
+    [
+      'a cap gone without a lift',
+      async () => {
+        show(project({ cap: { status: 'failed' } }));
+      },
+      ['No cap holds this project.'],
+      ['lifted', RELEASED],
+    ],
+  ])('words the end of %s', async (_n, reach, says, never) => {
+    await reach();
+    for (const words of says) expect(page()).toContain(words);
+    for (const words of never) expect(page()).not.toContain(words);
+    expect(page()).not.toMatch(PROMISES);
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
 });

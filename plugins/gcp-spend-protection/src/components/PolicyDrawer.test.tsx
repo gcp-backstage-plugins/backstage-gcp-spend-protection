@@ -970,7 +970,8 @@ describe('PolicyDrawer: Google holds another amount (question 10)', () => {
     ).toHaveAttribute('href', 'https://example.com/mr/1');
   });
 
-  const lift = /To stop it at once, lift the cap.*FinOps.*Lift the cap/;
+  const lift =
+    /To stop it at once, lift the cap.*FinOps.*once the project is capped.*Lift the cap/;
 
   it.each([
     ['saved hard and enforced', { hardCap: { enforced: true } }],

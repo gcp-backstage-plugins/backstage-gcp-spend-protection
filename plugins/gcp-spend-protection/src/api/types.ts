@@ -78,6 +78,8 @@ export interface ProjectSpend {
     provider?: string;
     /** Of a lifted cap: what the provider said came back or stays off. */
     outcome?: string;
+    /** Lifted by a release: recorded as restored by hand, the provider was not called. */
+    released?: boolean;
     /** Google spend caps: services with a cap still armed, not paused. */
     armedServices?: string[];
   } | null;

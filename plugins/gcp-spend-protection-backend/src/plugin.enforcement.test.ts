@@ -528,7 +528,7 @@ describeWithPostgres('hard caps of the started plugin', () => {
       }
     });
 
-    it('tells the provider that acted, and of a lift only what this end said', async () => {
+    it('tells the provider that acted, and keeps what a lift said stays off', async () => {
       const t = await capped();
       await t.tasks.get('enforce-caps')!();
       expect((await t.view()).cap).toMatchObject({ provider: 'custom-test' });
@@ -538,7 +538,8 @@ describeWithPostgres('hard caps of the started plugin', () => {
         .set(AUTH)
         .send({ reason: 'x' });
       // The provider answered with nothing to say: the older note is not shown as the end's.
-      expect((await t.view()).cap).not.toHaveProperty('outcome');
+      // An answer with nothing to say takes nothing away: no reading proved that it runs.
+      expect((await t.view()).cap.outcome).toBe('vm-1 stays off.');
       await knex('spend_caps').update({ lift_note: 'running again: vm-1' });
       expect((await t.view()).cap).toMatchObject({
         status: 'lifted',

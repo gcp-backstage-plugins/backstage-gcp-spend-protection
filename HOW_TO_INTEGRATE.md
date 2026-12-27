@@ -532,7 +532,8 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 | `yarn install`: `Packing … failed`, and in that log, `prepack-git: the build of … failed` | The errors are above that line; check the commit you pinned passed CI |
 
 **To try it without cloud access**: configure PostgreSQL (above) and copy `templates/app-config.example.yaml` as it is, with `mode: shadow`: no
-`gcpCore` block is needed, and the backend warns about the keys whose environment variables are unset. The page is at
+`gcpCore` block is needed, and the backend warns about the keys whose environment variables are unset (and logs an error
+or a warning for a hard-cap provider that lacks its secret or services: nothing is capped in shadow mode). The page is at
 `/gcp-spend` and answers once the signed-in user's `User` entity has `spec.profile.email`; with guest sign-in, also set
 `auth.providers.guest.userEntityRef` to that entity (the guest of a new application is `user:default/guest` in
 `examples/org.yaml`, with no e-mail). It lists simulated projects, with no spend.
@@ -609,7 +610,9 @@ back the next one: each run that would cap logs it, the page says it, and `finop
 they are also mailed after the fifth failed lift, whatever the spend.
 Check the project, then lift again or release. Once a lift is asked, no `enforce` is sent again
 for that cap, even when the lift fails. A lift holds, for the month of the cap and the month it is made in, until the
-cap amount is raised. A cap the plugin really applied is lifted even if it has gone back to shadow mode since. Asking
+cap amount is raised above what it was when the lift was asked: one raised or merged while the lift was still under way
+applies once it is settled. A workload stop names, on the page and by mail, every VM and Cloud Run service it has not
+restored, whatever the reason (start failed, refused, not readable), until it is restored or left. A cap the plugin really applied is lifted even if it has gone back to shadow mode since. Asking
 again asks the provider again, and changes no hold when nothing is in force. A provider that stops the project after its deadline is recorded as capped again: lift
 again. When the provider cannot be called any more, restore the project by hand, then send `{"release": true}`
 (`gcp.spend.admin.manage`).
@@ -671,8 +674,8 @@ budget, read back within `maxExportAgeHours`; a paused service shows as `capped:
   Nothing is deleted; remove the leftovers yourself. A paused service stays paused until it is lifted. When the inventory, the Budgets API or the
   `enforcement` section cannot be read, nothing is armed, changed or disarmed.
 - **Shadow mode** creates nothing (it records `cap.native.arm` as skipped) and still turns existing caps into
-  alerts-only budgets. **Before uninstalling the plugin or removing its configuration**, save the projects as soft caps
-  and let a run pass: Google keeps enforcing the budgets that exist.
+  alerts-only budgets. **Before uninstalling the plugin or removing its configuration**, follow
+  [Removing every cap](#removing-every-cap): Google keeps enforcing the budgets that exist.
 - These budgets are written by API, directly at Google, in both `mutationModes`, `gitops` included: they are not in
   your budgets repository, and a lift needs no merge. They are named
   `spend-cap <installation> <service> <project>`; do not adopt them in `budgets.adopt`.
@@ -745,6 +748,8 @@ At the crossing (billing export, as for `webhook`), for a project listed now:
   within 5 minutes), or FinOps releases the cap (`POST /api/gcp-spend-protection/v1/projects/<gcp-project-id>/lift-cap`
   with `{"release": true}`).
 - A VM that got the exclusion label since the cap is not started, and is named as left as it is (proposed).
+- **Every end names what was left as it is**, on the page and by mail, however many times the lift was asked, until a
+  later lift reads it running. A release asks Google nothing: it names what was off when last read.
 - **Mails**: the end of a lift (what runs again, what was left and why), and what a person has to do, once per VM and
   state. Another refused call (a list or a read) is tried five times, then FinOps is mailed with the error: the plugin
   does not ask again by itself. A cap first under way is mailed once it is applied or goes wrong.
@@ -753,10 +758,27 @@ At the crossing (billing export, as for `webhook`), for a project listed now:
 
 #### Going back to an earlier version
 
-**Lift every cap first** and wait until no project says `lift not confirmed`: the earlier version does not know these
+**Lift every cap first**, or release it, and wait until no project says `lift not confirmed`: the earlier version does not know these
 caps. The `down` migration of this version drops `spend_workload_stops`, that is the saved state of what was stopped:
 after it, what was not restored has to be restored by hand. Google spend caps stay armed at Google whatever version runs:
-save the projects as soft caps and let a run pass first.
+follow [Removing every cap](#removing-every-cap) first.
+
+#### Removing every cap
+
+Before the plugin goes away, or an older version comes back. With `gitops.writeHardCap` on, a soft save only takes
+effect once merged, so do not stop at the save.
+
+1. On each project with a hard cap, **lift** what is applied, or have FinOps **release** it where a machine cannot be
+   started again, and wait until no project says `lift not confirmed`.
+2. Save each of those projects as a soft cap.
+3. With `writeHardCap` on: merge each change request, and wait until no project says `waits for merge`, `not applied`
+   or `file differs`. Or set `writeHardCap: false` and restart: what **waits** then applies at once; save again any
+   project that says `not applied` (a refused save does not apply by itself).
+4. Let a run of `enforce-caps` pass (`enforcement.scheduleCron`, every two hours by default), with `mode: active` or
+   `shadow`: both disarm.
+5. **Check at Google** (Cloud Billing › Budgets & alerts, or `gcloud billing budgets list`): no budget whose name starts
+   with `spend-cap ` of this installation still has a spend cap configured, and no project says
+   `a cap is still armed at Google`. Delete the leftover alerts-only budgets yourself if you do not want them.
 
 **Stop and ask** before listing a project or an environment, and never list production by default. No call of this
 provider was made against a real project when it was written: try it on a sandbox first.

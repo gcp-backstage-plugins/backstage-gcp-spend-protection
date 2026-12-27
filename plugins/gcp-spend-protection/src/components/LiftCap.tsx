@@ -195,13 +195,15 @@ export function LiftCap(props: {
   }
 
   const lifted = cap?.status === 'lifted' || answer?.kind === 'lifted';
+  // Said by the backend to whoever looks, and known at once to whoever asked.
+  const released = !!(cap?.released || answer?.release);
   let ending = 'No cap holds this project.';
   if (lifted) {
-    ending = answer?.release
+    ending = released
       ? 'The cap is lifted. Recorded as restored by hand: the provider was not called.'
       : 'The cap is lifted.';
   }
-  const resumed = answer?.release ? [] : answer?.before?.pausedServices ?? [];
+  const resumed = released ? [] : answer?.before?.pausedServices ?? [];
 
   return (
     <div
