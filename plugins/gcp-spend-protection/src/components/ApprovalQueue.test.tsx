@@ -60,7 +60,7 @@ describe('ApprovalQueue', () => {
     }
   });
 
-  it('links the ticket, over https only', async () => {
+  it('links the ticket when its address is http(s)', async () => {
     show(
       fakeApi(
         listing(
