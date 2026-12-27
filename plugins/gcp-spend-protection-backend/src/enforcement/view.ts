@@ -42,6 +42,7 @@ import {
   nativeProblem,
 } from './nativeSpendCap';
 import type { NativeCap, NativeCapStore } from '../store/NativeCapStore';
+import { RELEASED_NOTE } from './enforceJob';
 import { availableProvider, ProviderRegistry } from './providers';
 import { WORKLOAD_STOP_PROVIDER, workloadStopProblem } from './workloadStop';
 
@@ -59,6 +60,12 @@ export interface CapView {
   note?: string;
   /** Workload stop: resources the cap could not stop and left running. */
   keptRunning?: number;
+  /** Of a lifted cap: what the provider said came back or stays off. */
+  outcome?: string;
+  /** Lifted by a release: recorded as restored by hand, the provider was not called. */
+  released?: boolean;
+  /** Google spend caps: services with a cap still armed, not paused. */
+  armedServices?: string[];
 }
 
 export interface CapChangeView {
@@ -205,6 +212,30 @@ const pausedServices = (cap: Cap) => {
   return {
     pausedServices: (state?.services ?? []).map(s => spendCapName(s.serviceId)),
   };
+};
+
+/** What the note of a lifted cap says, a release told apart from what the provider answered. */
+const ended = (note: string | null | undefined) => {
+  if (!note) return {};
+  const [first, ...rest] = note.split('\n');
+  if (first !== RELEASED_NOTE) return { outcome: note };
+  return {
+    released: true,
+    ...(rest.length ? { outcome: rest.join('\n') } : {}),
+  };
+};
+
+/** Google spend caps of the project that stay armed beside the one that acted: their services can still be paused. */
+const armedServices = (cap: Cap, rows: NativeCap[]) => {
+  if (cap.provider !== NATIVE_PROVIDER) return {};
+  const armed = rows.filter(
+    r =>
+      mayBeArmed(r) &&
+      !['AWAITING_NEXT_PERIOD', 'ENFORCED'].includes(r.outputState ?? ''),
+  );
+  return armed.length
+    ? { armedServices: armed.map(r => spendCapName(r.serviceId)).sort() }
+    : {};
 };
 
 const keptRunning = (cap: Cap) => {
@@ -558,7 +589,13 @@ export function createEnforcementView(deps: {
                     capInForce([shown])
                       ? { note: shown.liftNote }
                       : {}),
+                    // Once a lift ended: what came back and what stays off.
+                    ...(shown.status === 'lifted' ? ended(shown.liftNote) : {}),
                     ...keptRunning(shown),
+                    ...armedServices(
+                      shown,
+                      nativeRows.filter(r => r.projectId === id),
+                    ),
                   }
                 : null,
             },

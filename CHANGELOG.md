@@ -64,6 +64,19 @@ Whatever the commit you come from:
 5. Start the older version. To go back to a version that counted days in UTC, see also the statement in
    [the playbook](HOW_TO_INTEGRATE.md#phase-6-verify-in-shadow-mode).
 
+## Next
+
+### Added
+
+- **Lift the cap** from `/gcp-spend`: a card for each project a cap holds, with a reason, followed to its end (#149).
+
+### Fixed
+
+- A lift names what an earlier try left as it is, and a second lift or an answer without a report takes nothing away
+  (#149).
+- "The plugin cannot read or restore it" goes once a read succeeds, and a lift asked again by a person covers a cap
+  raised meanwhile (#154).
+
 ## 2026-12-27
 
 ### Fixed

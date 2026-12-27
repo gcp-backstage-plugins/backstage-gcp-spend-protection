@@ -1157,6 +1157,112 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
     };
     const about = (re: RegExp) => mails.filter(m => re.test(m));
 
+    // #149: what stays off is never lost, by a later try, a second lift or a release.
+    describe('what stays off or was left as it is', () => {
+      const BATCH_LEFT =
+        /batch: left as it is, it has the exclusion label since/;
+      const labelBatch = (
+        google: ReturnType<typeof createSimulatedWorkloadApi>,
+      ) => {
+        const batch = [...google.vms.values()].find(v => v.name === 'batch')!;
+        batch.labels = { ...batch.labels, 'spend-cap-exempt': 'yes' };
+        return batch;
+      };
+      /** `batch` is left at the first try; `web` is started by hand before the next. */
+      const leftThenEnded = async () => {
+        const t = await two();
+        labelBatch(t.google);
+        refuseWeb(t.google);
+        await t.lift();
+        const underWay = (await t.view()).cap.note;
+        mails.length = 0;
+        [...t.google.vms.values()].find(v => v.name === 'web')!.status =
+          'RUNNING';
+        await passes(t.follow, 1);
+        return { ...t, underWay };
+      };
+
+      it('names what an earlier try left, under way and at the end, on the page and by mail', async () => {
+        const { view, underWay } = await leftThenEnded();
+        expect(underWay).toMatch(BATCH_LEFT);
+        const { cap } = await view();
+        expect(cap.status).toBe('lifted');
+        expect(cap.outcome).toMatch(BATCH_LEFT);
+        expect(cap.outcome).toMatch(/running again: web/);
+        expect(mails.at(-1)).toMatch(BATCH_LEFT);
+      });
+
+      it('names it after a second lift', async () => {
+        const { lift, view } = await leftThenEnded();
+        expect((await lift()).status).toBe(200);
+        expect((await view()).cap.outcome).toMatch(BATCH_LEFT);
+      });
+
+      it('names it no more once it is read running', async () => {
+        const { lift, view, google } = await leftThenEnded();
+        [...google.vms.values()].find(v => v.name === 'batch')!.status =
+          'RUNNING';
+        await lift();
+        const { outcome } = (await view()).cap;
+        expect(outcome).toMatch(/running again: batch/);
+        expect(outcome).not.toMatch(/left as it is/);
+      });
+
+      it('goes on naming it when it cannot be read', async () => {
+        const { lift, view, google } = await leftThenEnded();
+        google.fail('instances.get', {
+          code: 'FORBIDDEN',
+          resource: 'batch',
+          times: 1000,
+        });
+        await lift();
+        expect((await view()).cap.outcome).toMatch(BATCH_LEFT);
+      });
+
+      it('mails every one of them, however many', async () => {
+        const google = createSimulatedWorkloadApi();
+        const names = Array.from({ length: 25 }, (_, i) => `vm-${i + 10}`);
+        for (const name of names) google.addVm(PROJECT, name);
+        const t = await start(google);
+        await t.save();
+        await t.run();
+        for (const machine of google.vms.values()) {
+          machine.labels = { 'spend-cap-exempt': 'yes' };
+        }
+        mails.length = 0;
+        await t.lift();
+        await passes(t.follow, 1);
+        const mail = mails.join('\n');
+        for (const name of names) expect(mail).toContain(`${name}: left`);
+      });
+
+      it('after a release, names what was off and promises nothing', async () => {
+        const google = createSimulatedWorkloadApi();
+        google.addVm(PROJECT, 'web');
+        google.addVm(PROJECT, 'batch');
+        const t = await start(google, { finops: true });
+        await t.save();
+        await t.run();
+        labelBatch(google);
+        refuseWeb(google);
+        await t.lift();
+        mails.length = 0;
+        await request(t.server)
+          .post(`${BASE}/projects/${PROJECT}/lift-cap`)
+          .set(AUTH)
+          .send({ release: true });
+        const { cap } = await t.view();
+        expect(cap.released).toBe(true);
+        for (const said of [cap.outcome, mails.join('\n')]) {
+          expect(said).toMatch(/web stays off/);
+          expect(said).toMatch(BATCH_LEFT);
+          expect(said).not.toMatch(
+            /asks again|Free capacity|No new cap|The lift covers/,
+          );
+        }
+      });
+    });
+
     it('names the VM, the reason and what to do, once, and never ends the attempts', async () => {
       const { lift, follow, view, google } = await two();
       refuseWeb(google);
@@ -1377,6 +1483,60 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
       expect(res.status).toBe(200);
       await t.runAgain();
       expect(await knex('spend_caps')).toHaveLength(2);
+    });
+
+    // #154. Each ends the lift by starting `web` by hand, then asks what a next run caps.
+    const endThenRun = async (t: Awaited<ReturnType<typeof two>>) => {
+      [...t.google.vms.values()].find(v => v.name === 'web')!.status =
+        'RUNNING';
+      await passes(t.follow, 1);
+      expect((await t.view()).cap.status).toBe('lifted');
+      await t.runAgain();
+      return (await knex('spend_caps')).length;
+    };
+    const heldLift = async () => {
+      const t = await two();
+      refuseWeb(t.google);
+      await t.lift();
+      return t;
+    };
+
+    it('covers an amount raised before the lift was first asked', async () => {
+      const t = await two();
+      refuseWeb(t.google);
+      await raise();
+      await t.lift();
+      expect(await endThenRun(t)).toBe(1);
+    });
+
+    it('covers a raise when a person asks the lift again, whatever the job retries after', async () => {
+      const t = await heldLift();
+      await raise();
+      await t.lift();
+      await passes(t.follow, 2);
+      expect(await endThenRun(t)).toBe(1);
+    });
+
+    it('does not cover a raise for the retries of the job alone', async () => {
+      const t = await heldLift();
+      await raise();
+      await passes(t.follow, 2);
+      expect(await endThenRun(t)).toBe(2);
+    });
+
+    it('stops saying it cannot read a resource once a read succeeds', async () => {
+      const t = await heldLift();
+      t.google.fail('instances.get', {
+        code: 'UPSTREAM_UNAVAILABLE',
+        resource: 'web',
+        times: 1,
+      });
+      await passes(t.follow, 1);
+      expect((await t.view()).cap.note).toContain('cannot read or restore it');
+      await passes(t.follow, 1);
+      const { note } = (await t.view()).cap;
+      expect(note).not.toContain('cannot read or restore it');
+      expect(note).toContain('web could not be started');
     });
 
     it('counts the failures of a lift from its last good pass', async () => {

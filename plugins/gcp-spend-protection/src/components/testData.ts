@@ -75,6 +75,7 @@ export function fakeApi(
     })),
     getSettings: jest.fn(async () => settings),
     restoreCapAmount: jest.fn(async () => ({})),
+    liftCap: jest.fn(async () => ({ cap: { status: 'lifted' as const } })),
     capPreview: jest.fn(async () => ({ preview: null })),
     listMyRequests: jest.fn(async () => []),
     restoreBudgetAmount: jest.fn(async () => {}),

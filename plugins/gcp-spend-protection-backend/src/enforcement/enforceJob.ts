@@ -295,6 +295,8 @@ async function tellFinOps(
   >,
   cap: Cap,
   actions: string[] = [],
+  /** How many of the lines the mail carries. */
+  lines = 20,
 ) {
   if (!deps.recipients.length) return;
   const waits = await deps.waiting?.(cap.projectId).catch(() => undefined);
@@ -320,7 +322,7 @@ async function tellFinOps(
       } ${cap.currency}, cap ${cap.capAmount} ${cap.currency}, provider ${
         cap.provider
       }.${actions
-        .slice(0, 20)
+        .slice(0, lines)
         .map(a => `\n${redactText(a)}`)
         .join('')}${waits ? `\n${waits}` : ''}`,
       topic: 'spend.cap',
@@ -1126,6 +1128,33 @@ export async function liftProjectCap(
   return outcome.acquired ? outcome.result : { ok: false, reason: 'busy' };
 }
 
+/** First line of the note of a released cap: what follows is what was off, and nothing is asked anymore. */
+export const RELEASED_NOTE =
+  'Released: recorded as restored by hand, the provider was not called.';
+
+/**
+ * What was off when a cap is released: from the records of a provider that keeps them, else what was last said. Empty
+ * when nothing is known to be off.
+ */
+async function lastReadOff(deps: LiftDeps, cap: Cap): Promise<string[]> {
+  const provider = availableProvider(deps.providers, cap.provider) as
+    | { stillOff?(capId: string): Promise<string[]> }
+    | undefined;
+  try {
+    const off = await provider?.stillOff?.(cap.id);
+    if (off) {
+      return off.length ? ['As last read before the release:', ...off] : [];
+    }
+  } catch (e) {
+    deps.logger.warn(
+      `${cap.projectId}: not read what was off: ${errorSummary(e)}`,
+    );
+  }
+  return cap.liftNote
+    ? ['Said before the release:', ...cap.liftNote.split('\n')]
+    : [];
+}
+
 /** A line of a lift's report without its reason in brackets. */
 const subjectOf = (line: string) => line.split(' (')[0];
 
@@ -1148,13 +1177,16 @@ async function liftOne(
   const inForce = !!capInForce([cap]);
   // The job asking again what did not end: written only when something changed.
   const repeat = auditActor === ACTOR && !!cap.error && !!cap.liftRequestedAt;
+  /** The first ask, or a person asking again for a cap still in force; a release asks for no lift. */
+  const personAsks =
+    !cap.liftRequestedAt || (auditActor !== ACTOR && !release && inForce);
   const asked: Cap = {
     ...cap,
-    // A lift covers the cap as it was when it was asked, never one raised while it was under way.
+    // A lift covers the cap as it was when a person asked it: the job's retries never widen it.
     heldUpTo: Math.max(
       cap.heldUpTo ?? 0,
       cap.capAmount,
-      cap.liftRequestedAt ? 0 : amountNow ?? 0,
+      personAsks ? amountNow ?? 0 : 0,
     ),
     liftRequestedAt: cap.liftRequestedAt ?? deps.now(),
     liftRequestedBy: actor,
@@ -1177,6 +1209,8 @@ async function liftOne(
   let report: string | undefined;
   let answeredNow = false;
   let actions: string[] = [];
+  /** Lines a built-in provider says it has already told: not news for a mail. */
+  let saidBefore: string[] = [];
   let refusal: { reason: Refusal; error: string } | undefined;
   if (release) {
     await deps.audit.append({
@@ -1226,6 +1260,7 @@ async function liftOne(
         actions = (result?.actions ?? []).slice(0, 20).map(redactText);
         retryAfter = result?.retryAfterSeconds;
         answeredNow = !!result;
+        saidBefore = (result as { saidBefore?: string[] })?.saidBefore ?? [];
         // Line by line: a long report is not cut in the middle of another's line.
         report = result?.report?.split('\n').map(redactText).join('\n');
         if (result?.status !== 'lifted') {
@@ -1258,7 +1293,9 @@ async function liftOne(
     });
   }
   // Mailed when something new is said of a resource, not when the same is worded otherwise.
-  const said = new Set((cap.liftNote ?? '').split('\n').map(subjectOf));
+  const said = new Set(
+    [...(cap.liftNote ?? '').split('\n'), ...saidBefore].map(subjectOf),
+  );
   const news =
     !!report && report.split('\n').some(line => !said.has(subjectOf(line)));
   // What holds now; kept when the provider could not be asked.
@@ -1315,19 +1352,33 @@ async function liftOne(
         liftedBy: actor,
       }
     : { ...asked, error: null, updatedAt: now };
+  // What an earlier attempt said goes only when the provider says something else: nothing else proves it wrong.
   if (report) lifted.liftNote = report;
+  const offAtRelease =
+    release && inForce ? await lastReadOff(deps, cap) : undefined;
+  if (offAtRelease) {
+    lifted.liftNote = [RELEASED_NOTE, ...offAtRelease].join('\n');
+  }
   await deps.caps.save(lifted, {
     action: release ? 'release' : 'lift',
     status: 'lifted',
     actor: auditActor,
     actions,
   });
-  // The end of a lift, told when the provider has something to say of it.
-  if (news && inForce) await tellFinOps(deps, lifted, report!.split('\n'));
-  if (release && inForce) {
-    await tellFinOps(deps, lifted, [
-      'the cap was released: recorded as restored by hand, the provider was not called.',
-    ]);
+  // The end of a lift, told when the provider has something to say of it: every line, however many.
+  if (inForce && report && (news || report !== cap.liftNote)) {
+    await tellFinOps(deps, lifted, report.split('\n'), Infinity);
+  }
+  if (offAtRelease) {
+    await tellFinOps(
+      deps,
+      lifted,
+      [
+        'the cap was released: recorded as restored by hand, the provider was not called.',
+        ...offAtRelease,
+      ],
+      Infinity,
+    );
   }
   return lifted;
 }

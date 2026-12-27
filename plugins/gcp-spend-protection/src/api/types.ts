@@ -56,6 +56,8 @@ export interface ProjectSpend {
     detail?: string;
     inForce: { capMode: 'SOFT' | 'HARD'; capAmount: number | null };
   };
+  /** While a cap holds: whether the caller may lift it. */
+  lift?: { allowed: boolean; finopsOnly?: boolean };
   /** The cap in force, else this month's latest. */
   cap?: {
     status:
@@ -72,6 +74,14 @@ export interface ProjectSpend {
     note?: string;
     /** Workload stop: resources left running. */
     keptRunning?: number;
+    /** The provider that capped, whatever is configured today. */
+    provider?: string;
+    /** Of a lifted cap: what the provider said came back or stays off. */
+    outcome?: string;
+    /** Lifted by a release: recorded as restored by hand, the provider was not called. */
+    released?: boolean;
+    /** Google spend caps: services with a cap still armed, not paused. */
+    armedServices?: string[];
   } | null;
   /** Google's budget holds another amount than the saved one, changed outside Backstage. */
   budgetDifference?: {

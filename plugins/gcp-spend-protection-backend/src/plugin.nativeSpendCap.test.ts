@@ -1324,6 +1324,35 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     expect((await view()).armedAtGoogle).toEqual(['Cloud Run']);
   });
 
+  // #149: the card of the cap that acted names what stays armed beside it, and nothing else.
+  it('names, with the cap in force, only the other services still armed', async () => {
+    const { run, save, view, google } = await start();
+    await save();
+    await run();
+    google.spend(PROJECT, GEMINI, 700);
+    await run();
+    expect((await view()).cap).toMatchObject({
+      pausedServices: ['Gemini API'],
+      armedServices: ['Cloud Run'],
+    });
+    expect((await view()).cap).not.toHaveProperty('outcome');
+    const other = () =>
+      knex('spend_native_caps').whereNot('output_state', 'ENFORCED');
+    for (const gone of [
+      { state: 'disarmed' },
+      { state: 'armed', output_state: null },
+    ]) {
+      await other().update(gone);
+      expect((await view()).cap).not.toHaveProperty('armedServices');
+      await knex('spend_native_caps')
+        .whereNot('output_state', 'ENFORCED')
+        .orWhereNull('output_state')
+        .update({ state: 'armed', output_state: 'CONFIGURED' });
+    }
+    await knex('spend_caps').update({ provider: 'webhook' });
+    expect((await view()).cap).not.toHaveProperty('armedServices');
+  });
+
   it('disarms a project gone from the inventory, and tells until it is', async () => {
     const { run, save, google, now, mails } = await start();
     await save();

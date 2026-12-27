@@ -29,6 +29,7 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-core-react';
 import { gcpSpendApiRef, GcpSpendApiError } from '../api/GcpSpendClient';
 import type { MyRequest, ProjectSpend, SpendSettings } from '../api/types';
+import { LiftCap } from './LiftCap';
 import { PolicyDrawer } from './PolicyDrawer';
 import { Sparkline } from './Sparkline';
 import {
@@ -80,6 +81,29 @@ const PROJECT_COLUMNS = [
   'Budget',
 ];
 
+/**
+ * While an answer or the end of a lift is awaited: often for five minutes, then seldom, since a machine that cannot be
+ * started is waited for during days.
+ */
+const WATCH_EVERY_MS = 15_000;
+const WATCH_OFTEN_READS = 20;
+const WATCH_SELDOM_MS = 300_000;
+/** From this many cards on, each is folded and the list of them scrolls: the projects stay within reach. */
+const FOLD_FROM = 4;
+
+const liftCardId = (projectId: string) => `gcp-spend-lift-${projectId}`;
+
+/** From the row to the card at the top: its reason field, or its name for who may not lift. */
+function goToLift(projectId: string) {
+  const card = document.getElementById(liftCardId(projectId));
+  const target =
+    card?.querySelector<HTMLElement>('textarea') ??
+    card?.querySelector<HTMLElement>('h3');
+  target?.focus();
+  // The top of the card, so that the name of the project stays above the field.
+  card?.scrollIntoView?.({ block: 'start' });
+}
+
 const ragOf = (indicator: string | undefined) => {
   if (indicator === 'CRITICAL') return 'red' as const;
   if (indicator === 'WARNING' || indicator === 'AHEAD') return 'amber' as const;
@@ -93,13 +117,29 @@ export function ProjectSpendPage() {
   const [filters, setFilters] = useState<ProjectFilters>({});
   const [editing, setEditing] = useState<string>();
 
-  /** `quiet`: keep the current rows on screen while reloading (after a save); a failure still replaces them. */
+  /** A read that followed a lift failed: what is on screen stays, and is said to be old. */
+  const [stale, setStale] = useState(false);
+  // The projects whose lift waits for an answer, and a count of the reads made for them.
+  const [watched, setWatched] = useState<ReadonlySet<string>>(new Set());
+  const [reads, setReads] = useState(0);
+  const [visible, setVisible] = useState(
+    () => document.visibilityState !== 'hidden',
+  );
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
+  const [goTo, setGoTo] = useState<{ projectId: string }>();
+  // Seen stopped since the page opened: the end of its lift is told here, not only to whoever asked.
+  const stopped = useRef(new Set<string>());
+
+  /**
+   * `quiet`: keep the current rows on screen while reloading (after a save); a failure still replaces them. `keep`: as
+   * `quiet`, and a failure leaves them too, marked as old.
+   */
   // Only the latest load may set the state: an older one answering last would show stale rows.
   const latest = useRef(0);
   const load = useCallback(
-    async (quiet = false) => {
+    async (mode: 'first' | 'quiet' | 'keep' = 'first') => {
       const seq = ++latest.current;
-      if (!quiet) setState({ kind: 'loading' });
+      if (mode === 'first') setState({ kind: 'loading' });
       try {
         const [settings, list, requests] = await Promise.all([
           api.getSettings(),
@@ -107,6 +147,7 @@ export function ProjectSpendPage() {
           api.listMyRequests(),
         ]);
         if (seq !== latest.current) return;
+        setStale(false);
         setState({
           kind: 'ready',
           data: { settings, projects: list.projects, requests },
@@ -115,6 +156,8 @@ export function ProjectSpendPage() {
         if (seq !== latest.current) return;
         if (e instanceof GcpSpendApiError && e.status === 403) {
           setState({ kind: 'forbidden', message: e.message });
+        } else if (mode === 'keep') {
+          setStale(true);
         } else {
           setState({
             kind: 'error',
@@ -132,6 +175,56 @@ export function ProjectSpendPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  const follow = useCallback(() => load('keep'), [load]);
+  const watching =
+    watched.size > 0 ||
+    (state.kind === 'ready' &&
+      state.data.projects.some(
+        p => p.lift && p.cap?.status === 'lift_unconfirmed',
+      ));
+  // Nothing is read for a tab nobody looks at; it reads at once when it is looked at again.
+  const watchingNow = useRef(watching);
+  watchingNow.current = watching;
+  useEffect(() => {
+    const seen = () => {
+      const now = document.visibilityState !== 'hidden';
+      setVisible(now);
+      if (now && watchingNow.current) {
+        setReads(0);
+        follow();
+      }
+    };
+    document.addEventListener('visibilitychange', seen);
+    return () => document.removeEventListener('visibilitychange', seen);
+  }, [follow]);
+
+  useEffect(() => {
+    if (!watching || !visible) return undefined;
+    // One read at a time: the next is set once this one has ended.
+    const timer = setTimeout(
+      () => follow().finally(() => setReads(n => n + 1)),
+      reads < WATCH_OFTEN_READS ? WATCH_EVERY_MS : WATCH_SELDOM_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [watching, visible, reads, follow]);
+
+  // After the render that opened the card.
+  useEffect(() => {
+    if (goTo) goToLift(goTo.projectId);
+  }, [goTo]);
+
+  const watch = useCallback((projectId: string, on: boolean) => {
+    // Someone just asked: often again.
+    if (on) setReads(0);
+    setWatched(before => {
+      if (before.has(projectId) === on) return before;
+      const next = new Set(before);
+      if (on) next.add(projectId);
+      else next.delete(projectId);
+      return next;
+    });
+  }, []);
 
   const data = state.kind === 'ready' ? state.data : undefined;
   const environments = useMemo(
@@ -183,6 +276,16 @@ export function ProjectSpendPage() {
 
   const { settings, projects, requests } = state.data;
   const shown = filterProjects(projects, filters);
+  for (const p of projects) if (p.lift) stopped.current.add(p.projectId);
+  const liftCards = projects.filter(p => stopped.current.has(p.projectId));
+  const folded = liftCards.length >= FOLD_FROM;
+  const toggle = (projectId: string, open: boolean) =>
+    setOpened(before => {
+      const next = new Set(before);
+      if (open) next.add(projectId);
+      else next.delete(projectId);
+      return next;
+    });
   const editingProject = projects.find(p => p.projectId === editing);
   const select = (
     label: string,
@@ -215,10 +318,105 @@ export function ProjectSpendPage() {
             Project spend
           </Text>
           <ShadowModeBadge shadowMode={settings.shadowMode} />
-          <Button variant="secondary" onPress={() => load()}>
+          <Button
+            variant="secondary"
+            onPress={() => {
+              setReads(0);
+              load('quiet');
+            }}
+          >
             Refresh
           </Button>
         </Flex>
+        {stale && (
+          <Alert
+            role="alert"
+            status="warning"
+            icon
+            title="The state could not be read again: what is shown may be old."
+          />
+        )}
+        {!!liftCards.length && (
+          <section aria-labelledby="gcp-spend-stopped">
+            <Flex direction="column" gap="3">
+              <Text
+                as="h2"
+                id="gcp-spend-stopped"
+                variant="title-small"
+                weight="bold"
+              >
+                Hard caps
+              </Text>
+              <Box
+                as="ul"
+                m="0"
+                p="0"
+                style={{
+                  listStyle: 'none',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 'var(--bui-space-3)',
+                  maxWidth: '48rem',
+                  ...(folded ? { maxHeight: '60vh', overflowY: 'auto' } : {}),
+                }}
+              >
+                {liftCards.map(p => {
+                  const open = !folded || opened.has(p.projectId);
+                  return (
+                    <Box
+                      as="li"
+                      key={p.projectId}
+                      id={liftCardId(p.projectId)}
+                      p={folded ? '2' : '3'}
+                      style={{
+                        border: '1px solid var(--bui-border-2)',
+                        borderRadius: 'var(--bui-radius-3)',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Flex direction="column" gap="2">
+                        <Flex
+                          gap="2"
+                          align="center"
+                          style={{ flexWrap: 'wrap' }}
+                        >
+                          <Text as="h3" weight="bold" tabIndex={-1}>
+                            {p.displayName}
+                          </Text>
+                          {folded && (
+                            <>
+                              <Text variant="body-small">{liftState(p)}</Text>
+                              <Button
+                                variant="secondary"
+                                aria-expanded={open}
+                                aria-label={`${
+                                  open ? 'Hide' : 'Show'
+                                } the cap of ${p.displayName}`}
+                                onPress={() => toggle(p.projectId, !open)}
+                              >
+                                {open ? 'Hide' : 'Show'}
+                              </Button>
+                            </>
+                          )}
+                        </Flex>
+                        {/* Folded, not removed: what was typed or answered stays. */}
+                        <div hidden={!open}>
+                          <ProjectLift
+                            project={p}
+                            settings={settings}
+                            stale={stale}
+                            onRefresh={follow}
+                            onWatch={watch}
+                          />
+                        </div>
+                      </Flex>
+                    </Box>
+                  );
+                })}
+              </Box>
+            </Flex>
+          </section>
+        )}
         <Text as="p" variant="body-small">
           Months and days are counted in US Pacific time, as Google bills them.
         </Text>
@@ -283,6 +481,10 @@ export function ProjectSpendPage() {
                       project={p}
                       settings={settings}
                       onConfigure={() => setEditing(p.projectId)}
+                      onGoToLift={() => {
+                        toggle(p.projectId, true);
+                        setGoTo({ projectId: p.projectId });
+                      }}
                     />
                   ))}
                 </TableBody>
@@ -303,11 +505,32 @@ export function ProjectSpendPage() {
           project={editingProject}
           settings={settings}
           onClose={() => setEditing(undefined)}
-          onSaved={() => load(true)}
+          onSaved={() => load('quiet')}
         />
       )}
     </Box>
   );
+}
+
+/** The state of a folded card, in a few words. */
+function liftState(p: ProjectSpend): string {
+  if (p.lift) return capState(p) ?? 'capped';
+  return p.cap?.status === 'lifted' ? 'lifted' : 'no cap holds it';
+}
+
+function ProjectLift(props: {
+  project: ProjectSpend;
+  settings: SpendSettings;
+  stale: boolean;
+  onRefresh: () => Promise<void>;
+  onWatch: (projectId: string, watching: boolean) => void;
+}) {
+  const { onWatch, project } = props;
+  const watch = useCallback(
+    (watching: boolean) => onWatch(project.projectId, watching),
+    [onWatch, project.projectId],
+  );
+  return <LiftCap {...props} onWatch={watch} />;
 }
 
 function Note(props: { children: React.ReactNode }) {
@@ -322,6 +545,7 @@ function ProjectRow(props: {
   project: ProjectSpend;
   settings: SpendSettings;
   onConfigure: () => void;
+  onGoToLift: () => void;
 }) {
   const { project: p, settings } = props;
   const currency = p.policy?.currency ?? settings.currency;
@@ -338,7 +562,30 @@ function ProjectRow(props: {
             {p.projectId}
             {p.environment ? ` · ${p.environment}` : ''}
           </Note>
-          {/* Here, not in a last column: the table is wider than a screen beside a side navigation. */}
+          {/* Here, not in a last column: the first is the one a narrow screen shows. */}
+          {p.lift && (
+            <Box mt="2">
+              <Text as="div" weight="bold">
+                <span aria-hidden="true">⛔ </span>Stopped by a hard cap
+              </Text>
+              {!p.lift.allowed && (
+                <Note>
+                  {p.lift.finopsOnly
+                    ? 'Lifting the cap: FinOps only.'
+                    : 'Lifting the cap: an owner of the project, or FinOps.'}
+                </Note>
+              )}
+              <Button
+                variant="secondary"
+                onPress={props.onGoToLift}
+                aria-label={`${p.lift.allowed ? 'Lift' : 'See'} the cap of ${
+                  p.displayName
+                }`}
+              >
+                {p.lift.allowed ? 'Lift the cap' : 'See the cap'}
+              </Button>
+            </Box>
+          )}
           {p.accessLevel !== 'read' && (
             <Box mt="2">
               <Button

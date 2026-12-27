@@ -19,6 +19,9 @@ import {
 import { gcpSpendEnforcementExtensionPoint } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-node';
 import { Knex } from 'knex';
 import request from 'supertest';
+// The page's own client, against the started router: a request a browser would send wrong fails here (#149).
+// eslint-disable-next-line @backstage/no-relative-monorepo-imports
+import { GcpSpendClient } from '../../gcp-spend-protection/src/api/GcpSpendClient';
 import { gcpSpendProtectionPlugin } from './plugin';
 import { createTestDatabase, describeWithPostgres } from './store/testDatabase';
 
@@ -50,8 +53,14 @@ describeWithPostgres('hard caps of the started plugin', () => {
       currency?: string;
       minimum?: number;
       liftFails?: boolean;
+      /** How many projects the caller has, the first being PROJECT. */
+      count?: number;
+      onInventory?: () => void;
     } = {},
   ) {
+    const ids = Array.from({ length: opts.count ?? 1 }, (_, i) =>
+      i ? `demo-project-${100 + i}` : PROJECT,
+    );
     const tasks = new Map<string, () => Promise<void>>();
     const lifted: unknown[] = [];
     const logger = mockServices.logger.mock();
@@ -126,31 +135,30 @@ describeWithPostgres('hard caps of the started plugin', () => {
             const core = createGcpCoreService({ config, logger: coreLogger });
             const projects = createSimulatedProjectAccessResolver({
               everyoneReads: false,
-              projects: [
-                {
-                  projectId: PROJECT,
-                  displayName: 'Project',
-                  environment: 'dev',
-                  labels: {},
-                  grants: [
-                    { principal: OWNER, level: opts.level ?? 'configure' },
-                  ],
-                },
-              ],
+              projects: ids.map(projectId => ({
+                projectId,
+                displayName: 'Project',
+                environment: 'dev',
+                labels: {},
+                grants: [
+                  { principal: OWNER, level: opts.level ?? 'configure' },
+                ],
+              })),
             });
             return Object.create(core, {
               projects: { value: projects },
               inventory: {
                 value: {
                   id: 'test',
-                  listProjects: async () => [
-                    {
-                      projectId: PROJECT,
+                  listProjects: async () => {
+                    opts.onInventory?.();
+                    return ids.map(projectId => ({
+                      projectId,
                       displayName: 'Project',
                       environment: (opts.environment?.() ?? 'dev') || undefined,
                       labels: {},
-                    },
-                  ],
+                    }));
+                  },
                 },
               },
               clients: { value: { ...core.clients, bigQuery } },
@@ -343,6 +351,292 @@ describeWithPostgres('hard caps of the started plugin', () => {
     expect((await projectOf(t.server)).hardCap).toEqual({
       enforced: false,
       reason,
+    });
+  });
+
+  describe('the lift from the page (#149)', () => {
+    // The other tests of this file leave their caps: a lifted one would hold this month.
+    beforeEach(async () => {
+      for (const table of ['spend_caps', 'spend_project_policies']) {
+        if (await knex.schema.hasTable(table)) await knex(table).del();
+      }
+    });
+
+    const capped = async (opts: Parameters<typeof start>[0] = {}) => {
+      const t = await start(opts);
+      await request(t.server)
+        .put(`${BASE}/projects/${PROJECT}/policy`)
+        .set(AUTH)
+        .send({
+          monthlyThreshold: 500,
+          capMode: 'HARD',
+          hardCapMarginPct: 20,
+          hardCapConfirmed: true,
+        });
+      const view = async () =>
+        (await request(t.server).get(`${BASE}/projects/${PROJECT}`).set(AUTH))
+          .body.project;
+      return { ...t, view };
+    };
+
+    it('says whether the caller may lift, only while a cap holds', async () => {
+      const t = await capped();
+      expect((await t.view()).lift).toBeUndefined();
+      await t.tasks.get('enforce-caps')!();
+      expect((await t.view()).lift).toEqual({ allowed: true });
+      await request(t.server)
+        .post(`${BASE}/projects/${PROJECT}/lift-cap`)
+        .set(AUTH)
+        .send({});
+      expect((await t.view()).lift).toBeUndefined();
+    });
+
+    it.each([
+      ['a reader of the project', { level: 'read' as const }, {}],
+      [
+        'an owner where only FinOps caps',
+        { devModes: 'hard_admin_only' },
+        { finopsOnly: true },
+      ],
+    ])('says no to %s', async (_n, later, why) => {
+      const first = await capped();
+      await first.tasks.get('enforce-caps')!();
+      const then = await capped(later);
+      expect((await then.view()).lift).toEqual({ allowed: false, ...why });
+    });
+
+    it.each(['applying', 'enforced', 'unknown'])(
+      'offers the lift of a cap that reads %s',
+      async status => {
+        const t = await capped();
+        await t.tasks.get('enforce-caps')!();
+        await knex('spend_caps').update({ status });
+        expect((await t.view()).lift).toEqual({ allowed: true });
+      },
+    );
+
+    it('offers the lift of a cap whose lift is not confirmed, and says no end of it', async () => {
+      const t = await capped();
+      await t.tasks.get('enforce-caps')!();
+      await knex('spend_caps').update({
+        status: 'failed',
+        lift_requested_at: new Date(),
+        lift_note: 'vm-1 stays off.',
+      });
+      await knex('spend_caps').update({ status: 'enforced' });
+      const view = await t.view();
+      expect(view.cap).toMatchObject({
+        status: 'lift_unconfirmed',
+        note: 'vm-1 stays off.',
+      });
+      expect(view.cap).not.toHaveProperty('outcome');
+      expect(view.lift).toEqual({ allowed: true });
+    });
+
+    it.each(['failed', 'dry_run', 'lifted'])(
+      'offers no lift of a cap that reads %s',
+      async status => {
+        const t = await capped();
+        await t.tasks.get('enforce-caps')!();
+        await knex('spend_caps').update({ status });
+        expect((await t.view()).lift).toBeUndefined();
+      },
+    );
+
+    it.each([
+      ['blank', '   '],
+      ['longer than 500 characters', 'x'.repeat(501)],
+    ])('refuses a reason that is %s, and lifts nothing', async (_n, reason) => {
+      const t = await capped();
+      await t.tasks.get('enforce-caps')!();
+      const res = await request(t.server)
+        .post(`${BASE}/projects/${PROJECT}/lift-cap`)
+        .set(AUTH)
+        .send({ reason });
+      expect(res.status).toBe(400);
+      expect(t.lifted).toHaveLength(0);
+    });
+
+    /** As a browser's `fetchApi`: the token added, everything else as the client gave it. */
+    const pageClient = (server: any) =>
+      new GcpSpendClient({
+        discoveryApi: {
+          getBaseUrl: async (id: string) =>
+            `http://127.0.0.1:${server.address().port}/api/${id}`,
+        },
+        fetchApi: {
+          fetch: (url: any, init?: RequestInit) => {
+            const headers = new Headers(init?.headers);
+            headers.set('authorization', AUTH.authorization);
+            return fetch(url, { ...init, headers });
+          },
+        },
+      });
+
+    const audited = async (action: string) =>
+      (await knex('spend_audit_log').where('action', action)).map(r =>
+        JSON.stringify(r),
+      );
+
+    const ADMIN = [
+      'gcp.spend.project.read',
+      'gcp.spend.project.configure',
+      'gcp.spend.admin.manage',
+    ];
+
+    it('gets the reason of the page’s client', async () => {
+      const t = await capped();
+      await t.tasks.get('enforce-caps')!();
+      await pageClient(t.server).liftCap(PROJECT, { reason: 'page reason' });
+      expect((await audited('cap.lift.reason')).join()).toContain(
+        'page reason',
+      );
+    });
+
+    it('releases, and calls no provider, when the page’s client says so', async () => {
+      const t = await capped({ liftFails: true, permissions: ADMIN });
+      await t.tasks.get('enforce-caps')!();
+      const client = pageClient(t.server);
+      await expect(
+        client.liftCap(PROJECT, { reason: 'x' }),
+      ).rejects.toMatchObject({ status: 502 });
+      const calls = t.lifted.length;
+      await expect(
+        client.liftCap(PROJECT, { reason: 'by hand', release: true }),
+      ).resolves.toMatchObject({ cap: { status: 'lifted' } });
+      expect(t.lifted).toHaveLength(calls);
+    });
+
+    it('understands every write of the page’s client', async () => {
+      const t = await capped();
+      const client = pageClient(t.server);
+      await client.updatePolicy(PROJECT, {
+        monthlyThreshold: 400,
+        capMode: 'SOFT',
+      });
+      expect((await t.view()).policy.monthlyThreshold).toBe(400);
+      // Nothing to restore here: what matters is that each is understood, never a 400.
+      for (const write of [
+        () => client.restoreBudgetAmount(PROJECT),
+        () => client.restoreCapAmount(PROJECT),
+      ]) {
+        const status = await write().then(
+          () => 200,
+          e => e.status,
+        );
+        expect(status).not.toBe(400);
+      }
+    });
+
+    it('tells the provider that acted, and keeps what a lift said stays off', async () => {
+      const t = await capped();
+      await t.tasks.get('enforce-caps')!();
+      expect((await t.view()).cap).toMatchObject({ provider: 'custom-test' });
+      await knex('spend_caps').update({ lift_note: 'vm-1 stays off.' });
+      await request(t.server)
+        .post(`${BASE}/projects/${PROJECT}/lift-cap`)
+        .set(AUTH)
+        .send({ reason: 'x' });
+      // The provider answered with nothing to say: the older note is not shown as the end's.
+      // An answer with nothing to say takes nothing away: no reading proved that it runs.
+      expect((await t.view()).cap.outcome).toBe('vm-1 stays off.');
+      await knex('spend_caps').update({ lift_note: 'running again: vm-1' });
+      expect((await t.view()).cap).toMatchObject({
+        status: 'lifted',
+        outcome: 'running again: vm-1',
+      });
+    });
+
+    // A list of 40 stopped projects must not read the inventory 41 times, every 15 seconds.
+    it.each([
+      [1, 'an owner', undefined],
+      [40, 'an owner', undefined],
+      [1, 'FinOps', 'admin'],
+      [40, 'FinOps', 'admin'],
+    ])(
+      'reads the inventory once per request at most: %i project(s), %s',
+      async (count, _who, admin) => {
+        let reads = 0;
+        const t = await capped({
+          count,
+          onInventory: () => {
+            reads += 1;
+          },
+          ...(admin
+            ? {
+                permissions: [
+                  'gcp.spend.project.read',
+                  'gcp.spend.project.configure',
+                  'gcp.spend.admin.manage',
+                ],
+              }
+            : {}),
+        });
+        await t.tasks.get('enforce-caps')!();
+        const [cap] = await knex('spend_caps');
+        const [policy] = await knex('spend_project_policies');
+        for (let i = 1; i < count; i++) {
+          const project_id = `demo-project-${100 + i}`;
+          await knex('spend_project_policies').insert({
+            ...policy,
+            project_id,
+          });
+          await knex('spend_caps').insert({
+            ...cap,
+            id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+            project_id,
+          });
+        }
+        const one = `${BASE}/projects/${PROJECT}`;
+        const get = (path: string) => request(t.server).get(path).set(AUTH);
+        const post = (path: string) => request(t.server).post(path).set(AUTH);
+        const counted = async (name: string, call: () => request.Test) => {
+          reads = 0;
+          const res = await call();
+          return { name, reads, res };
+        };
+        const list = await counted('list', () => get(`${BASE}/projects`));
+        expect(list.res.body.projects).toHaveLength(count);
+        for (const p of list.res.body.projects) {
+          expect(p.lift).toEqual({ allowed: true });
+        }
+        const all = [
+          list,
+          await counted('project', () => get(one)),
+          await counted('settings', () => get(`${BASE}/settings`)),
+          await counted('requests', () => get(`${BASE}/requests`)),
+          await counted('cap-preview', () => get(`${one}/cap-preview`)),
+          await counted('restore cap', () => post(`${one}/restore-cap-amount`)),
+          await counted('restore budget', () =>
+            post(`${one}/budget/restore-amount`),
+          ),
+          await counted('policy', () =>
+            request(t.server).put(`${one}/policy`).set(AUTH).send({
+              monthlyThreshold: 500,
+              capMode: 'HARD',
+              hardCapMarginPct: 20,
+              hardCapConfirmed: true,
+            }),
+          ),
+          await counted('lift', () => post(`${one}/lift-cap`).send({})),
+        ];
+        expect(
+          all.filter(r => r.reads > 1).map(r => [r.name, r.reads]),
+        ).toEqual([]);
+      },
+    );
+
+    it('records the reason of a lift', async () => {
+      const t = await capped();
+      await t.tasks.get('enforce-caps')!();
+      const res = await request(t.server)
+        .post(`${BASE}/projects/${PROJECT}/lift-cap`)
+        .set(AUTH)
+        .send({ reason: 'the load test is over' });
+      expect(res.status).toBe(200);
+      expect((await audited('cap.lift.reason')).join()).toContain(
+        'the load test is over',
+      );
     });
   });
 
