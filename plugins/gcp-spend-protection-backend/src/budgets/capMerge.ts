@@ -16,7 +16,9 @@ import {
   ChangeRef,
   CapSetting,
   capSettingOf,
+  appliesNothing,
   createCapGateStore,
+  refusedRequest,
   sameCap,
 } from '../store/CapGateStore';
 import { createSpendStore } from '../store/SpendStore';
@@ -133,10 +135,10 @@ export function createCapMerge(deps: CapMergeDeps) {
         projectId,
         {
           inForce: sameCap(setting, saved) ? null : setting,
-          // What was asked before this one is superseded: reopened and merged, it applies nothing.
+          // Without a request, the file already holds the saved setting: newer than every request still out.
           requests: (row?.requests ?? [])
             .filter(r => r.ref.url !== url)
-            .map(r => (r.state === 'closed' ? { ...r, cancelled: true } : r)),
+            .map(r => (url ? r : { ...r, superseded: true })),
           merged: setting,
           problem: null,
           checkedAt: deps.now(),
@@ -185,10 +187,41 @@ export function createCapMerge(deps: CapMergeDeps) {
   const requestOf = async (projectId: string, url: string) =>
     (await gate.get(projectId))?.requests.find(r => r.ref.url === url);
 
+  /** Every request proposed before this one applies nothing from now on, and that is said once. */
+  const supersede = async (projectId: string, url: string) => {
+    const older = await locked(projectId, async (tx, _saved, row) => {
+      const at = row?.requests.findIndex(r => r.ref.url === url) ?? -1;
+      if (at < 1) return [];
+      const found = row!.requests.slice(0, at).filter(r => !appliesNothing(r));
+      await tx.put(
+        projectId,
+        {
+          requests: row!.requests.map((r, i) =>
+            i < at ? { ...r, superseded: true } : r,
+          ),
+        },
+        deps.now(),
+      );
+      return found;
+    });
+    for (const request of older) {
+      await record('cap.change.cancelled', projectId, {
+        changeRequest: request.ref.url,
+        supersededBy: url,
+      });
+      await tell(
+        projectId,
+        `the change request ${request.ref.url} was proposed before ${url}, which is merged: merging it now applies nothing.`,
+      );
+    }
+  };
+
   const merged = async (projectId: string, url: string) => {
+    if (!(await requestOf(projectId, url))) return;
+    await supersede(projectId, url);
     const request = await requestOf(projectId, url);
     if (!request) return;
-    if (request.cancelled) {
+    if (appliesNothing(request)) {
       await locked(projectId, async (tx, _saved, row) =>
         tx.put(
           projectId,
@@ -218,12 +251,14 @@ export function createCapMerge(deps: CapMergeDeps) {
     const told = await locked(projectId, async (tx, saved, row) => {
       const request = row?.requests.find(r => r.ref.url === url);
       if (!request || request.state === 'closed') return undefined;
-      const refused = !request.cancelled;
+      const refused = !appliesNothing(request);
       await tx.put(
         projectId,
         {
           requests: row!.requests.map(r =>
-            r.ref.url === url ? { ...r, state: 'closed' as const } : r,
+            r.ref.url === url
+              ? { ...r, state: 'closed' as const, resaved: false }
+              : r,
           ),
           ...(refused
             ? {
@@ -259,9 +294,24 @@ export function createCapMerge(deps: CapMergeDeps) {
         projectId,
         {
           requests: row!.requests.map(r =>
-            r.ref.url === url ? { ...r, state: 'open' as const } : r,
+            r.ref.url === url
+              ? { ...r, state: 'open' as const, resaved: false }
+              : r,
           ),
           problem: row!.problem?.url === url ? null : row!.problem,
+        },
+        deps.now(),
+      ),
+    );
+
+  const readAt = (projectId: string, url: string) =>
+    locked(projectId, async (tx, _saved, row) =>
+      tx.put(
+        projectId,
+        {
+          requests: row!.requests.map(r =>
+            r.ref.url === url ? { ...r, readAt: deps.now().toISOString() } : r,
+          ),
         },
         deps.now(),
       ),
@@ -320,13 +370,29 @@ export function createCapMerge(deps: CapMergeDeps) {
     async recheck() {
       for (const row of await gate.list()) {
         try {
+          const states = new Map<string, 'open' | 'merged' | 'closed'>();
           for (const request of row.requests) {
-            const state = await deps.stateOf(request.ref);
-            const { url } = request.ref;
-            if (state === 'merged') await merged(row.projectId, url);
-            else if (state === 'closed') await closed(row.projectId, url);
-            else if (request.state === 'closed') {
-              await reopened(row.projectId, url);
+            const closedForGood =
+              request.state === 'closed' && appliesNothing(request);
+            const read = request.readAt ? Date.parse(request.readAt) : 0;
+            if (closedForGood && deps.now().getTime() - read < RECHECK_MS) {
+              continue;
+            }
+            states.set(request.ref.url, await deps.stateOf(request.ref));
+            if (closedForGood) await readAt(row.projectId, request.ref.url);
+          }
+          // The newest merge first: it supersedes the ones proposed before it.
+          for (const request of [...row.requests].reverse()) {
+            if (states.get(request.ref.url) === 'merged') {
+              await merged(row.projectId, request.ref.url);
+            }
+          }
+          for (const request of row.requests) {
+            const state = states.get(request.ref.url);
+            if (state === 'closed') {
+              await closed(row.projectId, request.ref.url);
+            } else if (state === 'open' && request.state === 'closed') {
+              await reopened(row.projectId, request.ref.url);
             }
           }
           const now = await gate.get(row.projectId);
@@ -364,10 +430,9 @@ export async function releaseCaps(deps: {
       await gate.remove(row.projectId);
       continue;
     }
-    const refused =
-      row.problem?.kind === 'closed' &&
-      !!row.problem.setting &&
-      sameCap(row.problem.setting, saved);
+    const refused = !!refusedRequest(row.requests, saved);
+    // Said at an earlier start: the cap stays held until the next save.
+    if (refused && row.problem?.kept) continue;
     const action = refused ? 'cap.change.kept' : 'cap.change.applied';
     deps.logger.warn(
       refused
@@ -388,7 +453,19 @@ export async function releaseCaps(deps: {
       details: { inForce: words(refused ? held : saved) },
     });
     if (refused) {
-      await gate.put(row.projectId, { requests: [] }, deps.now());
+      await gate.put(
+        row.projectId,
+        {
+          problem: {
+            kind: 'closed',
+            detail: 'refused, and kept with the wait off',
+            url: refusedRequest(row.requests, saved)!.ref.url,
+            setting: saved,
+            kept: true,
+          },
+        },
+        deps.now(),
+      );
     } else await gate.remove(row.projectId);
   }
 }

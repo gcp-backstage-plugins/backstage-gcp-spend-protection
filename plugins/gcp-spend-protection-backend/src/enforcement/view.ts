@@ -9,6 +9,8 @@ import {
   capInForceOn,
   capSettingOf,
   sameCap,
+  refusedRequest,
+  appliesNothing,
 } from '../store/CapGateStore';
 import {
   capInForce,
@@ -84,7 +86,7 @@ const figureOf = (
   return { capMode: policy.capMode, capAmount: capAmountOf(policy) };
 };
 
-const capChangeOf = (
+export const capChangeOf = (
   row: CapGateRow | undefined,
   saved: ProjectPolicy | undefined,
 ): CapChangeView | undefined => {
@@ -96,7 +98,9 @@ const capChangeOf = (
   const openRequest = other && {
     url: other.ref.url,
     carries: figureOf(saved, other.setting),
-    onMerge: other.cancelled ? ('nothing' as const) : ('applies' as const),
+    onMerge: appliesNothing(other)
+      ? ('nothing' as const)
+      : ('applies' as const),
   };
   const inForce = figureOf(saved, row.inForce);
   const extra = openRequest ? { openRequest } : {};
@@ -112,10 +116,11 @@ const capChangeOf = (
   if (!row.inForce) {
     return openRequest && { state: 'open_request', openRequest, inForce };
   }
-  if (problem?.setting && sameCap(problem.setting, wanted)) {
+  const refused = refusedRequest(row.requests, wanted);
+  if (refused) {
     return {
       state: 'refused',
-      changeRequestUrl: problem.url,
+      changeRequestUrl: refused.ref.url,
       inForce,
       ...extra,
     };
@@ -498,7 +503,15 @@ export function createEnforcementView(deps: {
                   },
                 })
               : undefined;
-          const change = capChangeOf(gate.get(id), savedById.get(id));
+          const found = capChangeOf(gate.get(id), savedById.get(id));
+          // In shadow mode nothing is proposed: a wait without a request would never end.
+          const change =
+            deps.shadowMode &&
+            found?.state === 'waiting' &&
+            !found.changeRequestUrl &&
+            !found.openRequest
+              ? undefined
+              : found;
           // Saved as a hard cap, and no cap in force until the merge.
           const waits =
             !hardCap &&

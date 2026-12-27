@@ -139,7 +139,7 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 - 2026-12-26 · `budget-file.cap-merge-details` · How the cap waits for the merge (`budget-file.cap-merge`): the whole cap
   setting waits (mode, budget amount, margin); a newer save that is soft, or the cap in force, cancels the requests
   still out, whose merge applies nothing; otherwise an older request applies what it carried at its merge; a closed
-  request is read again and applies if merged, unless a newer cap was merged; a file that differs is never applied;
+  request is read again and applies if merged; a merged request supersedes, for good, every one proposed before it; a file that differs is never applied;
   shadow mode tells the saved cap; with the wait off a cap that waited applies and one refused in Git does not until
   the next save; a `capEnforcement` note carries no date (#96). Source: Agent proposal, 2026-12-26. Status: proposed.
 - 2026-12-25 · `budget-file.schema-version` · The budget file keeps `schemaVersion` 1 when an optional field is added
