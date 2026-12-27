@@ -732,9 +732,14 @@ export async function restoreSpendCaps(
     deps.knex,
     lockKey(projectId),
     async () => {
+      // A project held by a workload stop not settled gets no new cap this way either (#148).
+      const held = capInForce(await deps.native.caps.list([projectId]));
+      const unsettled =
+        held?.provider === WORKLOAD_STOP_PROVIDER && !!held.liftRequestedAt;
       const result = await reconcileProject(deps.native, projectId, {
         capAmount,
         restore: true,
+        ...(unsettled ? { arming: { full: () => true, used: () => {} } } : {}),
       });
       // The page says what holds now, without waiting for the job.
       const check = await deps.store.getState<StoredNativeCheck>(
@@ -1259,7 +1264,8 @@ async function liftOne(
     }
     const pending = refusal.reason === 'pending';
     // Under way or waiting: no attempt is spent, so it is followed until it ends.
-    if (pending) asked.liftAttempts = asked.liftAttempts! - 1;
+    // A good pass: the attempts count the failures since it.
+    if (pending) asked.liftAttempts = 0;
     const failed: Cap = {
       ...asked,
       error,
@@ -1313,5 +1319,10 @@ async function liftOne(
   });
   // The end of a lift, told when the provider has something to say of it.
   if (news && inForce) await tellFinOps(deps, lifted, report!.split('\n'));
+  if (release && inForce) {
+    await tellFinOps(deps, lifted, [
+      'the cap was released: recorded as restored by hand, the provider was not called.',
+    ]);
+  }
   return lifted;
 }

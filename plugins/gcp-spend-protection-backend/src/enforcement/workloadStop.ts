@@ -583,6 +583,8 @@ export function createWorkloadStopProvider(
       await records.askLift(capId, projectId, deps.now());
       const began = deps.now().getTime();
       const errors: string[] = [];
+      /** Held machines that Google refuses to let the plugin look at. */
+      const blind: string[] = [];
       /** Still under way at Google. */
       const waiting: string[] = [];
       const restored: string[] = [];
@@ -778,7 +780,17 @@ export function createWorkloadStopProvider(
           else await liftService(row);
         } catch (e) {
           if (isMissing(e)) await leave(row, 'it no longer exists');
-          else errors.push(`${name}: ${errorSummary(e)}`);
+          else {
+            errors.push(`${name}: ${errorSummary(e)}`);
+            // A refusal lasts until somebody changes a permission: said on the page.
+            if (row.startError && refused(e)) {
+              blind.push(
+                `${name}: the plugin can no longer look at it (${errorSummary(
+                  e,
+                )}). Give it back the permission to read it, or have FinOps release the cap.`,
+              );
+            }
+          }
         }
       }
       if (remaining) {
@@ -827,6 +839,7 @@ export function createWorkloadStopProvider(
               'The plugin asks again, at most every 6 hours, for 7 days after the first failure.',
             ]
           : []),
+        ...blind,
         ...unproven,
         ...down,
         ...abandoned,
@@ -856,8 +869,8 @@ export function createWorkloadStopProvider(
         status: 'failed',
         actions,
         error: [...errors, ...needs, ...waiting].join('; ').slice(0, 500),
-        // While something is under way or will be asked again, no attempt of the lift is spent.
-        ...(errors.length && !waiting.length && !down.length
+        // While something is under way, held or will be asked again, no attempt of the lift is spent.
+        ...(errors.length && !waiting.length && !off.length
           ? {}
           : { retryAfterSeconds: wait() }),
         ...(needs.length ? { report: needs.join('\n') } : {}),

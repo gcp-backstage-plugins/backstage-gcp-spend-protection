@@ -1200,6 +1200,13 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
       await weekLater(follow);
       expect(starts(google)).toHaveLength(asked);
       expect((await view()).cap.status).toBe('lift_unconfirmed');
+      expect(
+        (
+          await knex('spend_workload_stops')
+            .where('resource', 'like', '%/web')
+            .first()
+        ).start_request_id,
+      ).toBeNull();
       const { note } = (await view()).cap;
       expect(note).toMatch(/web stays off, not started by the plugin anymore/);
       expect(note).toContain('No new cap is applied to this project');
@@ -1217,6 +1224,59 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
       await runAgain();
       expect(stops()).toBe(before);
       expect(await knex('spend_caps')).toHaveLength(1);
+    });
+
+    const refuseReads = (
+      google: ReturnType<typeof createSimulatedWorkloadApi>,
+      code: 'FORBIDDEN' | 'UPSTREAM_UNAVAILABLE',
+      times: number,
+    ) => google.fail('instances.get', { code, resource: 'web', times });
+
+    it('keeps looking at a held machine whatever fails, and says when it can no longer look', async () => {
+      const { lift, follow, view, google } = await two();
+      refuseWeb(google);
+      await lift();
+      await weekLater(follow);
+      mails.length = 0;
+      refuseReads(google, 'UPSTREAM_UNAVAILABLE', 3);
+      await passes(follow, 4);
+      expect((await view()).cap.note).not.toContain('can no longer look');
+      refuseReads(google, 'FORBIDDEN', 8);
+      await passes(follow, 8);
+      const { note } = (await view()).cap;
+      expect(note).toContain('web: the plugin can no longer look at it');
+      expect(about(/can no longer look/)).toHaveLength(1);
+      expect((await knex('spend_caps').first()).lift_attempts).toBeLessThan(5);
+      [...google.vms.values()].find(v => v.name === 'web')!.status = 'RUNNING';
+      await passes(follow, 2);
+      expect((await view()).cap.status).toBe('lifted');
+    });
+
+    it('counts the failures of a lift from its last good pass', async () => {
+      const google = createSimulatedWorkloadApi();
+      google.addVm(PROJECT, 'web');
+      const { save, run, lift, follow } = await start(google);
+      await save();
+      await run();
+      google.slow.start = true;
+      await lift();
+      for (let i = 0; i < 3; i += 1) {
+        refuseReads(google, 'UPSTREAM_UNAVAILABLE', 3);
+        await passes(follow, 3);
+        // A good pass: the start is still under way.
+        await passes(follow, 1);
+      }
+      expect((await knex('spend_caps').first()).lift_attempts).toBeLessThan(5);
+    });
+
+    it('never starts a machine recorded as left, whatever it looks like now', async () => {
+      const { lift, view, google } = await two();
+      await knex('spend_workload_stops')
+        .where('resource', 'like', '%/web')
+        .update({ state: 'left' });
+      await lift();
+      expect(vmStates(google)).toEqual({ web: 'TERMINATED', batch: 'RUNNING' });
+      expect((await view()).cap.status).toBe('lifted');
     });
 
     it('is settled once somebody starts the machine, and takes a cap again', async () => {
@@ -1247,6 +1307,7 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
         .set(AUTH)
         .send({ release: true });
       expect(res.status).toBe(200);
+      expect(mails.at(-1)).toMatch(/released.*restored by hand/);
       await raise();
       await t.runAgain();
       expect(await knex('spend_caps')).toHaveLength(2);

@@ -749,7 +749,7 @@ At the crossing (billing export, as for `webhook`), for a project listed now:
 
 #### Going back to an earlier version
 
-**Lift every cap first** and wait until no project says `lift not confirmed`: the earlier version does not know these
+**Lift every cap first**, or release it, and wait until no project says `lift not confirmed`: the earlier version does not know these
 caps. The `down` migration of this version drops `spend_workload_stops`, that is the saved state of what was stopped:
 after it, what was not restored has to be restored by hand. Google spend caps stay armed at Google whatever version runs:
 follow [Removing every cap](#removing-every-cap) first.
@@ -759,7 +759,8 @@ follow [Removing every cap](#removing-every-cap) first.
 Before the plugin goes away, or an older version comes back. With `gitops.writeHardCap` on, a soft save only takes
 effect once merged, so do not stop at the save.
 
-1. On each project with a hard cap, **lift** what is applied and wait until no project says `lift not confirmed`.
+1. On each project with a hard cap, **lift** what is applied, or have FinOps **release** it where a machine cannot be
+   started again, and wait until no project says `lift not confirmed`.
 2. Save each of those projects as a soft cap.
 3. With `writeHardCap` on: merge each change request, and wait until no project says `waits for merge`, `not applied`
    or `file differs`. Or set `writeHardCap: false` and restart: what **waits** then applies at once; save again any
