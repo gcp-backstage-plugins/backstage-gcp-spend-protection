@@ -21,9 +21,18 @@ Whatever the commit you come from:
 > **Going back to a version without `20261231000000_cap_gate.js` applies every saved hard cap at once, the ones refused
 > in Git included.** Merge, or save back what waits or was refused, before you go back.
 
-1. **Lift every cap first** and wait until no project says `lift not confirmed`
-   ([Going back to an earlier version](HOW_TO_INTEGRATE.md#going-back-to-an-earlier-version)). Save the projects that
-   use Google spend caps as soft caps and let a run pass: those caps stay armed at Google whatever version runs.
+1. **Remove every cap first.** With `gitops.writeHardCap`, a soft save only takes effect once merged, so do not stop
+   at the save:
+   - lift what is applied, and wait until no project says `lift not confirmed`
+     ([Going back to an earlier version](HOW_TO_INTEGRATE.md#going-back-to-an-earlier-version));
+   - save each project with a hard cap as a soft cap;
+   - merge each change request, and wait until no project says `waits for merge`, `not applied` or `file differs`. Or
+     set `writeHardCap: false` and restart: what waits then applies at once; save again any project that says
+     `not applied`;
+   - let a run of `enforce-caps` pass (every two hours by default);
+   - **check at Google** (Cloud Billing › Budgets & alerts, or `gcloud billing budgets list`): no budget whose name
+     starts with `spend-cap ` of this installation still has a spend cap configured, and no project says
+     `a cap is still armed at Google`. Those caps stay armed at Google whatever version runs.
 2. Turn `disableDefaultRecipients` off on the projects that have it, and let them sync.
 3. Note the amounts changed in Google: an older version writes the saved amount over them.
 4. Stop every backend instance. With the files of the version you leave, undo, **newest first**, each migration the
