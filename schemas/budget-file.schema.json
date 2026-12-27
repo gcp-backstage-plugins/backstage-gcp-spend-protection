@@ -84,6 +84,41 @@
         "pattern": "^[^@\\s]+@[^@\\s]+$"
       },
       "uniqueItems": true
+    },
+    "capMode": {
+      "type": "string",
+      "enum": [
+        "SOFT",
+        "HARD"
+      ]
+    },
+    "hardCapMarginPct": {
+      "type": "number",
+      "minimum": 0
+    },
+    "capEnforcement": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,62}$"
+        },
+        "appliesTo": {
+          "type": "string",
+          "enum": [
+            "project",
+            "each-service"
+          ]
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "note"
+      ],
+      "additionalProperties": false
     }
   },
   "required": [

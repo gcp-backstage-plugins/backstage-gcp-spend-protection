@@ -6,6 +6,7 @@
  * change through the guardrail engine: within policy it is saved and audited, above the ceiling it becomes the
  * project's pending exception request.
  */
+import { savePolicy } from '../store/savePolicy';
 import { errorSummary } from '../util/errorSummary';
 import { LoggerService } from '@backstage/backend-plugin-api';
 import type { BasicPermission } from '@backstage/plugin-permission-common';
@@ -94,6 +95,8 @@ export interface ProjectsRouterDeps {
     shadowMode: boolean;
     mutationMode: 'api' | 'gitops';
     enforcementProvider: string;
+    /** `merge`: a saved hard cap takes effect when the change request of its budget file is merged (#96). */
+    capAppliesOn?: 'save' | 'merge';
   };
   /** Why `budgets` cannot be read (no budget is written meanwhile), and the projects it names to no effect. */
   budgetProblems: readonly string[];
@@ -879,10 +882,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
     guarded(req, res, async () => {
       const { projects } = await scope(req);
       const projectId = req.params.projectId;
-      if (
-        !projects.some(p => p.projectId === projectId) ||
-        !deps.enforcement
-      ) {
+      if (!projects.some(p => p.projectId === projectId) || !deps.enforcement) {
         sendError(res, 404, 'NOT_FOUND', 'project not found');
         return;
       }
@@ -967,7 +967,9 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
       });
       if (!outcome.ok && outcome.reason === 'pending') {
         // Accepted: under way at Google, followed by the plugin until it ends.
-        res.status(202).json({ projectId, cap: { status: 'lift_unconfirmed' } });
+        res
+          .status(202)
+          .json({ projectId, cap: { status: 'lift_unconfirmed' } });
         return;
       }
       if (!outcome.ok) {
@@ -1268,8 +1270,13 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         savedByAdmin: isAdmin,
         updatedAt: now,
       };
+      let waitsForMerge = false;
       await deps.writes(async tx => {
-        await tx.store.upsertPolicy(next);
+        waitsForMerge = await savePolicy(tx, next, {
+          capAppliesOn: deps.settings.capAppliesOn,
+          actor: who.email,
+          now,
+        });
         if (recipientChange) {
           await tx.contacts.setEmails(
             projectId,
@@ -1301,11 +1308,17 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
               hardCapMarginPct: next.hardCapMarginPct,
               pacingEnabled: next.pacingEnabled,
             },
+            ...(waitsForMerge ? { capWaitsForMerge: true } : {}),
             ...recipientChange?.audit,
           },
         });
       });
-      res.json({ outcome: 'applied', policy: next, budgetSync: 'PENDING' });
+      res.json({
+        outcome: 'applied',
+        policy: next,
+        budgetSync: 'PENDING',
+        ...(waitsForMerge ? { waitsForMerge } : {}),
+      });
     }),
   );
 

@@ -17,6 +17,7 @@ import {
   gcpSpendPermissions,
   providerScope,
   readSpendProtectionConfig,
+  budgetPath,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import {
   GcpSpendEnforcementProvider,
@@ -69,9 +70,17 @@ import { createContactsStore } from './store/ContactsStore';
 import { applyMigrations, AUDIT_TABLE } from './store/migrations';
 import { createOutboxStore } from './store/OutboxStore';
 import {
+  capSettingOf,
+  createCapGateStore,
+  refusedRequest,
+  withCapInForce,
+} from './store/CapGateStore';
+import { createCapMerge, releaseCaps } from './budgets/capMerge';
+import {
   createGoogleBudgetsClient,
   createSimulatedBudgetsClient,
 } from './budgets/budgetsClient';
+import { budgetFileCap } from './budgets/budgetFileCap';
 import {
   BUDGET_SYNC_JOB,
   contactsProject,
@@ -179,9 +188,21 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
         }
         const config = read.configured ? read.config : undefined;
         if (config) assertBudgetWritersAreReal(config, deps.gcpCore.settings);
+        // Where a hard cap waits for the merge of the budget file (#96), whoever enforces reads the cap in force.
+        const capGate = createCapGateStore(knex);
+        const capsWaitForMerge =
+          config?.mutationMode === 'gitops' && !!config.gitops.writeHardCap;
+        const capShadowMode =
+          config?.mode !== 'active' || deps.gcpCore.settings.shadowMode;
+        // Shadow mode enforces and proposes nothing: its dry runs tell the saved cap. With the wait off, only a cap
+        // refused in Git is still held, until the next save.
+        const capStore = capShadowMode ? store : withCapInForce(store, capGate);
         const outbox = createOutboxStore(knex);
         const contacts = createContactsStore(knex);
         const audit = createDatabaseAuditLog({ knex, table: AUDIT_TABLE });
+        if (config && !capsWaitForMerge) {
+          await releaseCaps({ knex, audit, logger, now: () => new Date() });
+        }
 
         deps.permissionsRegistry.addPermissions(gcpSpendPermissions);
 
@@ -266,6 +287,16 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             ? await store.listPolicies(named)
             : []) {
             await outbox.queueBudgetSync(policy.projectId, new Date());
+          }
+          if (config.mutationMode === 'gitops' && !config.gitops.writeHardCap) {
+            const capped = (await store.listPolicies()).filter(
+              p => p.capMode === 'HARD',
+            ).length;
+            if (capped) {
+              logger.info(
+                `${capped} project(s) have a hard cap; the budget files do not carry it (${GCP_SPEND_PROTECTION_CONFIG_ROOT}.gitops.writeHardCap is off; see HOW_TO_INTEGRATE.md before turning it on).`,
+              );
+            }
           }
           const unmatched = await unmatchedBudgetEntries();
           if (unmatched.length) {
@@ -354,7 +385,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             budgets: spendCapBudgets,
             records: nativeRecords,
             capAmount: async projectId => {
-              const policy = await store.getPolicy(projectId);
+              const policy = await capStore.getPolicy(projectId);
               const amount = policy ? capAmountOf(policy) : null;
               return amount === null
                 ? null
@@ -404,8 +435,6 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           );
         }
         const caps = createCapStore(knex);
-        const capShadowMode =
-          config?.mode !== 'active' || deps.gcpCore.settings.shadowMode;
         const simulatedSpend = deps.gcpCore.settings.clientsMode !== 'google';
         if (chosen === 'gcp-native-spend-cap' && nativeProblem(config)) {
           logger.warn(
@@ -428,7 +457,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           budgets: spendCapBudgets,
           records: nativeRecords,
           caps,
-          store,
+          store: capStore,
           config,
           shadowMode: capShadowMode,
           lookup: async (projectId): Promise<InventoryProject | undefined> =>
@@ -439,6 +468,20 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           recipients: config?.notifications.finopsRecipients ?? [],
           logger,
           now: () => new Date(),
+        };
+        /** What a cap mail says when a newer setting waits for its merge. */
+        const waitingCap = async (projectId: string) => {
+          const row = await capGate.get(projectId);
+          if (!row?.inForce) return undefined;
+          const policy = await store.getPolicy(projectId);
+          const refused = refusedRequest(row.requests, capSettingOf(policy));
+          if (refused) {
+            return `A newer cap setting of this project is not applied: ${refused.ref.url} was closed without a merge.`;
+          }
+          const open = row.requests.filter(r => r.state === 'open').pop();
+          return `A newer cap setting of this project waits for the merge of ${
+            open?.ref.url ?? 'a change request not opened yet'
+          }.`;
         };
         // gcp-core copies its whole inventory at each read: one request, or one run of the job, reads it once.
         const readProjects = () => {
@@ -455,7 +498,8 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             readProjects,
             nativeRecords,
             logger,
-            store,
+            store: capStore,
+            capGate,
             caps,
             config,
             providers,
@@ -489,7 +533,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
               details: {},
             });
             return restoreSpendCaps(
-              { knex, store, native },
+              { knex, store: capStore, native },
               projectId,
               capAmountOf,
             );
@@ -502,7 +546,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             liftProjectCap(
               {
                 knex,
-                store,
+                store: capStore,
                 caps,
                 providers,
                 shadowMode: capShadowMode,
@@ -583,6 +627,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
               shadowMode:
                 config?.mode !== 'active' || deps.gcpCore.settings.shadowMode,
               mutationMode: config?.mutationMode ?? 'api',
+              capAppliesOn: capsWaitForMerge ? 'merge' : 'save',
               enforcementProvider:
                 config?.enforcement.defaultProvider ?? 'dry-run',
             },
@@ -694,8 +739,39 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                   audit,
                   config,
                   coreShadowMode: gcpCore.settings.shadowMode,
+                  capMerge:
+                    capsWaitForMerge && config.gitops.repository
+                      ? createCapMerge({
+                          knex,
+                          readFile: projectId =>
+                            gcpCore.gitops.readFile(
+                              config.gitops.repository!,
+                              budgetPath(config.gitops.pathTemplate, projectId),
+                              config.gitops.baseBranch,
+                            ),
+                          stateOf: ref =>
+                            gcpCore.gitops.getChangeRequestState(ref),
+                          audit,
+                          notifications: gcpCore.notifications,
+                          recipients: config.notifications.finopsRecipients,
+                          logger,
+                          now: () => new Date(),
+                        })
+                      : undefined,
                   simulatedClients: gcpCore.settings.clientsMode !== 'google',
                   lookupProject,
+                  fileCap: (policy, project) =>
+                    config.gitops.writeHardCap
+                      ? budgetFileCap(
+                          {
+                            config,
+                            providers,
+                            simulated: simulatedSpend,
+                          },
+                          policy,
+                          project,
+                        )
+                      : undefined,
                   notifications: gcpCore.notifications,
                   logger,
                   now: () => new Date(),
@@ -744,7 +820,8 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
               try {
                 await followLifts({
                   knex,
-                  store,
+                  store: capStore,
+                  waiting: waitingCap,
                   caps,
                   bigQuery: deps.gcpCore.clients.bigQuery,
                   config,
@@ -774,7 +851,8 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
               run: () =>
                 runEnforcement({
                   knex,
-                  store,
+                  store: capStore,
+                  waiting: waitingCap,
                   caps,
                   bigQuery: deps.gcpCore.clients.bigQuery,
                   config,
