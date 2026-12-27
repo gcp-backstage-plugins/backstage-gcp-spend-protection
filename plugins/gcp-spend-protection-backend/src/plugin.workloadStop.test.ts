@@ -1197,6 +1197,10 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
       await passes(follow, 1);
       const asked = starts(google).length;
       mails.length = 0;
+      // A start asked just before the seven days, its operation not listed.
+      await knex('spend_workload_stops')
+        .where('resource', 'like', '%/web')
+        .update({ start_request_id: 'stale', start_asked_at: new Date() });
       await weekLater(follow);
       expect(starts(google)).toHaveLength(asked);
       expect((await view()).cap.status).toBe('lift_unconfirmed');
