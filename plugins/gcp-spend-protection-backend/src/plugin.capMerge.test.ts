@@ -903,6 +903,50 @@ describeWithPostgres(
         ).toBeGreaterThan(0);
       });
 
+      it('waits again once a refused cap is saved again', async () => {
+        const t = await refused();
+        await t.save('HARD', 1000);
+        expect((await t.view()).capChange.state).toBe('waiting');
+        await t.sync();
+        expect((await t.view()).capChange).toMatchObject({
+          state: 'waiting',
+          changeRequestUrl: t.forge.requests[2].url,
+        });
+      });
+
+      it('waits for a reopened request although a later one with the same values was refused', async () => {
+        const t = await refused();
+        await t.save('HARD', 1000);
+        await t.sync();
+        t.forge.close(2);
+        await t.sync();
+        expect((await t.view()).capChange.state).toBe('refused');
+        t.forge.reopen(1);
+        await t.sync();
+        expect((await t.view()).capChange).toMatchObject({
+          state: 'waiting',
+          changeRequestUrl: t.forge.requests[1].url,
+        });
+      });
+
+      it('does not read as refused a cap whose refused request was superseded', async () => {
+        const t = await refused();
+        await t.save('HARD', 700);
+        await t.sync();
+        t.forge.merge(2);
+        await t.sync();
+        await t.save('HARD', 1000);
+        expect((await t.view()).capChange.state).toBe('waiting');
+      });
+
+      it('says no wait in shadow mode, where nothing is proposed', async () => {
+        const t = await inForce();
+        const shadow = await start(t.forge, { mode: 'shadow' });
+        await shadow.save('HARD', 1000);
+        await shadow.sync();
+        expect((await shadow.view()).capChange).toBeUndefined();
+      });
+
       it('applies a first cap once the file is set back to the saved values', async () => {
         const t = await start(createForge(), { net: 900 });
         await t.save();

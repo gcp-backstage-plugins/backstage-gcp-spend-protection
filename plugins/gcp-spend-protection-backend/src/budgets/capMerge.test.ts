@@ -99,6 +99,69 @@ describeWithPostgres('the merge of a budget file', () => {
     expect(done).toBe(true);
   });
 
+  const forge = () => {
+    const states = new Map<string, 'open' | 'merged' | 'closed'>();
+    const read: string[] = [];
+    let file: string | undefined;
+    let time = Date.parse('2026-12-01T00:00:00Z');
+    const m = createCapMerge({
+      knex,
+      readFile: async () => file,
+      stateOf: async r => {
+        read.push(r.id);
+        return states.get(r.id) ?? 'open';
+      },
+      audit: createInMemoryAuditLog(),
+      recipients: [],
+      logger: mockServices.logger.mock(),
+      now: () => new Date(time),
+    });
+    return {
+      m,
+      states,
+      read,
+      set(content: string) {
+        file = content;
+      },
+      later(hours: number) {
+        time += hours * 3_600_000;
+      },
+    };
+  };
+
+  it('takes the newest of two merges seen at once first: the older one applies nothing', async () => {
+    const f = forge();
+    const older = { ...hard, monthlyThreshold: 900 };
+    await f.m.proposed('demo-project-001', older, ref(1));
+    await f.m.proposed('demo-project-001', hard, ref(2));
+    // Both merged since the last run, the older one last in Git.
+    f.states.set('1', 'merged');
+    f.states.set('2', 'merged');
+    f.set(file({ amount: { units: '900', nanos: 0 } }));
+    await f.m.recheck();
+    const [row] = await createCapGateStore(knex).list();
+    expect(row.merged).toBeNull();
+    expect(row.problem?.kind).toBe('differs');
+  });
+
+  it('reads a closed request that applies nothing once a day', async () => {
+    const f = forge();
+    await f.m.proposed('demo-project-001', hard, ref(1));
+    await f.m.proposed('demo-project-001', hard, ref(2));
+    f.states.set('1', 'closed');
+    await f.m.recheck();
+    f.states.set('2', 'merged');
+    f.set(file());
+    await f.m.recheck();
+    f.read.length = 0;
+    await f.m.recheck();
+    await f.m.recheck();
+    expect(f.read.filter(id => id === '1')).toHaveLength(1);
+    f.later(25);
+    await f.m.recheck();
+    expect(f.read.filter(id => id === '1')).toHaveLength(2);
+  });
+
   it('leaves a request it does not know alone', async () => {
     const m = merge();
     await m.proposed('demo-project-001', hard, ref(1));

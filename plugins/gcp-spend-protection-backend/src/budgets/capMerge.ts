@@ -256,7 +256,9 @@ export function createCapMerge(deps: CapMergeDeps) {
         projectId,
         {
           requests: row!.requests.map(r =>
-            r.ref.url === url ? { ...r, state: 'closed' as const } : r,
+            r.ref.url === url
+              ? { ...r, state: 'closed' as const, resaved: false }
+              : r,
           ),
           ...(refused
             ? {
@@ -292,7 +294,9 @@ export function createCapMerge(deps: CapMergeDeps) {
         projectId,
         {
           requests: row!.requests.map(r =>
-            r.ref.url === url ? { ...r, state: 'open' as const } : r,
+            r.ref.url === url
+              ? { ...r, state: 'open' as const, resaved: false }
+              : r,
           ),
           problem: row!.problem?.url === url ? null : row!.problem,
         },

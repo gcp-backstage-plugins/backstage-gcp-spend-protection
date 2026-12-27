@@ -40,6 +40,8 @@ export interface CapRequest {
   cancelled?: boolean;
   /** Its merge applies nothing, for good: something proposed after it was merged. */
   superseded?: boolean;
+  /** Closed, and its setting saved again since: that save waits for a request of its own. */
+  resaved?: boolean;
   /** When a closed, cancelled one was last read: once a day is enough. */
   readAt?: string;
 }
@@ -186,7 +188,9 @@ export const requestsAfterSave = (
   inForce: CapSetting,
 ): CapRequest[] =>
   requests.map(r => {
-    if (sameCap(r.setting, saved)) return { ...r, cancelled: false };
+    if (sameCap(r.setting, saved)) {
+      return { ...r, cancelled: false, resaved: r.state === 'closed' };
+    }
     return saved.capMode === 'SOFT' || sameCap(saved, inForce)
       ? { ...r, cancelled: true }
       : r;
@@ -202,7 +206,7 @@ export const refusedRequest = (
   saved: CapSetting,
 ): CapRequest | undefined => {
   const same = requests.filter(
-    r => !appliesNothing(r) && sameCap(r.setting, saved),
+    r => !appliesNothing(r) && !r.resaved && sameCap(r.setting, saved),
   );
   return same.some(r => r.state === 'open')
     ? undefined
