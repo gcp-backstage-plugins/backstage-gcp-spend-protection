@@ -136,6 +136,9 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   margin above the maximum, or for a policy not saved by FinOps an amount below the minimum or an environment turned
   `hard_admin_only`, needs a new save; a lowered ceiling changes nothing. Source: Agent proposal from the second review
   of #122, 2026-12-25. Status: proposed.
+- 2026-12-27 · `enforcement.lift-covers-raise` · A person who asks a lift again, while the cap is in force, covers the
+  amount saved at that moment; the job's own retries never widen what a lift covers, and a release, which asks for no
+  lift, does not either (#154). Source: Agent proposal. Status: proposed.
 - 2026-12-26 · `enforcement.lift-reason` · The page asks why before a lift and records it; the route takes the reason but
   does not require it, so that a script of today keeps working (#149). Source: Agent proposal. Status: proposed.
 - 2026-12-26 · `budget-file.cap-merge-details` · How the cap waits for the merge (`budget-file.cap-merge`): the whole cap

@@ -345,6 +345,14 @@ export async function previewWorkloads(
   };
 }
 
+const GIVE_BACK =
+  'Give the plugin back the permission to read and change what it cannot restore, or restore it by hand, or have FinOps release the cap.';
+/** Marks a restore fault that a later read did not meet: no longer true, but already said. */
+const PASSED = 'passed: ';
+const hasPassed = (why: string | null | undefined) => !!why?.startsWith(PASSED);
+const passed = (why: string | null | undefined) =>
+  why && !hasPassed(why) ? `${PASSED}${why}` : why;
+
 /** One line for each resource a lift left as it is, with why. */
 const leftAsItIs = (rows: WorkloadStop[]) =>
   rows
@@ -595,6 +603,8 @@ export function createWorkloadStopProvider(
       /** Still under way at Google. */
       const waiting: string[] = [];
       const restored: string[] = [];
+      /** Faults said before, gone at a good read, and back now. */
+      const returned = new Set<string>();
       let nextStart: number | undefined;
       let remaining = 0;
       const leave = async (row: WorkloadStop, why: string) => {
@@ -824,6 +834,16 @@ export function createWorkloadStopProvider(
         try {
           if (row.kind === 'vm') await liftVm(row);
           else await liftService(row);
+          // Read without a fault this time: what could not be read or restored before is no longer true.
+          if (row.restoreError) {
+            const now = (await records.list(capId)).find(
+              r => r.resource === row.resource,
+            );
+            if (now && (now.state === 'stopped' || now.state === 'planned')) {
+              // Kept, marked: a fault that returns is not mailed again.
+              await save(now, { restoreError: passed(now.restoreError) });
+            }
+          }
         } catch (e) {
           if (isMissing(e)) await leave(row, 'it no longer exists');
           else {
@@ -833,6 +853,7 @@ export function createWorkloadStopProvider(
             const now = (await records.list(capId)).find(
               r => r.resource === row.resource,
             );
+            if (hasPassed(row.restoreError)) returned.add(row.resource);
             await save(now ?? row, { restoreError: why });
           }
         }
@@ -868,19 +889,24 @@ export function createWorkloadStopProvider(
         .filter(r => !r.startFailedSince)
         .map(r => `${short(r.resource)} stays off: ${UNPROVEN}.`);
       // Whatever the kind and the reason, a resource still stopped is named until it is restored or left.
-      const unrestored = after
-        .filter(
-          r =>
-            r.restoreError && (r.state === 'stopped' || r.state === 'planned'),
-        )
-        .map(
-          r =>
-            `${short(
-              r.resource,
-            )} stays off, the plugin cannot read or restore it (${
-              r.restoreError
-            }).`,
-        );
+      const cannot = (r: WorkloadStop) =>
+        `${short(
+          r.resource,
+        )} stays off, the plugin cannot read or restore it (${
+          r.restoreError
+        }).`;
+      const faulty = after.filter(
+        r =>
+          r.restoreError &&
+          !hasPassed(r.restoreError) &&
+          (r.state === 'stopped' || r.state === 'planned'),
+      );
+      const unrestored = faulty.map(cannot);
+      /** Lines of the report that are no news, for the mail. */
+      const saidBefore = [
+        ...faulty.filter(r => returned.has(r.resource)).map(cannot),
+        ...(returned.size ? [GIVE_BACK] : []),
+      ];
       // What to do comes first: a long list is cut at its end.
       const needs = [
         ...(off.length
@@ -898,11 +924,7 @@ export function createWorkloadStopProvider(
               'The plugin asks again, at most every 6 hours, for 7 days after the first failure.',
             ]
           : []),
-        ...(unrestored.length
-          ? [
-              'Give the plugin back the permission to read and change what it cannot restore, or restore it by hand, or have FinOps release the cap.',
-            ]
-          : []),
+        ...(unrestored.length ? [GIVE_BACK] : []),
         ...unrestored,
         ...unproven,
         ...down,
@@ -910,7 +932,7 @@ export function createWorkloadStopProvider(
       ];
       if (needs.length) {
         needs.push(
-          'The lift covers the cap as it was when it was asked: a higher one saved or merged since applies once every resource is settled.',
+          'The lift covers the cap as it was when a person last asked it: a higher one saved or merged since applies once every resource is settled, unless someone asks the lift again.',
         );
       }
       const actions = [
@@ -943,6 +965,7 @@ export function createWorkloadStopProvider(
           ? {}
           : { retryAfterSeconds: wait() }),
         ...(needs.length ? { report: [...needs, ...left].join('\n') } : {}),
+        saidBefore,
       };
     },
 
@@ -953,7 +976,9 @@ export function createWorkloadStopProvider(
         ...rows
           .filter(r => r.state === 'stopped')
           .map(r => {
-            const why = r.startError ?? r.restoreError;
+            const why =
+              r.startError ??
+              (hasPassed(r.restoreError) ? null : r.restoreError);
             return `${short(r.resource)} stays off${why ? ` (${why})` : ''}.`;
           }),
         ...rows

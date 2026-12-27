@@ -74,6 +74,8 @@ Whatever the commit you come from:
 
 - A lift names what an earlier try left as it is, and a second lift or an answer without a report takes nothing away
   (#149).
+- "The plugin cannot read or restore it" goes once a read succeeds, and a lift asked again by a person covers a cap
+  raised meanwhile (#154).
 
 ## 2026-12-27
 

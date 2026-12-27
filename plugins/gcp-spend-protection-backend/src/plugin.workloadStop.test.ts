@@ -1485,6 +1485,60 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
       expect(await knex('spend_caps')).toHaveLength(2);
     });
 
+    // #154. Each ends the lift by starting `web` by hand, then asks what a next run caps.
+    const endThenRun = async (t: Awaited<ReturnType<typeof two>>) => {
+      [...t.google.vms.values()].find(v => v.name === 'web')!.status =
+        'RUNNING';
+      await passes(t.follow, 1);
+      expect((await t.view()).cap.status).toBe('lifted');
+      await t.runAgain();
+      return (await knex('spend_caps')).length;
+    };
+    const heldLift = async () => {
+      const t = await two();
+      refuseWeb(t.google);
+      await t.lift();
+      return t;
+    };
+
+    it('covers an amount raised before the lift was first asked', async () => {
+      const t = await two();
+      refuseWeb(t.google);
+      await raise();
+      await t.lift();
+      expect(await endThenRun(t)).toBe(1);
+    });
+
+    it('covers a raise when a person asks the lift again, whatever the job retries after', async () => {
+      const t = await heldLift();
+      await raise();
+      await t.lift();
+      await passes(t.follow, 2);
+      expect(await endThenRun(t)).toBe(1);
+    });
+
+    it('does not cover a raise for the retries of the job alone', async () => {
+      const t = await heldLift();
+      await raise();
+      await passes(t.follow, 2);
+      expect(await endThenRun(t)).toBe(2);
+    });
+
+    it('stops saying it cannot read a resource once a read succeeds', async () => {
+      const t = await heldLift();
+      t.google.fail('instances.get', {
+        code: 'UPSTREAM_UNAVAILABLE',
+        resource: 'web',
+        times: 1,
+      });
+      await passes(t.follow, 1);
+      expect((await t.view()).cap.note).toContain('cannot read or restore it');
+      await passes(t.follow, 1);
+      const { note } = (await t.view()).cap;
+      expect(note).not.toContain('cannot read or restore it');
+      expect(note).toContain('web could not be started');
+    });
+
     it('counts the failures of a lift from its last good pass', async () => {
       const google = createSimulatedWorkloadApi();
       google.addVm(PROJECT, 'web');

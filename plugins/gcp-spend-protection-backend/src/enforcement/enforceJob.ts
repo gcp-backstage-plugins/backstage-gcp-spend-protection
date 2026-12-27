@@ -1177,13 +1177,16 @@ async function liftOne(
   const inForce = !!capInForce([cap]);
   // The job asking again what did not end: written only when something changed.
   const repeat = auditActor === ACTOR && !!cap.error && !!cap.liftRequestedAt;
+  /** The first ask, or a person asking again for a cap still in force; a release asks for no lift. */
+  const personAsks =
+    !cap.liftRequestedAt || (auditActor !== ACTOR && !release && inForce);
   const asked: Cap = {
     ...cap,
-    // A lift covers the cap as it was when it was asked, never one raised while it was under way.
+    // A lift covers the cap as it was when a person asked it: the job's retries never widen it.
     heldUpTo: Math.max(
       cap.heldUpTo ?? 0,
       cap.capAmount,
-      cap.liftRequestedAt ? 0 : amountNow ?? 0,
+      personAsks ? amountNow ?? 0 : 0,
     ),
     liftRequestedAt: cap.liftRequestedAt ?? deps.now(),
     liftRequestedBy: actor,
@@ -1206,6 +1209,8 @@ async function liftOne(
   let report: string | undefined;
   let answeredNow = false;
   let actions: string[] = [];
+  /** Lines a built-in provider says it has already told: not news for a mail. */
+  let saidBefore: string[] = [];
   let refusal: { reason: Refusal; error: string } | undefined;
   if (release) {
     await deps.audit.append({
@@ -1255,6 +1260,7 @@ async function liftOne(
         actions = (result?.actions ?? []).slice(0, 20).map(redactText);
         retryAfter = result?.retryAfterSeconds;
         answeredNow = !!result;
+        saidBefore = (result as { saidBefore?: string[] })?.saidBefore ?? [];
         // Line by line: a long report is not cut in the middle of another's line.
         report = result?.report?.split('\n').map(redactText).join('\n');
         if (result?.status !== 'lifted') {
@@ -1287,7 +1293,9 @@ async function liftOne(
     });
   }
   // Mailed when something new is said of a resource, not when the same is worded otherwise.
-  const said = new Set((cap.liftNote ?? '').split('\n').map(subjectOf));
+  const said = new Set(
+    [...(cap.liftNote ?? '').split('\n'), ...saidBefore].map(subjectOf),
+  );
   const news =
     !!report && report.split('\n').some(line => !said.has(subjectOf(line)));
   // What holds now; kept when the provider could not be asked.
