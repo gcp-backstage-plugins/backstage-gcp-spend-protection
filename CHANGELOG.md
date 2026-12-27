@@ -47,6 +47,7 @@ Whatever the commit you come from:
 
    | Migration | Came with | Undoing it forgets |
    |---|---|---|
+   | `20261231010000_workload_restore_errors.js` | #150 | why a stopped resource could not be restored |
    | `20261231000000_cap_gate.js` | #141 | what waits or was refused: **the older version applies every saved cap at once** |
    | `20261230000000_budget_amounts.js` | #127 | what was written to Google and the noted differences |
    | `20261229010000_workload_stops.js` | #129 | **the saved state of what was stopped**: restore by hand what is not restored |
@@ -64,6 +65,12 @@ Whatever the commit you come from:
    [the playbook](HOW_TO_INTEGRATE.md#phase-6-verify-in-shadow-mode).
 
 ## 2026-12-27
+
+### Fixed
+
+- A workload stop that could not restore everything: the project takes no new cap until it is settled; every VM and
+  Cloud Run service left off is named, on the page and by mail; a lift covers the cap as it was when it was asked, so a
+  cap raised meanwhile applies once the project is settled (#150).
 
 ### Added
 
