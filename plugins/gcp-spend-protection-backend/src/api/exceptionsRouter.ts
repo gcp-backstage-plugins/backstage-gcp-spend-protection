@@ -175,6 +175,8 @@ export function createExceptionsRouter(
           currency: current?.currency ?? deps.currency ?? null,
           ownRequest: r.requesterEmail === who.email,
           changedSince: !!current && current.updatedAt > r.createdAt,
+          ticketKey: r.ticketKey ?? null,
+          ticketUrl: r.ticketUrl ?? null,
         });
       }
       res.json({ requests });

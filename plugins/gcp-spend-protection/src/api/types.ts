@@ -239,6 +239,9 @@ export interface ExceptionRequest {
   ownRequest: boolean;
   /** The policy was saved after the request. */
   changedSince: boolean;
+  /** The ITSM ticket of the request, when one was opened. */
+  ticketKey?: string | null;
+  ticketUrl?: string | null;
 }
 
 /** @public */

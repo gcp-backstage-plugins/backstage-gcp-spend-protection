@@ -14,13 +14,14 @@ import {
   DialogFooter,
   DialogHeader,
   Flex,
+  Link,
   Text,
   TextAreaField,
   TextField,
 } from '@backstage/ui';
 import { gcpSpendApiRef, GcpSpendApiError } from '../api/GcpSpendClient';
 import type { ExceptionRequest } from '../api/types';
-import { formatMoney, statusLabel } from './view';
+import { formatMoney, safeHref, statusLabel } from './view';
 
 type Deciding = { request: ExceptionRequest; as: 'approve' | 'reject' };
 
@@ -152,6 +153,18 @@ function Item(props: {
         <Text as="p" variant="body-small">
           Why: {r.justification}
         </Text>
+        {r.ticketKey && (
+          <Text as="p" variant="body-small">
+            Ticket:{' '}
+            {safeHref(r.ticketUrl) ? (
+              <Link href={safeHref(r.ticketUrl)} target="_blank">
+                {r.ticketKey}
+              </Link>
+            ) : (
+              r.ticketKey
+            )}
+          </Text>
+        )}
         {r.changedSince && (
           <Alert
             status="warning"

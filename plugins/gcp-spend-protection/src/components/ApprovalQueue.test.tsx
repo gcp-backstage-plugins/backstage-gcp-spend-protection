@@ -60,6 +60,27 @@ describe('ApprovalQueue', () => {
     }
   });
 
+  it('links the ticket, over https only', async () => {
+    show(
+      fakeApi(
+        listing(
+          request({ ticketKey: 'FIN-1', ticketUrl: 'https://x.test/FIN-1' }),
+          request({
+            id: 8,
+            ticketKey: 'FIN-2',
+            ticketUrl: 'javascript:alert(1)',
+          }),
+        ),
+      ),
+    );
+    expect(await screen.findByRole('link', { name: 'FIN-1' })).toHaveAttribute(
+      'href',
+      'https://x.test/FIN-1',
+    );
+    expect(screen.queryByRole('link', { name: 'FIN-2' })).toBeNull();
+    expect(screen.getByText(/FIN-2/)).toBeInTheDocument();
+  });
+
   it('says when nothing waits', async () => {
     show(fakeApi(listing()));
     expect(

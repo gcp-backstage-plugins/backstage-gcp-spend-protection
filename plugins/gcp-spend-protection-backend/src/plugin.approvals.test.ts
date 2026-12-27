@@ -230,6 +230,19 @@ describeWithPostgres('exception requests decided by FinOps', () => {
     ]);
   });
 
+  it('gives the ticket of the request', async () => {
+    await pending();
+    await knex('spend_threshold_requests').update({
+      itsm_ticket_key: 'FIN-1',
+      itsm_ticket_url: 'https://x.test/FIN-1',
+    });
+    const finops = await start(FINOPS);
+    expect((await finops.queue())[0]).toMatchObject({
+      ticketKey: 'FIN-1',
+      ticketUrl: 'https://x.test/FIN-1',
+    });
+  });
+
   it('is for FinOps only', async () => {
     await pending();
     const owner = await start(REQUESTER, { admin: false });
