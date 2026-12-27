@@ -68,7 +68,7 @@ describe('ApprovalQueue', () => {
           request({
             id: 8,
             ticketKey: 'FIN-2',
-            ticketUrl: 'javascript:alert(1)',
+            ticketUrl: 'ftp://x.test/FIN-2',
           }),
         ),
       ),
