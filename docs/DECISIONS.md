@@ -151,4 +151,9 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 - 2026-12-25 · `alerts.contacts-gitops-switch` · Alert contacts in `gitops` mode need their own key,
   `alerts.contacts.writeToGit`, off by default, because the effect is a permanent publication in Git and
   `allowedDomains` may already be set. Source: Agent proposal from the review of #123, 2026-12-25. Status: proposed.
-
+- `requests.decisions` (#21). Who may decide, and what an approval is. Proposed: `gcp.spend.admin.manage`, never on
+  one's own request (the GCA plugin allows it with an audit row, `approvals.self-approval` there; SUITE.md says
+  nothing: the stricter rule until the owner says); a rejection needs a reason; an approval may set another amount
+  and a last day, is saved like any change (a hard cap waits for its merge), and after the last day the previous
+  policy comes back, or the environment's ceiling as a soft cap where there was none, unless the policy was saved
+  since. Source: Agent proposal, 2026-12-27. Status: proposed.

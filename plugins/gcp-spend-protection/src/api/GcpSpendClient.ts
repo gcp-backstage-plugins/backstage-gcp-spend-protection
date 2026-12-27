@@ -7,6 +7,8 @@ import type {
   ProjectSpend,
   SpendSettings,
   CapPreview,
+  ExceptionApproval,
+  ExceptionRequest,
 } from './types';
 
 /** @public */
@@ -24,6 +26,16 @@ export interface GcpSpendApi {
   restoreCapAmount(projectId: string): Promise<unknown>;
   /** What a workload stop would do to the project now; null when nothing would be stopped. */
   capPreview(projectId: string): Promise<{ preview: CapPreview | null }>;
+  /** The exception requests that wait for FinOps (`gcp.spend.admin.manage`). */
+  listExceptions(): Promise<ExceptionRequest[]>;
+  approveException(
+    id: number,
+    approval: ExceptionApproval,
+  ): Promise<{ waitsForMerge: boolean }>;
+  rejectException(
+    id: number,
+    rejection: { version: string; reason: string },
+  ): Promise<unknown>;
 }
 
 /** @public */
@@ -43,6 +55,12 @@ export class GcpSpendApiError extends Error {
     this.name = 'GcpSpendApiError';
   }
 }
+
+const post = (body: object): RequestInit => ({
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify(body),
+});
 
 /** @public */
 export class GcpSpendClient implements GcpSpendApi {
@@ -108,6 +126,26 @@ export class GcpSpendClient implements GcpSpendApi {
   capPreview(projectId: string) {
     return this.call<{ preview: CapPreview | null }>(
       `/projects/${encodeURIComponent(projectId)}/cap-preview`,
+    );
+  }
+
+  async listExceptions() {
+    return (
+      await this.call<{ requests: ExceptionRequest[] }>('/admin/exceptions')
+    ).requests;
+  }
+
+  approveException(id: number, approval: ExceptionApproval) {
+    return this.call<{ waitsForMerge: boolean }>(
+      `/admin/exceptions/${id}/approve`,
+      post(approval),
+    );
+  }
+
+  rejectException(id: number, rejection: { version: string; reason: string }) {
+    return this.call<unknown>(
+      `/admin/exceptions/${id}/reject`,
+      post(rejection),
     );
   }
 

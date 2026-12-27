@@ -29,6 +29,7 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-core-react';
 import { gcpSpendApiRef, GcpSpendApiError } from '../api/GcpSpendClient';
 import type { MyRequest, ProjectSpend, SpendSettings } from '../api/types';
+import { ApprovalQueue } from './ApprovalQueue';
 import { PolicyDrawer } from './PolicyDrawer';
 import { Sparkline } from './Sparkline';
 import {
@@ -92,6 +93,7 @@ export function ProjectSpendPage() {
   const [state, setState] = useState<State>({ kind: 'loading' });
   const [filters, setFilters] = useState<ProjectFilters>({});
   const [editing, setEditing] = useState<string>();
+  const [loads, setLoads] = useState(0);
 
   /** `quiet`: keep the current rows on screen while reloading (after a save); a failure still replaces them. */
   // Only the latest load may set the state: an older one answering last would show stale rows.
@@ -99,7 +101,10 @@ export function ProjectSpendPage() {
   const load = useCallback(
     async (quiet = false) => {
       const seq = ++latest.current;
-      if (!quiet) setState({ kind: 'loading' });
+      if (!quiet) {
+        setState({ kind: 'loading' });
+        setLoads(n => n + 1);
+      }
       try {
         const [settings, list, requests] = await Promise.all([
           api.getSettings(),
@@ -289,6 +294,13 @@ export function ProjectSpendPage() {
               </TableRoot>
             </Box>
           </>
+        )}
+        {settings.canManage && (
+          <ApprovalQueue
+            // Read again with the page.
+            key={loads}
+            onDecided={() => load(true)}
+          />
         )}
         <MyRequests
           requests={requests}

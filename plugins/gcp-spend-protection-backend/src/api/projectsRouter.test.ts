@@ -146,6 +146,7 @@ function setup(
           },
         },
         // Only asked where a cap waits for a merge.
+        decisions: undefined as never,
         capGate: {} as never,
         outbox: {
           async queueBudgetSync(projectId: string) {

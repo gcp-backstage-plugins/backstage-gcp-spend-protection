@@ -24,6 +24,10 @@ import {
   gcpSpendEnforcementExtensionPoint,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-node';
 import Router from 'express-promise-router';
+import { createExceptionsRouter } from './api/exceptionsRouter';
+import { sendDecisionMails } from './requests/decisionMail';
+import { expireApprovals } from './requests/expireApprovals';
+import { createRequestDecisions } from './store/RequestDecisions';
 import { createProjectsRouter, RequestAccess } from './api/projectsRouter';
 import { ALERT_RESOLVE_JOB, runAlertResolution } from './alerts/resolveJob';
 import { runSpendScan, SPEND_SCAN_JOB } from './billing/spendScan';
@@ -654,6 +658,31 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           }),
         );
 
+        const decisions = createRequestDecisions(knex);
+        const decisionMails = () =>
+          sendDecisionMails({
+            decisions,
+            notifications: deps.gcpCore.notifications,
+            logger,
+            now: () => new Date(),
+          });
+        const capAppliesOn = capsWaitForMerge ? 'merge' : 'save';
+        router.use(
+          createExceptionsRouter({
+            logger,
+            now: () => new Date(),
+            currency: config?.currency,
+            access,
+            store,
+            environments: config?.environments ?? {},
+            environmentOf: async projectId =>
+              (await readProjects()(projectId))?.environment,
+            capAppliesOn,
+            writes: createTransactionalWrites(knex),
+            tell: decisionMails,
+          }),
+        );
+
         const pubsub = config?.pubsub;
         if (pubsub?.enabled) {
           if (pubsub.expectedAudience && pubsub.expectedServiceAccount) {
@@ -788,8 +817,17 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
               knex,
               lockKey: `${GCP_SPEND_PROTECTION_PLUGIN_ID}:${SPEND_NOTIFY_JOB}`,
               logger,
-              run: () =>
-                runRequestNotifications({
+              run: async () => {
+                await expireApprovals({
+                  decisions,
+                  writes: createTransactionalWrites(knex),
+                  environments: config.environments,
+                  capAppliesOn,
+                  logger,
+                  now: () => new Date(),
+                });
+                await decisionMails();
+                return runRequestNotifications({
                   store,
                   outbox,
                   notifications: gcpCore.notifications,
@@ -801,7 +839,8 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                     : undefined,
                   logger,
                   now: () => new Date(),
-                }),
+                });
+              },
               describe: r => r.status,
             }),
           });

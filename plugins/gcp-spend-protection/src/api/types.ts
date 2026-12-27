@@ -218,3 +218,34 @@ export interface CapPreview {
   /** Not everything could be listed. */
   partial: boolean;
 }
+
+/** An exception request waiting for FinOps. @public */
+export interface ExceptionRequest {
+  id: number;
+  /** Sent back with the decision: the request as it was read. */
+  version: string;
+  projectId: string;
+  requesterEmail: string;
+  requestedThreshold: number;
+  requestedCapMode: 'SOFT' | 'HARD';
+  requestedMarginPct: number | null;
+  justification: string;
+  createdAt: string;
+  currentThreshold: number | null;
+  currentCapMode: 'SOFT' | 'HARD' | null;
+  ceiling: number | null;
+  currency: string | null;
+  /** The caller asked for it: somebody else decides. */
+  ownRequest: boolean;
+  /** The policy was saved after the request. */
+  changedSince: boolean;
+}
+
+/** @public */
+export interface ExceptionApproval {
+  version: string;
+  monthlyThreshold?: number;
+  /** `YYYY-MM-DD`, the last day it holds. */
+  expiresOn?: string;
+  overChange?: boolean;
+}

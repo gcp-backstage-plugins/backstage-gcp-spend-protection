@@ -880,6 +880,10 @@ Cloud Billing budget file follow the saved amount. A later change of the file is
 ones refused in Git included.** Merge, or save back what waits or was refused, stop every instance, then undo the
 migration as for the others (`npx knex migrate:down 20261231000000_cap_gate.js …`).
 
+**To go back** to a version without `20270101000000_request_decisions.js`: that version ends no approval. Note the
+approvals that have a last day still to come, to undo them by hand, then run
+`npx knex migrate:down 20270101000000_request_decisions.js …` first (newest first).
+
 - A project turned back to a soft budget gets a change request that removes the three fields. A soft budget's file is
   what it was before.
 - A project that no longer exists keeps its file until you delete it; the plugin's caps follow the policy and the
@@ -1035,6 +1039,19 @@ on a new branch in the meantime.
 - `GET /api/gcp-spend-protection/v1/settings` answers the mode, mutation mode, currency, environment guardrails and
   `canManage` (the caller holds `gcp.spend.admin.manage`; additive field);
   `GET /v1/requests` lists only the caller's own exception requests.
+- **FinOps decides exception requests** on `/gcp-spend`, under "Requests to decide" (`gcp.spend.admin.manage`), or
+  through `GET /v1/admin/exceptions` and `POST /v1/admin/exceptions/:id/approve` (`version` as listed; optional
+  `monthlyThreshold`, `expiresOn` as `YYYY-MM-DD`, `overChange`) or `/reject` (`version`, `reason`). Nobody decides
+  their own request (403 `OWN_REQUEST`). A request already decided answers 409 `ALREADY_DECIDED`, one its requester
+  changed meanwhile 409 `REQUEST_CHANGED`, a policy saved after the request 409 `POLICY_CHANGED` unless `overChange`
+  is true, and a change the environment does not allow 422 `POLICY_REJECTED`. An approval is a save like any other:
+  audited (`threshold_request.approve`), written to the budget, and a hard cap still waits for its merge where
+  `writeHardCap` is on. The requester is mailed the decision through gcp-core notifications (topic `spend.request`),
+  retried by `spend-notify`.
+- **An approval with a last day** ends the day after it (US Pacific), at the next `spend-notify` run: the policy that
+  was there before is saved again (a project that had none gets its environment's `maxSelfServiceThreshold`, soft),
+  audited `threshold_request.expire`, and the requester is told. If anybody saved the policy after the approval, it is
+  left as it is. A lower threshold can put the project over its hard cap: the next `enforce-caps` run then applies it.
 - An exception request (202 above) is sent once to `notifications.finopsRecipients` by the `spend-notify` job (every
   5 minutes; retried on a provider failure), with an ITSM event when `notifications.itsm` is true. While gcp-core
   only logs (`gcpCore.notifications.mode: log`, its default) or runs in shadow, or when neither recipients nor ITSM

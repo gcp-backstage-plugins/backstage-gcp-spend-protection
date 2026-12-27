@@ -47,6 +47,7 @@ Whatever the commit you come from:
 
    | Migration | Came with | Undoing it forgets |
    |---|---|---|
+   | `20270101000000_request_decisions.js` | #21 | the amounts and last days of the approvals: none ends by itself after it |
    | `20261231010000_workload_restore_errors.js` | #150 | why a stopped resource could not be restored |
    | `20261231000000_cap_gate.js` | #141 | what waits or was refused: **the older version applies every saved cap at once** |
    | `20261230000000_budget_amounts.js` | #127 | what was written to Google and the noted differences |
@@ -73,6 +74,9 @@ Whatever the commit you come from:
   cap raised meanwhile applies once the project is settled (#150).
 
 ### Added
+
+- FinOps approves or rejects the exception requests on the page or through `/v1/admin/exceptions`: another amount and a
+  last day if need be, a reason to reject, never one's own request; the requester is mailed (#21).
 
 - `gitops.writeHardCap`, **off by default**: the budget file of a hard-cap project carries `capMode`,
   `hardCapMarginPct` and `capEnforcement`, a note of who would act that enforces nothing (#141). With it on, **a hard
