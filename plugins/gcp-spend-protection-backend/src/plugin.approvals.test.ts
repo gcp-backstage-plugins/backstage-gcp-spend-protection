@@ -252,6 +252,7 @@ describeWithPostgres('exception requests decided by FinOps', () => {
     await pending();
     const finops = await start(FINOPS);
     const [q] = await finops.queue();
+    await knex('spend_budget_sync').del();
     expect((await approve(finops, q)).status).toBe(200);
     expect(await finops.policy()).toMatchObject({ monthlyThreshold: 900 });
     expect((await knex('spend_budget_sync').first()).status).toBe('PENDING');
