@@ -1,0 +1,3 @@
+# A made-up GitLab token that a redaction test needs (not a credential): one line, two rules.
+8d60625a43ae654224a6c0e1dbf23d2ba1d7c3ed:plugins/gcp-spend-protection-backend/src/plugin.gitopsPreview.test.ts:generic-api-key:371
+8d60625a43ae654224a6c0e1dbf23d2ba1d7c3ed:plugins/gcp-spend-protection-backend/src/plugin.gitopsPreview.test.ts:gitlab-pat:371

@@ -3,6 +3,16 @@
  * would call a provider that stops something.
  */
 import {
+  CapGateRow,
+  CapGateStore,
+  CapSetting,
+  capInForceOn,
+  capSettingOf,
+  sameCap,
+  refusedRequest,
+  appliesNothing,
+} from '../store/CapGateStore';
+import {
   capInForce,
   HardCapStatus,
   hardCapStatus,
@@ -33,10 +43,7 @@ import {
 } from './nativeSpendCap';
 import type { NativeCap, NativeCapStore } from '../store/NativeCapStore';
 import { availableProvider, ProviderRegistry } from './providers';
-import {
-  WORKLOAD_STOP_PROVIDER,
-  workloadStopProblem,
-} from './workloadStop';
+import { WORKLOAD_STOP_PROVIDER, workloadStopProblem } from './workloadStop';
 
 export interface CapView {
   /** `lift_unconfirmed`: a lift was asked and its outcome is not known. */
@@ -54,11 +61,86 @@ export interface CapView {
   keptRunning?: number;
 }
 
+export interface CapChangeView {
+  /** `open_request`: the saved cap is in force, and an open request carries something else. */
+  state: 'waiting' | 'refused' | 'differs' | 'open_request';
+  /** The change request that carries the saved setting. */
+  changeRequestUrl?: string;
+  /** An open request that carries something else than saved, and what its merge would do. */
+  openRequest?: {
+    url: string;
+    carries: CapFigure;
+    onMerge: 'applies' | 'nothing';
+  };
+  detail?: string;
+  inForce: CapFigure;
+}
+
+type CapFigure = { capMode: 'SOFT' | 'HARD'; capAmount: number | null };
+
+const figureOf = (
+  saved: ProjectPolicy,
+  setting: CapSetting | null | undefined,
+): CapFigure => {
+  const policy = capInForceOn(saved, setting);
+  return { capMode: policy.capMode, capAmount: capAmountOf(policy) };
+};
+
+export const capChangeOf = (
+  row: CapGateRow | undefined,
+  saved: ProjectPolicy | undefined,
+): CapChangeView | undefined => {
+  if (!row || !saved) return undefined;
+  const { problem } = row;
+  const wanted = capSettingOf(saved);
+  const open = row.requests.filter(r => r.state === 'open');
+  const other = open.find(r => !sameCap(r.setting, wanted));
+  const openRequest = other && {
+    url: other.ref.url,
+    carries: figureOf(saved, other.setting),
+    onMerge: appliesNothing(other)
+      ? ('nothing' as const)
+      : ('applies' as const),
+  };
+  const inForce = figureOf(saved, row.inForce);
+  const extra = openRequest ? { openRequest } : {};
+  if (problem?.kind === 'differs') {
+    return {
+      state: 'differs',
+      ...(problem.url ? { changeRequestUrl: problem.url } : {}),
+      detail: problem.detail,
+      inForce,
+      ...extra,
+    };
+  }
+  if (!row.inForce) {
+    return openRequest && { state: 'open_request', openRequest, inForce };
+  }
+  const refused = refusedRequest(row.requests, wanted);
+  if (refused) {
+    return {
+      state: 'refused',
+      changeRequestUrl: refused.ref.url,
+      inForce,
+      ...extra,
+    };
+  }
+  const own = open.find(r => sameCap(r.setting, wanted));
+  return {
+    state: 'waiting',
+    ...(own ? { changeRequestUrl: own.ref.url } : {}),
+    inForce,
+    ...extra,
+  };
+};
+
 export interface ProjectCapView {
   /** Of a hard cap policy only. */
   hardCap?: HardCapStatus;
   /** The record in force, else this month's latest; null when there is none. */
   cap: CapView | null;
+  /** A saved hard cap that is not the one in force, or a budget file that differs (#96). */
+  capChange?: CapChangeView;
   /**
    * Why a hard cap saved now would never be applied: the inventory, which the job asks, gives the project no
    * environment or another one than the save uses. Absent when it would.
@@ -140,6 +222,8 @@ export function createEnforcementView(deps: {
   nativeRecords: Pick<NativeCapStore, 'list'>;
   logger: EnforcementDeps['logger'];
   caps: Pick<CapStore, 'list'>;
+  /** Present when a hard cap waits for the merge of the budget file (#96). */
+  capGate?: Pick<CapGateStore, 'list'>;
   /** Undefined without a configuration: nothing is enforced. */
   config: SpendProtectionConfig | undefined;
   providers: ProviderRegistry;
@@ -328,8 +412,19 @@ export function createEnforcementView(deps: {
         ...(isNative ? { standing: 'armed' as const } : {}),
       });
     },
-    async projects(policies, listed) {
+    async projects(saved, listed) {
       const projectIds = listed.map(p => p.projectId);
+      const gate = new Map(
+        (deps.capGate && projectIds.length
+          ? await deps.capGate.list(projectIds)
+          : []
+        ).map(r => [r.projectId, r]),
+      );
+      const savedById = new Map(saved.map(p => [p.projectId, p]));
+      // Shadow mode enforces and proposes nothing: it tells the saved cap.
+      const policies = deps.shadowMode
+        ? saved
+        : saved.map(p => capInForceOn(p, gate.get(p.projectId)?.inForce));
       const readProject = deps.readProjects();
       const environmentOf = async (projectId: string) =>
         (await readProject(projectId))?.environment;
@@ -408,6 +503,21 @@ export function createEnforcementView(deps: {
                   },
                 })
               : undefined;
+          const found = capChangeOf(gate.get(id), savedById.get(id));
+          // In shadow mode nothing is proposed: a wait without a request would never end.
+          const change =
+            deps.shadowMode &&
+            found?.state === 'waiting' &&
+            !found.changeRequestUrl &&
+            !found.openRequest
+              ? undefined
+              : found;
+          // Saved as a hard cap, and no cap in force until the merge.
+          const waits =
+            !hardCap &&
+            !!change &&
+            change.state !== 'open_request' &&
+            savedById.get(id)?.capMode === 'HARD';
           return [
             id,
             {
@@ -418,6 +528,18 @@ export function createEnforcementView(deps: {
                 hardCap,
               ),
               ...(hardCap ? { hardCap } : {}),
+              ...(waits
+                ? {
+                    hardCap: {
+                      enforced: false as const,
+                      reason:
+                        change.state === 'refused'
+                          ? ('merge_refused' as const)
+                          : ('waits_for_merge' as const),
+                    },
+                  }
+                : {}),
+              ...(change ? { capChange: change } : {}),
               ...(blockers.get(id) ? { hardCapBlocker: blockers.get(id) } : {}),
               cap: shown
                 ? {

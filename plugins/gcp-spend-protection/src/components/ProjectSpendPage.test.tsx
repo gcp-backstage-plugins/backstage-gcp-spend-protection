@@ -27,6 +27,8 @@ function renderPage(api: GcpSpendApi) {
 /** Picks an option of a library select. */
 function choose(label: string, option: string | RegExp) {
   // fireEvent: a whole pointer sequence on each step takes the filter test past Jest's five seconds.
+  // test: label is a literal of the test
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
   fireEvent.click(screen.getByRole('button', { name: new RegExp(label) }));
   fireEvent.click(screen.getByRole('option', { name: option }));
 }

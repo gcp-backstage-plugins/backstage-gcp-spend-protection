@@ -1,0 +1,8 @@
+# Semgrep scope (harness.yml › security). Replaces Semgrep's default ignore list, so it restates the useful defaults.
+# .harness/ is the vendored Belayline harness: scanned and fixed upstream, never edited here (harness-sync.sh owns it).
+.harness/
+node_modules/
+dist/
+dist-types/
+coverage/
+.yarn/

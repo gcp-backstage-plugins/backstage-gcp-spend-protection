@@ -68,7 +68,12 @@ export interface SpendProtectionConfig {
   /** The budget-sync job (Cloud Billing budgets in `api` mode, merge requests in `gitops` mode). */
   budgetSync: { scheduleCron: string };
   /** Where `gitops` mode writes one budget file per project, through gcp-core GitOps. */
-  gitops: { repository?: string; pathTemplate: string; baseBranch?: string };
+  gitops: {
+    repository?: string;
+    pathTemplate: string;
+    baseBranch?: string;
+    writeHardCap?: boolean;
+  };
   /** Who hears about exception requests: FinOps e-mails (lowercased), and an optional ITSM ticket. */
   notifications: { finopsRecipients: string[]; itsm: boolean };
   billingExport: {
@@ -326,6 +331,8 @@ const gitopsSchema = z.object({
     })
     .default('gcp-spend-budgets/{projectId}.json'),
   baseBranch: z.string().min(1).optional(),
+  /** Write the hard cap in the budget files (#96). Off: the adopter's copy of the schema may not know the fields. */
+  writeHardCap: bool(false).optional(),
 });
 
 const notificationsSchema = z.object({

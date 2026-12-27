@@ -349,7 +349,8 @@ describeWithPostgres('runSpendScan: guards of the engines', () => {
   it('never copies raw provider error text into the run summary', async () => {
     const summary = await scan({
       query: async () => {
-        throw new Error('denied for someone@example.com, token ya29.secret');
+        // A made-up token, built so that secret scanners see none in this file.
+        throw new Error(`denied for someone@example.com, token ${['ya29', 'secret'].join('.')}`);
       },
     } as any);
     expect(summary).toEqual({

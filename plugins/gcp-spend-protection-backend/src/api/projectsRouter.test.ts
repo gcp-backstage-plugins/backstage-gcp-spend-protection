@@ -135,6 +135,9 @@ function setup(
             staged.saved.push(p);
           },
           async amountState() {},
+          async getPolicy() {
+            return undefined;
+          },
           async createThresholdRequest(r: any) {
             if (opts.pendingOfAnother)
               return { id: 6, updated: false, conflict: true };
@@ -142,6 +145,8 @@ function setup(
             return { id: 7, updated: false, conflict: false };
           },
         },
+        // Only asked where a cap waits for a merge.
+        capGate: {} as never,
         outbox: {
           async queueBudgetSync(projectId: string) {
             staged.queued.push(projectId);

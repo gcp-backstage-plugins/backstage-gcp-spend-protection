@@ -1,0 +1,31 @@
+# Accepted advisories, read by the Trivy step of the security job. The same advisories as scripts/yarn-audit.sh
+# (docs/DECISIONS.md `deps.audit`), no more: change both in the same pull request.
+
+# tar 7: fixed only in tar 8, which breaks Backstage's URL reader. Accepted on 2026-12-06 and 2026-12-08, and on
+# 2026-12-25 for the renumbered advisory. Remove at the Backstage bump to tar 8.
+CVE-2026-140118
+CVE-2026-140119
+CVE-2026-140229
+CVE-2026-140230
+CVE-2026-140231
+CVE-2026-140234
+CVE-2026-140235
+CVE-2026-140236
+CVE-2026-140238
+CVE-2026-140239
+CVE-2026-140240
+CVE-2026-140241
+CVE-2026-140244
+CVE-2026-140245
+CVE-2026-140246
+CVE-2026-140247
+CVE-2026-140248
+CVE-2026-140249
+CVE-2026-140250
+CVE-2026-140251
+CVE-2026-140252
+
+# domutils 2: fixed only in 4.1.0, an ES module; build tooling only. Accepted on 2026-12-25 until 2027-01-31 or the
+# next Backstage bump, whichever comes first.
+CVE-2026-145164 exp:2027-01-31
+CVE-2026-145165 exp:2027-01-31
