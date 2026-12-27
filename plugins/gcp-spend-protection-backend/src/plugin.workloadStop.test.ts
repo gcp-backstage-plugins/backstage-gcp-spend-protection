@@ -1309,22 +1309,54 @@ describeWithPostgres('reversible workload stop of the started plugin', () => {
         mails.length = 0;
         google.fail(operation, { code, resource: name, times: 1000 });
         await t.lift();
-        await again(3);
-        // Comes and goes: said once all the same.
-        google.fail(operation, { code, resource: name, times: 0 });
-        google.slow.start = true;
-        await again(1);
-        google.slow.start = false;
-        google.fail(operation, { code, resource: name, times: 1000 });
-        await again(3);
+        await again(6);
         const { cap } = await t.view();
-        if (cap.status !== 'lifted') {
-          expect(cap.note).toMatch(line);
-          expect(cap.note).toContain('a higher one saved or merged since');
-        }
+        // Still off: a VM whose start alone is refused is named by its own line.
+        expect(cap).toMatchObject({
+          status: 'lift_unconfirmed',
+          note: expect.stringMatching(line),
+        });
+        expect(cap.note).toContain('a higher one saved or merged since');
         expect(told()).toHaveLength(1);
+        // Back to normal: it is restored, and named no more.
+        // Nothing fails any more (the failure asked names no resource).
+        google.fail(operation, { resource: 'nothing' });
+        // Without a held machine the job stops asking after five failures: asked by hand.
+        await t.lift();
+        await again(3);
+        expect((await t.view()).cap.note ?? '').not.toMatch(line);
       },
     );
+
+    it('says once a refusal that comes and goes', async () => {
+      const { lift, follow, google } = await two();
+      refuseWeb(google);
+      await lift();
+      mails.length = 0;
+      for (let i = 0; i < 3; i += 1) {
+        refuseReads(google, 'FORBIDDEN', 1000);
+        await follow();
+        // Read again, its next start not due yet.
+        google.fail('instances.get', { resource: 'nothing' });
+        await follow();
+      }
+      expect(about(/web stays off, the plugin/)).toHaveLength(1);
+    });
+
+    it('names a resource saved by a newer version', async () => {
+      const google = createSimulatedWorkloadApi();
+      google.addService(PROJECT, 'api');
+      const t = await start(google);
+      await t.save();
+      await t.run();
+      await knex('spend_workload_stops').update({
+        before_json: JSON.stringify({ v: 2 }),
+      });
+      await t.lift();
+      expect((await t.view()).cap.note).toContain(
+        'api stays off, the plugin cannot read or restore it (saved by a newer version',
+      );
+    });
 
     it('covers the cap as it was when the lift was asked, not one raised during the hold', async () => {
       const google = createSimulatedWorkloadApi();
