@@ -74,6 +74,8 @@ export interface RequestAccess {
 
 export interface ProjectsRouterDeps {
   logger: LoggerService;
+  /** Wraps each request, so that what is costly to read is read once in it. */
+  perRequest?: express.RequestHandler;
   now: () => Date;
   /** `gcpSpendProtection.currency`: set on a project's first policy (amounts are never converted). */
   currency?: string;
@@ -487,6 +489,8 @@ class ResolverUnavailable extends Error {}
 export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
   const router = Router();
   router.use(express.json({ limit: '64kb' }));
+  // After the body parser: the context would be lost across the events of the body's stream.
+  if (deps.perRequest) router.use(deps.perRequest);
 
   /** The projects whose alert addresses the caller may read: those whose policy they may save (as PUT decides). */
   async function addressReader(req: express.Request, isAdmin: boolean) {

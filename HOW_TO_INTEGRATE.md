@@ -601,7 +601,8 @@ force stays until it is lifted. The states are in
 environment is `hard_admin_only`, or cannot be read, only `gcp.spend.admin.manage` lifts.** On the page, a project a
 cap holds has a card at the top, and its row says so and leads there. Someone who may not lift is told who can. The
 card follows the lift by itself and says how it ended; when no answer comes (a proxy time-out), it says "being
-checked", not that the lift failed. FinOps gets **Release: restored by hand** once a lift does not end.
+checked", not that the lift failed. It reads again every 15
+seconds, after five minutes every 5 minutes, and not while the tab is hidden. FinOps gets **Release: restored by hand** once a lift does not end.
 The provider receives the state it returned when it capped. **Until the provider answers `lifted`, the page
 says `lift not confirmed`, not `capped`**, and the job asks again with the same `capId`, up to 5 times. Such a cap holds
 back the next one: each run that would cap logs it, the page says it, and `finopsRecipients` are mailed once a month;

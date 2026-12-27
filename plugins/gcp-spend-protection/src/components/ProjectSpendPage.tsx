@@ -81,8 +81,15 @@ const PROJECT_COLUMNS = [
   'Budget',
 ];
 
-/** While an answer or the end of a lift is awaited. */
+/**
+ * While an answer or the end of a lift is awaited: often for five minutes, then seldom, since a machine that cannot be
+ * started is waited for during days.
+ */
 const WATCH_EVERY_MS = 15_000;
+const WATCH_OFTEN_READS = 20;
+const WATCH_SELDOM_MS = 300_000;
+/** From this many cards on, each is folded and the list of them scrolls: the projects stay within reach. */
+const FOLD_FROM = 4;
 
 const liftCardId = (projectId: string) => `gcp-spend-lift-${projectId}`;
 
@@ -114,6 +121,11 @@ export function ProjectSpendPage() {
   // The projects whose lift waits for an answer, and a count of the reads made for them.
   const [watched, setWatched] = useState<ReadonlySet<string>>(new Set());
   const [reads, setReads] = useState(0);
+  const [visible, setVisible] = useState(
+    () => document.visibilityState !== 'hidden',
+  );
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
+  const [goTo, setGoTo] = useState<{ projectId: string }>();
   // Seen stopped since the page opened: the end of its lift is told here, not only to whoever asked.
   const stopped = useRef(new Set<string>());
 
@@ -170,17 +182,40 @@ export function ProjectSpendPage() {
       state.data.projects.some(
         p => p.lift && p.cap?.status === 'lift_unconfirmed',
       ));
+  // Nothing is read for a tab nobody looks at; it reads at once when it is looked at again.
+  const watchingNow = useRef(watching);
+  watchingNow.current = watching;
   useEffect(() => {
-    if (!watching) return undefined;
+    const seen = () => {
+      const now = document.visibilityState !== 'hidden';
+      setVisible(now);
+      if (now && watchingNow.current) {
+        setReads(0);
+        follow();
+      }
+    };
+    document.addEventListener('visibilitychange', seen);
+    return () => document.removeEventListener('visibilitychange', seen);
+  }, [follow]);
+
+  useEffect(() => {
+    if (!watching || !visible) return undefined;
     // One read at a time: the next is set once this one has ended.
     const timer = setTimeout(
       () => follow().finally(() => setReads(n => n + 1)),
-      WATCH_EVERY_MS,
+      reads < WATCH_OFTEN_READS ? WATCH_EVERY_MS : WATCH_SELDOM_MS,
     );
     return () => clearTimeout(timer);
-  }, [watching, reads, follow]);
+  }, [watching, visible, reads, follow]);
+
+  // After the render that opened the card.
+  useEffect(() => {
+    if (goTo) goToLift(goTo.projectId);
+  }, [goTo]);
 
   const watch = useCallback((projectId: string, on: boolean) => {
+    // Someone just asked: often again.
+    if (on) setReads(0);
     setWatched(before => {
       if (before.has(projectId) === on) return before;
       const next = new Set(before);
@@ -242,6 +277,14 @@ export function ProjectSpendPage() {
   const shown = filterProjects(projects, filters);
   for (const p of projects) if (p.lift) stopped.current.add(p.projectId);
   const liftCards = projects.filter(p => stopped.current.has(p.projectId));
+  const folded = liftCards.length >= FOLD_FROM;
+  const toggle = (projectId: string, open: boolean) =>
+    setOpened(before => {
+      const next = new Set(before);
+      if (open) next.add(projectId);
+      else next.delete(projectId);
+      return next;
+    });
   const editingProject = projects.find(p => p.projectId === editing);
   const select = (
     label: string,
@@ -274,7 +317,13 @@ export function ProjectSpendPage() {
             Project spend
           </Text>
           <ShadowModeBadge shadowMode={settings.shadowMode} />
-          <Button variant="secondary" onPress={() => load('quiet')}>
+          <Button
+            variant="secondary"
+            onPress={() => {
+              setReads(0);
+              load('quiet');
+            }}
+          >
             Refresh
           </Button>
         </Flex>
@@ -297,30 +346,73 @@ export function ProjectSpendPage() {
               >
                 Hard caps
               </Text>
-              {liftCards.map(p => (
-                <Box
-                  key={p.projectId}
-                  id={liftCardId(p.projectId)}
-                  p="3"
-                  style={{
-                    border: '1px solid var(--bui-border-2)',
-                    borderRadius: 'var(--bui-radius-3)',
-                    maxWidth: '48rem',
-                  }}
-                >
-                  <Flex direction="column" gap="2">
-                    <Text as="h3" weight="bold" tabIndex={-1}>
-                      {p.displayName}
-                    </Text>
-                    <ProjectLift
-                      project={p}
-                      settings={settings}
-                      onRefresh={follow}
-                      onWatch={watch}
-                    />
-                  </Flex>
-                </Box>
-              ))}
+              <Box
+                as="ul"
+                m="0"
+                p="0"
+                style={{
+                  listStyle: 'none',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 'var(--bui-space-3)',
+                  maxWidth: '48rem',
+                  ...(folded ? { maxHeight: '60vh', overflowY: 'auto' } : {}),
+                }}
+              >
+                {liftCards.map(p => {
+                  const open = !folded || opened.has(p.projectId);
+                  return (
+                    <Box
+                      as="li"
+                      key={p.projectId}
+                      id={liftCardId(p.projectId)}
+                      p={folded ? '2' : '3'}
+                      style={{
+                        border: '1px solid var(--bui-border-2)',
+                        borderRadius: 'var(--bui-radius-3)',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Flex direction="column" gap="2">
+                        <Flex
+                          gap="2"
+                          align="center"
+                          style={{ flexWrap: 'wrap' }}
+                        >
+                          <Text as="h3" weight="bold" tabIndex={-1}>
+                            {p.displayName}
+                          </Text>
+                          {folded && (
+                            <>
+                              <Text variant="body-small">{liftState(p)}</Text>
+                              <Button
+                                variant="secondary"
+                                aria-expanded={open}
+                                aria-label={`${
+                                  open ? 'Hide' : 'Show'
+                                } the cap of ${p.displayName}`}
+                                onPress={() => toggle(p.projectId, !open)}
+                              >
+                                {open ? 'Hide' : 'Show'}
+                              </Button>
+                            </>
+                          )}
+                        </Flex>
+                        {/* Folded, not removed: what was typed or answered stays. */}
+                        <div hidden={!open}>
+                          <ProjectLift
+                            project={p}
+                            settings={settings}
+                            stale={stale}
+                            onRefresh={follow}
+                            onWatch={watch}
+                          />
+                        </div>
+                      </Flex>
+                    </Box>
+                  );
+                })}
+              </Box>
             </Flex>
           </section>
         )}
@@ -388,6 +480,10 @@ export function ProjectSpendPage() {
                       project={p}
                       settings={settings}
                       onConfigure={() => setEditing(p.projectId)}
+                      onGoToLift={() => {
+                        toggle(p.projectId, true);
+                        setGoTo({ projectId: p.projectId });
+                      }}
                     />
                   ))}
                 </TableBody>
@@ -415,9 +511,16 @@ export function ProjectSpendPage() {
   );
 }
 
+/** The state of a folded card, in a few words. */
+function liftState(p: ProjectSpend): string {
+  if (p.lift) return capState(p) ?? 'capped';
+  return p.cap?.status === 'lifted' ? 'lifted' : 'no cap holds it';
+}
+
 function ProjectLift(props: {
   project: ProjectSpend;
   settings: SpendSettings;
+  stale: boolean;
   onRefresh: () => Promise<void>;
   onWatch: (projectId: string, watching: boolean) => void;
 }) {
@@ -441,6 +544,7 @@ function ProjectRow(props: {
   project: ProjectSpend;
   settings: SpendSettings;
   onConfigure: () => void;
+  onGoToLift: () => void;
 }) {
   const { project: p, settings } = props;
   const currency = p.policy?.currency ?? settings.currency;
@@ -472,7 +576,7 @@ function ProjectRow(props: {
               )}
               <Button
                 variant="secondary"
-                onPress={() => goToLift(p.projectId)}
+                onPress={props.onGoToLift}
                 aria-label={`${p.lift.allowed ? 'Lift' : 'See'} the cap of ${
                   p.displayName
                 }`}

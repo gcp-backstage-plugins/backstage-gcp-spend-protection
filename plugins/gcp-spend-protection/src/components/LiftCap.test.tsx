@@ -326,4 +326,29 @@ describe('LiftCap (#149)', () => {
     expect(page()).toMatch(/No cap holds this project\./);
     expect(page()).not.toMatch(/lifted/);
   });
+
+  describe('a request that never reached the backend', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    it('says after a while to ask again, and stops watching', async () => {
+      const user = userEvent.setup({
+        advanceTimers: jest.advanceTimersByTime,
+      });
+      const { onWatch } = show(capped(), failing(new TypeError('offline')));
+      await user.type(reason(), 'over');
+      await user.click(button());
+      await act(() => jest.advanceTimersByTimeAsync(10));
+      expect(page()).toMatch(/Being checked/);
+      await act(() => jest.advanceTimersByTimeAsync(119_000));
+      expect(page()).toMatch(/Being checked/);
+      await act(() => jest.advanceTimersByTimeAsync(2_000));
+      expect(page()).not.toMatch(/Being checked/);
+      expect(page()).toMatch(
+        /still reads as in force, with no lift asked: the request may never have arrived\. Ask again\./,
+      );
+      expect(onWatch).toHaveBeenLastCalledWith(false);
+      expect(button()).toBeEnabled();
+    });
+  });
 });

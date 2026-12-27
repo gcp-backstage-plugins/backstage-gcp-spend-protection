@@ -612,8 +612,7 @@ describe('ProjectSpendPage and a hard cap that stopped something (#149)', () => 
   const running = () => project({ cap: { status: 'lifted' } });
   const listing = (read: () => ReturnType<typeof project>[]) =>
     jest.fn(async () => ({ periodKey: '2026-12', projects: read() }));
-  const section = () =>
-    screen.getByRole('region', { name: 'Hard caps' });
+  const section = () => screen.getByRole('region', { name: 'Hard caps' });
   const row = () => screen.getByRole('row', { name: /Demo A/ });
   const ask = async () => {
     await userEvent.type(
@@ -760,6 +759,49 @@ describe('ProjectSpendPage and a hard cap that stopped something (#149)', () => 
       expect(listProjects).toHaveBeenCalledTimes(1);
     });
 
+    const hidden = (is: boolean) =>
+      act(async () => {
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true,
+          get: () => (is ? 'hidden' : 'visible'),
+        });
+        document.dispatchEvent(new Event('visibilitychange'));
+        await jest.advanceTimersByTimeAsync(0);
+      });
+    const underWay = () => [
+      stopped({ cap: { status: 'lift_unconfirmed' as const } }),
+    ];
+
+    it('does not read in a hidden tab, and reads at once when it is shown', async () => {
+      const listProjects = listing(underWay);
+      renderPage(fakeApi({ listProjects }));
+      await pass(1);
+      await hidden(true);
+      await pass(3600);
+      expect(listProjects).toHaveBeenCalledTimes(1);
+      await hidden(false);
+      expect(listProjects).toHaveBeenCalledTimes(2);
+      await pass(15);
+      expect(listProjects).toHaveBeenCalledTimes(3);
+    });
+
+    it('reads less often after five minutes, and often again on Refresh', async () => {
+      const listProjects = listing(underWay);
+      renderPage(fakeApi({ listProjects }));
+      await pass(1);
+      for (let i = 0; i < 20; i++) await pass(15);
+      expect(listProjects).toHaveBeenCalledTimes(21);
+      for (let i = 0; i < 19; i++) await pass(15);
+      expect(listProjects).toHaveBeenCalledTimes(21);
+      await pass(15);
+      expect(listProjects).toHaveBeenCalledTimes(22);
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      await pass(1);
+      expect(listProjects).toHaveBeenCalledTimes(23);
+      await pass(15);
+      expect(listProjects).toHaveBeenCalledTimes(24);
+    });
+
     it('keeps the page when a read fails, says it may be old, and goes on', async () => {
       let down = false;
       renderPage(
@@ -780,6 +822,76 @@ describe('ProjectSpendPage and a hard cap that stopped something (#149)', () => 
       down = false;
       await pass(15);
       expect(screen.queryByRole('alert')).toBeNull();
+    });
+  });
+
+  describe('the focus at the end of a lift', () => {
+    const run = async () => {
+      let now = stopped();
+      renderPage(
+        fakeApi({
+          listProjects: listing(() => [now]),
+          liftCap: jest.fn(async () => {
+            now = running();
+            return { cap: { status: 'lifted' as const } };
+          }),
+        }),
+      );
+      await screen.findByRole('row', { name: /Demo A/ });
+    };
+
+    it('goes to what was said, when the button that had it is gone', async () => {
+      await run();
+      await ask();
+      const end = await within(section()).findByText('The cap is lifted.');
+      await waitFor(() => expect(document.activeElement).toContainElement(end));
+      expect(document.activeElement).not.toBe(document.body);
+    });
+  });
+
+  describe('many stopped projects', () => {
+    const many = (n: number) => () =>
+      Array.from({ length: n }, (_, i) =>
+        stopped({ projectId: `p-${i}`, displayName: `Demo ${i}` }),
+      );
+    const forms = () =>
+      within(section()).queryAllByRole('textbox', { name: /Why lift it/ });
+
+    it('shows each form up to three', async () => {
+      renderPage(fakeApi({ listProjects: listing(many(3)) }));
+      await screen.findByRole('grid');
+      expect(forms()).toHaveLength(3);
+    });
+
+    it('folds them from four on, in a box of bounded height, and opens the one asked for', async () => {
+      renderPage(fakeApi({ listProjects: listing(many(40)) }));
+      await screen.findByRole('grid');
+      expect(forms()).toHaveLength(0);
+      const box = within(section()).getByRole('list');
+      expect(box.style.maxHeight).toBe('60vh');
+      expect(box.style.overflowY).toBe('auto');
+      const toggle = within(section()).getByRole('button', {
+        name: 'Show the cap of Demo 7',
+      });
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await userEvent.click(toggle);
+      expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      expect(forms()).toHaveLength(1);
+      await userEvent.type(forms()[0], 'kept');
+      await userEvent.click(toggle);
+      expect(forms()).toHaveLength(0);
+      await userEvent.click(toggle);
+      expect(forms()[0]).toHaveValue('kept');
+    });
+
+    it('opens it from its row and puts the focus on the reason', async () => {
+      renderPage(fakeApi({ listProjects: listing(many(4)) }));
+      await screen.findByRole('grid');
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Lift the cap of Demo 2' }),
+      );
+      await waitFor(() => expect(forms()[0]).toHaveFocus());
+      expect(forms()).toHaveLength(1);
     });
   });
 });
