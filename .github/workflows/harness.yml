@@ -108,7 +108,7 @@ jobs:
     if: (github.event_name == 'pull_request' && !contains(fromJSON('["edited", "labeled", "unlabeled", "closed"]'), github.event.action)) || (github.event_name == 'schedule' && github.event.schedule == '47 5 * * 1')
     permissions:
       contents: read
-    uses: francoisgn/belayline-agentic-harness/.github/workflows/security.yml@864d136450bd4f55e46affbe344cf9657adad4ad # v0.10.1
+    uses: francoisgn/belayline-agentic-harness/.github/workflows/security.yml@9bc8ff167995b7e5086df08fa1031bd514bb3bec # v1.0.0
     with:
       semgrep-configs: "p/default p/secrets p/github-actions p/typescript"
       trivy-ignorefile: .trivyignore   # the accepted advisories of scripts/yarn-audit.sh
