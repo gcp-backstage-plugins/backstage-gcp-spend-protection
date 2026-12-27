@@ -102,11 +102,11 @@ describeWithPostgres('the merge of a budget file', () => {
   const forge = () => {
     const states = new Map<string, 'open' | 'merged' | 'closed'>();
     const read: string[] = [];
-    let file: string | undefined;
+    let held: string | undefined;
     let time = Date.parse('2026-12-01T00:00:00Z');
     const m = createCapMerge({
       knex,
-      readFile: async () => file,
+      readFile: async () => held,
       stateOf: async r => {
         read.push(r.id);
         return states.get(r.id) ?? 'open';
@@ -121,7 +121,7 @@ describeWithPostgres('the merge of a budget file', () => {
       states,
       read,
       set(content: string) {
-        file = content;
+        held = content;
       },
       later(hours: number) {
         time += hours * 3_600_000;
