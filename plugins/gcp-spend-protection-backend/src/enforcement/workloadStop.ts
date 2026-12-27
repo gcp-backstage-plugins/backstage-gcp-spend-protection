@@ -583,8 +583,6 @@ export function createWorkloadStopProvider(
       await records.askLift(capId, projectId, deps.now());
       const began = deps.now().getTime();
       const errors: string[] = [];
-      /** Held machines that Google refuses to let the plugin look at. */
-      const blind: string[] = [];
       /** Still under way at Google. */
       const waiting: string[] = [];
       const restored: string[] = [];
@@ -592,11 +590,15 @@ export function createWorkloadStopProvider(
       let nextStart: number | undefined;
       let remaining = 0;
       const leave = async (row: WorkloadStop, why: string) => {
-        await save(row, { state: 'left', startError: null });
+        await save(row, {
+          state: 'left',
+          startError: null,
+          restoreError: null,
+        });
         left.push(`${short(row.resource)}: left as it is, ${why}`);
       };
       const back = async (row: WorkloadStop) => {
-        await save(row, { state: 'restored' });
+        await save(row, { state: 'restored', restoreError: null });
         restored.push(short(row.resource));
       };
       const notBefore = (at: Date) => {
@@ -772,7 +774,9 @@ export function createWorkloadStopProvider(
           continue;
         }
         if (row.before.v !== 1) {
-          errors.push(`${name}: saved by a newer version, restore it by hand`);
+          const why = 'saved by a newer version, restore it by hand';
+          errors.push(`${name}: ${why}`);
+          await save(row, { restoreError: why });
           continue;
         }
         try {
@@ -781,15 +785,13 @@ export function createWorkloadStopProvider(
         } catch (e) {
           if (isMissing(e)) await leave(row, 'it no longer exists');
           else {
-            errors.push(`${name}: ${errorSummary(e)}`);
-            // A refusal lasts until somebody changes a permission: said on the page.
-            if (row.startError && refused(e)) {
-              blind.push(
-                `${name}: the plugin can no longer look at it (${errorSummary(
-                  e,
-                )}). Give it back the permission to read it, or have FinOps release the cap.`,
-              );
-            }
+            const why = errorSummary(e);
+            errors.push(`${name}: ${why}`);
+            // Read again: a start may have recorded something in this pass.
+            const now = (await records.list(capId)).find(
+              r => r.resource === row.resource,
+            );
+            await save(now ?? row, { restoreError: why });
           }
         }
       }
@@ -822,6 +824,20 @@ export function createWorkloadStopProvider(
       const unproven = off
         .filter(r => !r.startFailedSince)
         .map(r => `${short(r.resource)} stays off: ${UNPROVEN}.`);
+      // Whatever the kind and the reason, a resource still stopped is named until it is restored or left.
+      const unrestored = after
+        .filter(
+          r =>
+            r.restoreError && (r.state === 'stopped' || r.state === 'planned'),
+        )
+        .map(
+          r =>
+            `${short(
+              r.resource,
+            )} stays off, the plugin cannot read or restore it (${
+              r.restoreError
+            }).`,
+        );
       // What to do comes first: a long list is cut at its end.
       const needs = [
         ...(off.length
@@ -839,11 +855,21 @@ export function createWorkloadStopProvider(
               'The plugin asks again, at most every 6 hours, for 7 days after the first failure.',
             ]
           : []),
-        ...blind,
+        ...(unrestored.length
+          ? [
+              'Give the plugin back the permission to read and change what it cannot restore, or restore it by hand, or have FinOps release the cap.',
+            ]
+          : []),
+        ...unrestored,
         ...unproven,
         ...down,
         ...abandoned,
       ];
+      if (needs.length) {
+        needs.push(
+          'The lift covers the cap as it was when it was asked: a higher one saved or merged since applies once every resource is settled.',
+        );
+      }
       const actions = [
         ...(restored.length ? [`running again: ${named(restored)}`] : []),
         ...left,

@@ -1860,6 +1860,7 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
   it.each([
     ['no lift of it was asked', { lift_requested_at: null }],
     ['it is lifted', { status: 'lifted', lifted_at: new Date('2026-01-20') }],
+    ['the lift under way is of another provider', { provider: 'custom-test' }],
   ])('arms them when %s', async (_n, over) => {
     const t = await start();
     await t.save();
@@ -1882,6 +1883,11 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
       lift_requested_at: new Date(),
       ...over,
     });
+    // By the restore of amounts as by the job.
+    await t.restore();
+    expect([...t.google.budgets.values()]).not.toEqual([]);
+    for (const table of ['spend_native_caps']) await knex(table).del();
+    t.google.budgets.clear();
     await t.run();
     expect([...t.google.budgets.values()]).not.toEqual([]);
   });

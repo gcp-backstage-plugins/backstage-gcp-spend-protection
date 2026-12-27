@@ -605,7 +605,9 @@ back the next one: each run that would cap logs it, the page says it, and `finop
 they are also mailed after the fifth failed lift, whatever the spend.
 Check the project, then lift again or release. Once a lift is asked, no `enforce` is sent again
 for that cap, even when the lift fails. A lift holds, for the month of the cap and the month it is made in, until the
-cap amount is raised. A cap the plugin really applied is lifted even if it has gone back to shadow mode since. Asking
+cap amount is raised above what it was when the lift was asked: one raised or merged while the lift was still under way
+applies once it is settled. A workload stop names, on the page and by mail, every VM and Cloud Run service it has not
+restored, whatever the reason (start failed, refused, not readable), until it is restored or left. A cap the plugin really applied is lifted even if it has gone back to shadow mode since. Asking
 again asks the provider again, and changes no hold when nothing is in force. A provider that stops the project after its deadline is recorded as capped again: lift
 again. When the provider cannot be called any more, restore the project by hand, then send `{"release": true}`
 (`gcp.spend.admin.manage`).

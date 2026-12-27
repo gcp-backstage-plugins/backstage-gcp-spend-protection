@@ -115,7 +115,7 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   when the plugin has gone back to shadow mode since: shadow mode must not keep a project stopped. Source: Agent proposal
   from #23, 2026-12-25. Status: proposed.
 - 2026-12-25 · `enforcement.after-lift` · A lift holds, for the month of the cap and the month it is made in, until the
-  cap amount (threshold × (1 + margin)) is raised above what it was at the lift; once a lift is asked, no `enforce` is
+  cap amount (threshold × (1 + margin)) is raised above what it was when the lift was asked; once a lift is asked, no `enforce` is
   sent again for that cap; no cap is lifted automatically at a month change. Source: Agent proposal from #23,
   2026-12-25. Status: proposed.
 - 2026-12-25 · `enforcement.limits` · Defaults: the billing export a cap is decided on holds a row exported within 24

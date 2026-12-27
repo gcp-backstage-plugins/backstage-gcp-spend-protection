@@ -1150,6 +1150,12 @@ async function liftOne(
   const repeat = auditActor === ACTOR && !!cap.error && !!cap.liftRequestedAt;
   const asked: Cap = {
     ...cap,
+    // A lift covers the cap as it was when it was asked, never one raised while it was under way.
+    heldUpTo: Math.max(
+      cap.heldUpTo ?? 0,
+      cap.capAmount,
+      cap.liftRequestedAt ? 0 : amountNow ?? 0,
+    ),
     liftRequestedAt: cap.liftRequestedAt ?? deps.now(),
     liftRequestedBy: actor,
     liftAttempts: (cap.liftAttempts ?? 0) + 1,
@@ -1307,7 +1313,6 @@ async function liftOne(
         updatedAt: now,
         liftedAt: now,
         liftedBy: actor,
-        heldUpTo: Math.max(cap.heldUpTo ?? 0, cap.capAmount, amountNow ?? 0),
       }
     : { ...asked, error: null, updatedAt: now };
   if (report) lifted.liftNote = report;
