@@ -42,7 +42,7 @@ lifted, arms Google spend caps per service, or stops some VMs and Cloud Run serv
 come from GitHub (nothing is on npm yet), pinned to one commit, the one recommended today:
 
 ```text
-c0fa991e44c2872c506049797f99db8b8017cf04
+2e22c22b304551c3bfdc04769b6a56df0bdfd25f
 ```
 
 It is the `<sha>` of [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github); the whole playbook is
@@ -61,16 +61,27 @@ A hard cap is not a hard limit on the bill:
 - **It may not apply when you save it**: with `gitops.writeHardCap`, it waits for the merge of the budget file
   (the table "When a saved cap takes effect" in the [playbook](HOW_TO_INTEGRATE.md)).
 
-- **Nothing is enforced by default**: the plugin starts in shadow mode, with the `dry-run` provider.
+- **Nothing is enforced by default**: the plugin starts in shadow mode, and its default provider, Google spend caps,
+  does nothing until you name the services and who may be capped.
 - **The workload stop leaves a lot running.** It stops Compute Engine VMs and Cloud Run services only, and leaves up
   most VMs with a public address (a temporary one would be lost), managed instance groups (GKE nodes included), Spot
   VMs, VMs with a local SSD, and [more](HOW_TO_INTEGRATE.md#stopping-workloads-reversible-workload-stop). Disks are
   still billed.
+- **A workload stop that could not restore everything blocks the next cap** of the project, Google spend caps included,
+  until somebody starts what is left or FinOps releases it.
 - **A Google spend cap counts per service**, each listed one up to the whole amount: the project total is not capped and
   can go well past it ([Google spend caps](HOW_TO_INTEGRATE.md#google-spend-caps-gcp-native-spend-cap)).
 
 ## What's new
 
+- **2026-12-28**: **Ask to lift again** tries at once what was waiting for a later try
+  ([#157](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/157)).
+- **2026-12-28**: FinOps approves or rejects exception requests on the page, with another amount or a last day if need
+  be ([#155](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/155)).
+- **2026-12-27**: **Lift the cap** on the page, and **Release** for FinOps when a lift does not end
+  ([#151](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/151)).
+- **2026-12-27**: after a workload stop that could not restore everything, no new cap until it is settled; read before
+  you upgrade ([#150](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/150)).
 - **2026-12-27**: the budget file can carry the hard cap, off until you set `gitops.writeHardCap`; with it on, **a hard
   cap waits for the merge** of its change request (a lift does not)
   ([#141](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/141)).
@@ -79,13 +90,6 @@ A hard cap is not a hard limit on the bill:
 - **2026-12-26**: a hard cap can stop some VMs and Cloud Run services and restore them, on the projects you allow;
   [most VMs with a public address stay up](#what-a-cap-does-not-do)
   ([#129](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/129)).
-- **2026-12-26**: in `gitops` mode, a shadow run tests the token and the budget file with reads only
-  ([#137](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/137)).
-- **2026-12-25**: hard caps through your webhook, or Google spend caps per service
-  ([#122](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/122),
-  [#128](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/128)).
-- **2026-12-25**: a hand-made budget gets the plugin's next to it, and an amount changed in Google is kept and shown
-  ([#127](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/127)).
 
 All changes and what to do when you upgrade: [CHANGELOG.md](CHANGELOG.md).
 
@@ -94,19 +98,20 @@ All changes and what to do when you upgrade: [CHANGELOG.md](CHANGELOG.md).
 | Today | With the plugin |
 |---|---|
 | A budget email after the money is spent | A pacing alert when spend runs ahead of the month, a growth alert within hours of an explosion |
-| A ticket to FinOps to change a project budget | Self-service within per-environment ceilings; above them, an exception request with justification |
+| A ticket to FinOps to change a project budget | Self-service within per-environment ceilings; above them, an exception request with justification, that FinOps approves or rejects on the page |
 | Pub/Sub budget messages several times a day, each one an email | One open alert per project and signal (per crossed threshold for a budget); a repeat is counted on it, and a new one opens only after it resolved (new month, or a quiet period). Shown on the page, not mailed |
 | "Hard caps" that unlink billing and can destroy resources | Reversible caps only, opt-in per environment, with margin, audit and a lift action, through Google spend caps (per service), a workload stop, a webhook or a provider module |
 
-![The /gcp-spend page in shadow mode, synthetic data: three projects with month-to-date spend, threshold or environment default, % of threshold, pacing (one WARNING with an open alert), cap mode, 30-day sparkline, top 3 services and budget sync state (a change request awaiting merge, a newer amount waiting for it with its reason, a shadow sync), then the user's pending exception request](docs/assets/gcp-spend-page.png)
+![The /gcp-spend page in shadow mode, synthetic data: a card for a hard cap in force with the reason to give and a Lift the cap button, one exception request to decide with Approve and Reject, then six projects with month-to-date spend, threshold or environment default, share used, pacing, cap, 30-day line and budget state](docs/assets/gcp-spend-page.png)
 
-The same facts as text, per row of the `/gcp-spend` page (synthetic data, shadow mode):
+The same facts as text (synthetic data, shadow mode, seen by FinOps):
 
-- three projects, each with month-to-date spend, its threshold (or the environment default) and the percentage of it;
-- pacing: one project in WARNING, with an open alert;
-- cap mode and a 30-day sparkline, plus the top 3 services;
-- budget sync state: a change request awaiting merge, a newer amount waiting behind it with its reason, a shadow sync;
-- below the table, the user's pending exception request.
+- at the top, a card for the project a hard cap holds: the reason to give, and **Lift the cap**;
+- the requests to decide: who asks what, what applies now, the spend so far, where the project would stop, why, and
+  **Approve** or **Reject**;
+- a row for each project, with its month-to-date spend, threshold (or the environment default), share used, pacing, cap, the last
+  30 days and the budget state; the capped project says so and leads to its card;
+- below the table, the user's own requests.
 
 ## How it works
 
@@ -114,7 +119,7 @@ What a project owner sees, and what a budget change goes through:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/functional-dark.svg">
-  <img src="docs/diagrams/functional.svg" width="100%" alt="How it works for a project owner: the spend-scan job reads the billing export and the push endpoint receives budget notifications; both store alerts, shown on the /gcp-spend page. A threshold change passes the environment's guardrails, then is refused, saved and mirrored to a Cloud Billing budget, or becomes an exception request sent to FinOps">
+  <img src="docs/diagrams/functional.svg" width="100%" alt="How it works for a project owner: the spend-scan job reads the billing export and the push endpoint receives budget notifications; both store alerts, shown on the /gcp-spend page. A threshold change passes the environment's guardrails, then is refused, saved and mirrored to a Cloud Billing budget, or becomes an exception request sent to FinOps, who approves or rejects it on the page">
 </picture>
 
 - **Watch.** The `spend-scan` job reads the billing export in BigQuery on a schedule, and compares the spend with the
@@ -123,21 +128,23 @@ What a project owner sees, and what a budget change goes through:
   are switched on in the configuration.
 - **See.** Costs and alerts are kept in PostgreSQL; a repeated signal adds to its open alert instead of opening another.
   The `/gcp-spend` page shows the projects the user can access, with their spend, pacing, alert level and budget sync,
-  and the user's own exception requests. Alerts are shown there only: none is mailed.
+  the user's own exception requests and, for FinOps, the requests to decide. Alerts are shown there only: none is mailed.
 - **Change.** A new monthly threshold goes through the guardrails of the project's environment (minimum, self-service
   ceiling, allowed cap mode and margin). Outside them, it is refused and the reason shown.
 - **Within the ceiling**, it is saved and audited, then the `budget-sync` job writes the Cloud Billing budget through the
   Budgets API, or opens a change request in Git (`mutationMode: gitops`). Shadow mode, the default, skips that write.
 - **Above the ceiling**, it becomes an exception request with its justification; the `spend-notify` job sends it to
   FinOps by mail, with a ticket as an option. It waits while gcp-core is in shadow mode. FinOps approves it on the
-  page, with another amount or a last day if need be, or rejects it with a reason; nobody decides their own.
+  page, with another amount or a last day if need be, or rejects it with a reason; nobody decides their own. The
+  requester is mailed the decision, and an approval with a last day ends by itself.
 - **Hard cap:** the `enforce-caps` job reads the spend again from the billing export and, past threshold × (1 + margin),
-  calls the enforcement provider (`webhook`, `dry-run`, or yours). The page says `(not enforced)` when nothing would.
+  calls the enforcement provider (`webhook`, `dry-run`, or yours). The page says `(not enforced)` when nothing would,
+  and gives a project a cap holds a card with **Lift the cap**.
 - **Google spend caps:** with `gcp-native-spend-cap`, allow-listed projects get one Google cap per listed service
-  ahead of time; Google pauses the service, the page says which, and `lift-cap` resumes it.
+  ahead of time; Google pauses the service, the page says which, and a lift resumes it.
 - **Workload stop:** with `reversible-workload-stop`, a crossing stops running VMs and Cloud Run services of an
-  allow-listed project, [not all of them](#what-a-cap-does-not-do); `lift-cap` restores exactly those.
-- **Not built yet:** deciding a request in the plugin. No quota override: it could not be undone.
+  allow-listed project, [not all of them](#what-a-cap-does-not-do); a lift restores exactly those.
+- **Not built:** no quota override, it could not be undone.
 
 What the repository contains, and what it talks to:
 
@@ -148,7 +155,7 @@ What the repository contains, and what it talks to:
 
 | Part | Role |
 |---|---|
-| `gcp-spend-protection` | Frontend: the `/gcp-spend` page and its configuration drawer, for the new frontend system, with a legacy export. Calls the backend over REST, as the signed-in user |
+| `gcp-spend-protection` | Frontend: the `/gcp-spend` page, its configuration drawer, the lift card and the requests to decide, for the new frontend system, with a legacy export. Calls the backend over REST, as the signed-in user |
 | `gcp-spend-protection-backend` | REST routes, the Pub/Sub push endpoint, the six jobs (`spend-scan`, `alert-resolve`, `budget-sync`, `spend-notify`, `enforce-caps`, `follow-lifts`), the store and its migrations |
 | `gcp-spend-protection-common` | Configuration, permissions and the pure engines (pacing, growth, alerts, budget, guardrails), imported by both |
 | `gcp-spend-protection-node` | The enforcement provider contract and its extension point |
@@ -213,7 +220,7 @@ CONTRIBUTING.md     — how to contribute: issue, branch, checks, draft PR, revi
 CODE_OF_CONDUCT.md  — participation rules
 SECURITY.md         — how to report a vulnerability privately
 docs/               — spec, ADRs, operator decisions, lot plan, IAM permissions, diagrams
-plugins/            — the four packages: gcp-spend-protection (frontend), -backend, -common (contracts, pure engines), -node (extension points, still empty)
+plugins/            — the four packages: gcp-spend-protection (frontend), -backend, -common (contracts, pure engines), -node (enforcement extension point)
 schemas/            — JSON Schema of the budget file
 templates/          — adopter kit: app-config example, wiring, Terraform IAM, CI jobs
 LICENSE             — Apache-2.0
