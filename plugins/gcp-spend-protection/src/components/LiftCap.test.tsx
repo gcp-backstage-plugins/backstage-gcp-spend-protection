@@ -350,6 +350,36 @@ describe('LiftCap (#149)', () => {
       expect(onWatch).toHaveBeenLastCalledWith(false);
       expect(button()).toBeEnabled();
     });
+
+    it.each([
+      ['a lift is under way', held({ status: 'lift_unconfirmed' }), false],
+      ['the last read failed', capped(), true],
+    ])('claims no lost request while %s', async (_n, now, stale) => {
+      const user = userEvent.setup({
+        advanceTimers: jest.advanceTimersByTime,
+      });
+      const onWatch = jest.fn();
+      render(
+        <TestApiProvider
+          apis={[[gcpSpendApiRef, failing(new TypeError('offline'))]]}
+        >
+          <LiftCap
+            project={now}
+            settings={settings}
+            onRefresh={async () => {}}
+            onWatch={onWatch}
+            stale={stale}
+          />
+        </TestApiProvider>,
+      );
+      await user.type(reason(), 'over');
+      await user.click(screen.getByRole('button', { name: /[Ll]ift/ }));
+      // Two steps: the timer is set once the answer is rendered.
+      await act(() => jest.advanceTimersByTimeAsync(10));
+      await act(() => jest.advanceTimersByTimeAsync(130_000));
+      expect(page()).not.toMatch(/may never have arrived/);
+      expect(onWatch).toHaveBeenLastCalledWith(true);
+    });
   });
 
   // Every way a lift ends, and its words: nothing of another end, and nothing that still promises to ask.
@@ -429,5 +459,15 @@ describe('LiftCap (#149)', () => {
     expect(page()).not.toMatch(PROMISES);
     expect(screen.queryByRole('button')).toBeNull();
     expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  it('says next to Release that a cap raised meanwhile can apply again (#156)', () => {
+    show(held({ status: 'lift_unconfirmed' }), fakeApi(), {
+      ...settings,
+      canManage: true,
+    });
+    expect(page()).toContain(
+      'A cap raised since the lift was asked can apply again at the next run: ask to lift again first.',
+    );
   });
 });

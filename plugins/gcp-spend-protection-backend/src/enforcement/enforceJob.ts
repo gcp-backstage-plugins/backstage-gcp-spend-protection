@@ -1252,6 +1252,7 @@ async function liftOne(
                   capId: cap.id,
                   preState: cap.preState,
                   signal,
+                  ...(auditActor !== ACTOR ? { askedByPerson: true } : {}),
                 }),
               deps.providerTimeoutMs ?? PROVIDER_TIMEOUT_MS,
             ),
