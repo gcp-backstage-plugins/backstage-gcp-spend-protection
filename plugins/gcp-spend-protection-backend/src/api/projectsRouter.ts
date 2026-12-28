@@ -70,6 +70,8 @@ export interface RequestAccess {
 
 export interface ProjectsRouterDeps {
   logger: LoggerService;
+  /** Wraps each request, so that what is costly to read is read once in it. */
+  perRequest?: express.RequestHandler;
   now: () => Date;
   /** `gcpSpendProtection.currency`: set on a project's first policy (amounts are never converted). */
   currency?: string;
@@ -181,6 +183,8 @@ export interface ProjectSummary {
     description: string | null;
     netCost: number;
   }>;
+  /** While a cap holds: whether the caller may lift it, and whether only FinOps may. */
+  lift?: { allowed: boolean; finopsOnly?: true };
   budgetSync: {
     status: string;
     lastError: string | null;
@@ -226,6 +230,8 @@ const liftBodySchema = z
   .object({
     /** FinOps: record the cap as lifted without calling the provider (restored by hand). */
     release: z.boolean().optional(),
+    /** Why, as the page asks it; recorded in the audit log. */
+    reason: z.string().trim().min(1).max(500).optional(),
   })
   .strict();
 
@@ -479,6 +485,8 @@ class ResolverUnavailable extends Error {}
 export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
   const router = Router();
   router.use(express.json({ limit: '64kb' }));
+  // After the body parser: the context would be lost across the events of the body's stream.
+  if (deps.perRequest) router.use(deps.perRequest);
 
   /** The projects whose alert addresses the caller may read: those whose policy they may save (as PUT decides). */
   async function addressReader(req: express.Request, isAdmin: boolean) {
@@ -574,6 +582,25 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         : []
       ).map(c => [c.projectId, c]),
     );
+    /** While a cap holds or may hold the project: whether this caller may lift it (#149). */
+    const liftOffer = async (
+      p: ScopedGcpProject,
+      view: ProjectCapView | undefined,
+    ) => {
+      const status = view?.cap?.status;
+      const holds =
+        status === 'applying' ||
+        status === 'enforced' ||
+        status === 'unknown' ||
+        status === 'lift_unconfirmed';
+      if (!holds || !deps.enforcement) return {};
+      const ownerMay = await deps.enforcement.ownerMayLift(p.projectId);
+      const allowed = isAdmin || (readsAddresses(p) && ownerMay);
+      // Who to turn to: an owner is not the answer where only FinOps may.
+      return {
+        lift: { allowed, ...(ownerMay ? {} : { finopsOnly: true as const }) },
+      };
+    };
     const capViews = await deps.enforcement?.projects(
       [...policies.values()],
       list.map(p => ({
@@ -662,6 +689,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         dailySpend,
         topServices: top[p.projectId] ?? [],
         ...capViews?.get(p.projectId),
+        ...(await liftOffer(p, capViews?.get(p.projectId))),
         ...(policy?.googleAmount && !policy.amountToWrite
           ? {
               budgetDifference: {
@@ -959,6 +987,18 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
           'gcp.spend.admin.manage is required to release a cap',
         );
         return;
+      }
+      if (body.data.reason) {
+        const { reason } = body.data;
+        await deps.writes(tx =>
+          tx.audit.append({
+            actor: who.email,
+            action: 'cap.lift.reason',
+            target: projectId,
+            reason,
+            dryRun: false,
+          }),
+        );
       }
       const outcome = await deps.enforcement.lift({
         projectId,

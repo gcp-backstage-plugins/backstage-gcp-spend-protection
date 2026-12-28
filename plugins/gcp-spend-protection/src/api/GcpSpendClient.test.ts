@@ -96,4 +96,19 @@ describe('GcpSpendClient', () => {
       code: 'HTTP_503',
     });
   });
+
+  it('says that every body it sends is JSON: without it the backend reads none (#149)', async () => {
+    const { c, calls } = client(() => json(200, { requests: [] }));
+    await c.updatePolicy('p', { monthlyThreshold: 1, capMode: 'SOFT' });
+    await c.liftCap('p', { reason: 'r' });
+    await c.restoreBudgetAmount('p');
+    await c.restoreCapAmount('p');
+    const bodies = calls.filter(call => call.init?.body);
+    expect(bodies).toHaveLength(2);
+    for (const { init } of bodies) {
+      expect(new Headers(init!.headers).get('content-type')).toBe(
+        'application/json',
+      );
+    }
+  });
 });

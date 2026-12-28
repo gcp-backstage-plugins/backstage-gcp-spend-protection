@@ -330,8 +330,26 @@ describe('ApprovalQueue', () => {
     await press(/Approve/);
     await press(/Confirm approval/);
     await screen.findByText('No request is waiting.');
-    await waitFor(() =>
-      expect(document.activeElement).toHaveTextContent('Requests to decide'),
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    expect(document.activeElement).toHaveTextContent('Requests to decide');
+    expect(document.activeElement).toHaveAttribute('tabindex', '-1');
+  });
+
+  it('warns at the very amount already spent', async () => {
+    await open({ ...hard, spendToDate: 600 });
+    type(/Monthly threshold/, '500');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'under what is already spent',
     );
+  });
+
+  it('says nothing of a cap that comes back higher than the one approved', async () => {
+    await open({
+      ...hard,
+      spendToDate: 0,
+      afterLastDay: { monthlyThreshold: 2000, stopsAt: 2400 },
+    });
+    type(/Holds until/, '2099-01-31');
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('comes back: the');
   });
 });

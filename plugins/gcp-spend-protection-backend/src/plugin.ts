@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import {
   coreServices,
   createBackendPlugin,
@@ -249,13 +250,23 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           },
         };
 
+        // gcp-core copies its whole inventory at each read: a request of the API reads it once, whatever asks and however
+        // many projects it lists. Outside a request (the jobs), each call reads.
+        const requestReads = new AsyncLocalStorage<{
+          inventory?: ReturnType<typeof deps.gcpCore.inventory.listProjects>;
+        }>();
+        const readInventory = () => {
+          const request = requestReads.getStore();
+          if (!request) return deps.gcpCore.inventory.listProjects();
+          request.inventory ??= deps.gcpCore.inventory.listProjects();
+          return request.inventory;
+        };
+
         // Project number and billing account from gcp-core's inventory: undefined when it does not list the project,
         // a throw when it cannot be asked (never read as "no number").
         const lookupProject = async (projectId: string) => {
           try {
-            return (await deps.gcpCore.inventory.listProjects()).find(
-              p => p.projectId === projectId,
-            );
+            return (await readInventory()).find(p => p.projectId === projectId);
           } catch (e) {
             logger.warn(
               `gcp-core inventory unavailable; no project number or billing account for ${projectId} from it`,
@@ -363,7 +374,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
         );
         // An empty inventory is one that could not be read: no project is "gone" for it.
         const listInventory = async () => {
-          const found = await deps.gcpCore.inventory.listProjects();
+          const found = await readInventory();
           if (!found.length) throw new Error('the inventory lists no project');
           return found;
         };
@@ -410,9 +421,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             records: createWorkloadStopStore(knex),
             config: () => config?.enforcement.reversibleWorkloadStop,
             lookup: async projectId =>
-              (await deps.gcpCore.inventory.listProjects()).find(
-                p => p.projectId === projectId,
-              ),
+              (await readInventory()).find(p => p.projectId === projectId),
             logger,
             now: () => new Date(),
           }),
@@ -622,6 +631,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
         });
         router.use(
           createProjectsRouter({
+            perRequest: (_req, _res, next) => requestReads.run({}, next),
             logger,
             now: () => new Date(),
             currency: config?.currency,

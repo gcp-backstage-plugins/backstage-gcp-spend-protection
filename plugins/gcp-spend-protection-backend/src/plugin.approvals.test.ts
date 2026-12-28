@@ -18,6 +18,7 @@ import {
 import { Knex } from 'knex';
 import request from 'supertest';
 import { gcpSpendProtectionPlugin } from './plugin';
+import { createRequestDecisions } from './store/RequestDecisions';
 import { createTestDatabase, describeWithPostgres } from './store/testDatabase';
 
 const BASE = '/api/gcp-spend-protection/v1';
@@ -644,6 +645,18 @@ describeWithPostgres('exception requests decided by FinOps', () => {
       expect(await threshold(finops)).toBe(400);
     });
 
+    it('writes nothing when the end of an earlier one changes nothing', async () => {
+      const owner = await pending();
+      const finops = await start(FINOPS);
+      const [q] = await finops.queue();
+      await approve(finops, q, { expiresOn: today(0) });
+      await grant(owner, finops, 1000, 9);
+      await knex('spend_budget_sync').del();
+      await nextDay(finops);
+      expect(await threshold(finops)).toBe(1000);
+      expect(await knex('spend_budget_sync')).toEqual([]);
+    });
+
     it('holds through its last day', async () => {
       await pending();
       const finops = await start(FINOPS);
@@ -771,6 +784,45 @@ describeWithPostgres('exception requests decided by FinOps', () => {
       expect(finops.mails).toHaveLength(1);
     });
 
+    it('says already above at the very amount spent', async () => {
+      const owner = await start(REQUESTER, { admin: false });
+      expect((await owner.save(400, HARD)).status).toBe(200);
+      await spend(480);
+      await owner.save(900, { justification: 'x' });
+      const finops = await start(FINOPS);
+      const [q] = await finops.queue();
+      await approve(finops, q, { expiresOn: today(10) });
+      expect(finops.mails[0].text).toContain('already above');
+    });
+
+    it('counts the spend of the billing month only', async () => {
+      const first = `${today(0).slice(0, 7)}-01`;
+      await knex('spend_cost_daily').insert([
+        { project_id: PROJECT, usage_date: today(-40), net_cost: 5000 },
+        { project_id: PROJECT, usage_date: first, net_cost: 10 },
+      ]);
+      await pending();
+      const finops = await start(FINOPS);
+      expect((await finops.queue())[0].spendToDate).toBe(10);
+    });
+
+    it('gives no notice of an end that a later exception covers, nor of one that brings no cap', async () => {
+      const { owner, finops } = await lifted(5);
+      await grant(owner, finops, 1000, 20);
+      finops.mails.length = 0;
+      await nextDay(finops);
+      await nextDay(finops);
+      await nextDay(finops);
+      expect(finops.mails).toEqual([]);
+
+      await knex('spend_request_decisions').del();
+      expect((await owner.save(300)).status).toBe(200);
+      await grant(owner, finops, 1200, 2);
+      finops.mails.length = 0;
+      await finops.expire();
+      expect(finops.mails).toEqual([]);
+    });
+
     it('gives no notice when the policy was saved since', async () => {
       const { owner, finops } = await lifted(5);
       await owner.save(300);
@@ -829,6 +881,31 @@ describeWithPostgres('exception requests decided by FinOps', () => {
     expect((await approve(finops, q, { expiresOn: q.lastDayMax })).status).toBe(
       200,
     );
+  });
+
+  it('sends one mail and one notice whoever takes them', async () => {
+    await pending();
+    const finops = await start(FINOPS);
+    const [q] = await finops.queue();
+    finops.down.mail = true;
+    await approve(finops, q, { expiresOn: today(10) });
+    const decisions = createRequestDecisions(knex);
+    for (const claim of [decisions.claimMail, decisions.claimReminder]) {
+      expect(await claim(q.id, new Date())).toBe(true);
+      expect(await claim(q.id, new Date())).toBe(false);
+    }
+  });
+
+  it('takes the last day of the limit and no further', async () => {
+    await pending();
+    const finops = await start(FINOPS, { exceptions: { maxDays: 30 } });
+    const [q] = await finops.queue();
+    const next = new Date(
+      new Date(`${q.lastDayMax}T00:00:00Z`).getTime() + 86_400_000,
+    )
+      .toISOString()
+      .slice(0, 10);
+    expect((await approve(finops, q, { expiresOn: next })).status).toBe(400);
   });
 
   it('reads the inventory once for the whole queue', async () => {
