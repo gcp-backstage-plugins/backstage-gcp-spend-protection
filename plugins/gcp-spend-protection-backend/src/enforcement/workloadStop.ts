@@ -622,20 +622,27 @@ export function createWorkloadStopProvider(
       const notBefore = (at: Date) => {
         nextStart = Math.min(nextStart ?? at.getTime(), at.getTime());
       };
-      /** Capacity, quota or a refusal: asked again with a new request, later each time. */
+      /**
+       * Capacity, quota or a refusal: asked again with a new request, later each time. A failure that comes while the
+       * next automatic try is still ahead is of a try a person asked for: it counts for nothing and pushes nothing back.
+       */
       const startFailed = async (row: WorkloadStop, why: string) => {
-        const failures = (row.startFailures ?? 0) + 1;
-        const startAfter = new Date(
-          deps.now().getTime() + startWaitMs(failures),
-        );
-        await save(row, {
+        const ahead =
+          row.startAfter && row.startAfter.getTime() > deps.now().getTime();
+        const failures = (row.startFailures ?? 0) + (ahead ? 0 : 1);
+        const startAfter = ahead
+          ? row.startAfter!
+          : new Date(deps.now().getTime() + startWaitMs(failures));
+        const next = {
           startRequestId: null,
           startFailures: failures,
           startAfter,
           startFailedSince: row.startFailedSince ?? deps.now(),
           startError: why,
-        });
+        };
+        await save(row, next);
         notBefore(startAfter);
+        return { ...row, ...next };
       };
 
       const givenUp = (row: WorkloadStop) =>
@@ -695,7 +702,11 @@ export function createWorkloadStopProvider(
             return undefined;
           }
           const why = start && failedWith(start);
-          if (why) return startFailed(current, why);
+          if (why) {
+            current = await startFailed(current, why);
+            // A person who asks is not answered with the failure of an earlier try.
+            if (!askedByPerson) return undefined;
+          }
           // Long asked and nothing came of it, the operation forgotten: a new request.
           if (
             !start &&
@@ -706,7 +717,7 @@ export function createWorkloadStopProvider(
           }
         }
         // Seven days asked: not asked again, and the cap stays unsettled (`workload-start-limit`).
-        if (givenUp(current)) {
+        if (givenUp(current) && !askedByPerson) {
           return save(current, { startRequestId: null });
         }
         if (
@@ -730,7 +741,8 @@ export function createWorkloadStopProvider(
         } catch (e) {
           // A refusal of one VM spends no attempt of the lift: the others go on.
           if (!refused(e) || isMissing(e)) throw e;
-          return startFailed(asked, errorSummary(e));
+          await startFailed(asked, errorSummary(e));
+          return undefined;
         }
         const after = await clients.getInstance(row.resource);
         if (after.status === 'RUNNING') return back(asked);

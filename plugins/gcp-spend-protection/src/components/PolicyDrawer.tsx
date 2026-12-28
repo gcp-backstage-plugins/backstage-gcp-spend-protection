@@ -38,6 +38,7 @@ import {
   notEnforcedWarning,
   pausedAtOnce,
   readAmount,
+  amountText,
 } from './view';
 
 /** What the margin control takes. `Number()` alone takes `0x10`. */
@@ -145,11 +146,11 @@ export function PolicyDrawer(props: {
       project.cap?.status ?? '',
     );
 
-  const [threshold, setThreshold] = useState(
-    String(
-      project.policy?.monthlyThreshold ?? project.effectiveThreshold ?? '',
-    ),
-  );
+  const [threshold, setThreshold] = useState(() => {
+    const saved =
+      project.policy?.monthlyThreshold ?? project.effectiveThreshold;
+    return saved === undefined || saved === null ? '' : amountText(saved);
+  });
   const [capMode, setCapMode] = useState<'SOFT' | 'HARD'>(
     project.policy?.capMode ?? 'SOFT',
   );

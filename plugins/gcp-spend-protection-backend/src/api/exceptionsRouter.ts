@@ -13,6 +13,7 @@ import {
   EnvironmentPolicy,
   evaluatePolicyChange,
   gcpSpendAdminManagePermission,
+  stopsAt,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import express from 'express';
 import Router from 'express-promise-router';
@@ -22,7 +23,7 @@ import {
   grantException,
   inForce,
   spendToDate,
-  stopsAt,
+  datedOf,
 } from '../requests/exceptions';
 import type {
   ProjectPolicy,
@@ -197,7 +198,7 @@ export function createExceptionsRouter(
           r.requestedCapMode === 'HARD'
             ? r.requestedMarginPct ?? policy?.defaultHardCapMarginPct ?? null
             : null;
-        const { base } = inForce(
+        const { base, running } = inForce(
           await deps.decisions.active(r.projectId),
           current,
         );
@@ -218,12 +219,19 @@ export function createExceptionsRouter(
           currentCapMode: current?.capMode ?? null,
           currentStopsAt: current ? stopsAt(current) : null,
           ceiling: policy?.maxSelfServiceThreshold ?? null,
-          afterLastDay: base
-            ? {
-                monthlyThreshold: base.monthlyThreshold,
-                stopsAt: stopsAt(base),
-              }
-            : null,
+          exceptions: {
+            base: base && {
+              monthlyThreshold: base.monthlyThreshold,
+              capMode: base.capMode,
+              hardCapMarginPct: base.hardCapMarginPct,
+            },
+            running: running.map(datedOf).map(d => ({
+              expiresOn: d.expiresOn,
+              monthlyThreshold: d.values.monthlyThreshold,
+              capMode: d.values.capMode,
+              hardCapMarginPct: d.values.hardCapMarginPct,
+            })),
+          },
           currency: current?.currency ?? deps.currency ?? null,
           lastDayMax: addDays(billingDay(now), deps.settings.maxDays),
           ownRequest: r.requesterEmail === who.email,

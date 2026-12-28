@@ -75,13 +75,25 @@ Whatever the commit you come from:
   exception is told to FinOps and the requester in the approval mail and again before the day (#21).
 - No e-mail address in the logs, also inside the text of a mail provider (#21).
 
-## 2026-12-27
+### Changed
+
+- An amount with three digits after the point (`1.000`) is refused in the fields of `/gcp-spend`, with what to write
+  (#21).
+- **Ask to lift again** spends none of the job's tries, pushes none back, and after the 7 days of a start that fails
+  still tries once (#157).
+
+## 2026-12-28
 
 ### Fixed
 
 - **Ask to lift again** tries at once what waited for a later retry (`askedByPerson` in the context of `liftCap`);
   a lift that ends names what runs again, also after a try that was never recorded; the card says beside **Release**
   that a cap raised meanwhile can apply again (#156).
+
+## 2026-12-27
+
+### Fixed
+
 - A lift names what an earlier try left as it is, and a second lift or an answer without a report takes nothing away
   (#149).
 - "The plugin cannot read or restore it" goes once a read succeeds, and a lift asked again by a person covers a cap

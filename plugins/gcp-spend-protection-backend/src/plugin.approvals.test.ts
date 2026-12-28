@@ -17,6 +17,10 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
 import request from 'supertest';
+import {
+  addDays,
+  billingDay,
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import { gcpSpendProtectionPlugin } from './plugin';
 import { createRequestDecisions } from './store/RequestDecisions';
 import { createTestDatabase, describeWithPostgres } from './store/testDatabase';
@@ -53,8 +57,31 @@ describeWithPostgres('exception requests decided by FinOps', () => {
     }
   });
 
-  const today = (n: number) =>
-    new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+  // A clock of the test: the days are billing days (US Pacific), which are not the UTC ones between 00:00 and 08:00.
+  beforeEach(() => {
+    jest.useFakeTimers({
+      now: new Date(`2026-06-15T${process.env.TEST_CLOCK ?? '02:00'}:00Z`),
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'requestAnimationFrame',
+        'cancelAnimationFrame',
+        'requestIdleCallback',
+        'cancelIdleCallback',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+  });
+  afterEach(() => jest.useRealTimers());
+
+  const today = (n: number) => addDays(billingDay(new Date()), n);
 
   interface Options {
     admin?: boolean;
@@ -74,6 +101,7 @@ describeWithPostgres('exception requests decided by FinOps', () => {
       mail: false,
       mailError: undefined as string | undefined,
       mailThrows: false,
+      skip: undefined as string | undefined,
       inventory: false,
     };
     const inventoryReads = { count: 0 };
@@ -129,6 +157,9 @@ describeWithPostgres('exception requests decided by FinOps', () => {
                   }) => {
                     if (down.mailThrows) {
                       throw new Error(`550 refused ${m.to.join(',')}`);
+                    }
+                    if (down.skip) {
+                      return { status: 'skipped', reason: down.skip };
                     }
                     if (down.mail) {
                       return { status: 'failed', error: down.mailError };
@@ -194,13 +225,19 @@ describeWithPostgres('exception requests decided by FinOps', () => {
     });
     const get = (path: string) =>
       request(server).get(`${BASE}${path}`).set(AUTH);
-    const post = (path: string, body: object) =>
-      request(server).post(`${BASE}${path}`).set(AUTH).send(body);
-    const save = (threshold: number, extra: object = {}) =>
-      request(server)
+    // What a person does comes after what was done before, also on a clock that moves only when told.
+    const later = () => jest.setSystemTime(Date.now() + 1000);
+    const post = (path: string, body: object) => {
+      later();
+      return request(server).post(`${BASE}${path}`).set(AUTH).send(body);
+    };
+    const save = (threshold: number, extra: object = {}) => {
+      later();
+      return request(server)
         .put(`${BASE}/projects/${PROJECT}/policy`)
         .set(AUTH)
         .send({ monthlyThreshold: threshold, capMode: 'SOFT', ...extra });
+    };
     const queue = async () => (await get('/admin/exceptions')).body.requests;
     const policy = async () =>
       (await get(`/projects/${PROJECT}`)).body.project.policy;
@@ -535,19 +572,12 @@ describeWithPostgres('exception requests decided by FinOps', () => {
     expect(res.status).toBe(200);
   }
 
-  const saved = async (t: Server, amount: number) =>
-    expect((await t.save(amount)).status).toBe(200);
+  const saved = async (t: Server, amount: number, extra: object = {}) =>
+    expect((await t.save(amount, extra)).status).toBe(200);
 
-  /** One day passes: every last day comes one closer, then the job runs. */
+  /** One day passes, then the job runs. */
   async function nextDay(t: Server) {
-    for (const r of await knex('spend_request_decisions').whereNotNull(
-      'expires_on',
-    )) {
-      const day = new Date(`${r.expires_on}T00:00:00Z`).getTime() - 86_400_000;
-      await knex('spend_request_decisions')
-        .where({ request_id: r.request_id })
-        .update({ expires_on: new Date(day).toISOString().slice(0, 10) });
-    }
+    jest.setSystemTime(Date.now() + 86_400_000);
     await t.expire();
   }
   const threshold = async (t: Server) =>
@@ -685,9 +715,7 @@ describeWithPostgres('exception requests decided by FinOps', () => {
     const spend = (netCost: number) =>
       knex('spend_cost_daily').insert({
         project_id: PROJECT,
-        usage_date: new Date().toLocaleDateString('en-CA', {
-          timeZone: 'America/Los_Angeles',
-        }),
+        usage_date: today(0),
         net_cost: netCost,
       });
     const HARD = {
@@ -724,7 +752,10 @@ describeWithPostgres('exception requests decided by FinOps', () => {
         spendToDate: 700,
         requestedMarginPct: 20,
         currentStopsAt: 480,
-        afterLastDay: { monthlyThreshold: 400, stopsAt: 480 },
+        exceptions: {
+          base: { monthlyThreshold: 400, capMode: 'HARD' },
+          running: [],
+        },
       });
     });
 
@@ -839,6 +870,163 @@ describeWithPostgres('exception requests decided by FinOps', () => {
     });
   });
 
+  describe('with a hard cap that comes back whatever brings it', () => {
+    const hard = {
+      capMode: 'HARD',
+      hardCapMarginPct: 20,
+      hardCapConfirmed: true,
+    };
+    const stops = async (t: Server) => {
+      const p = (await t.get(`/projects/${PROJECT}`)).body.project;
+      return p.policy.capMode === 'HARD'
+        ? Math.round(p.policy.monthlyThreshold * (100 + p.hardCapMarginPct)) /
+            100
+        : null;
+    };
+
+    /** One day passes; a hard cap it brings back is noted with whether a mail had told it before. */
+    const dayPasses =
+      (
+        t: Server,
+        steps: string[],
+        returns: Array<{ steps: string[]; said: string; told: boolean }>,
+      ) =>
+      async () => {
+        const before = await stops(t);
+        const earlier = t.mails.map(m => m.text);
+        steps.push('day');
+        await nextDay(t);
+        const after = await stops(t);
+        if (after === null || (before !== null && after >= before)) return;
+        const said = `On ${today(
+          0,
+        )} the hard cap comes back: the project stops when its spend of the month reaches ${after} EUR`;
+        returns.push({
+          steps: [...steps],
+          said,
+          told: earlier.some(text => text.includes(said)),
+        });
+      };
+
+    it('tells it when an earlier exception takes over after a later one', async () => {
+      const owner = await start(REQUESTER, { admin: false });
+      expect((await owner.save(400)).status).toBe(200);
+      const finops = await start(FINOPS);
+      await grant(owner, finops, 1000, 20, hard);
+      finops.mails.length = 0;
+      await grant(owner, finops, 2000, 6);
+      const approval = finops.mails.find(m => m.subject.includes('approved'))!;
+      expect(approval.to).toEqual([REQUESTER, FINOPS]);
+      expect(approval.text).toContain(
+        `On ${today(
+          7,
+        )} the hard cap comes back: the project stops when its spend of the month reaches 1200 EUR`,
+      );
+      // The earlier one was somebody else's: they are told of its return too.
+      const [first] = await knex('spend_request_decisions').orderBy(
+        'request_id',
+      );
+      await knex('spend_request_decisions')
+        .where({ request_id: first.request_id })
+        .update({ mail_to: 'other@example.com' });
+      finops.mails.length = 0;
+      for (let i = 0; i < 3; i++) await nextDay(finops);
+      expect(finops.mails).toEqual([]);
+      await nextDay(finops);
+      expect(finops.mails.map(m => [m.to, m.subject])).toEqual([
+        [
+          [REQUESTER, 'other@example.com', FINOPS],
+          `Hard cap of ${PROJECT} comes back on ${today(3)}`,
+        ],
+      ]);
+      await finops.expire();
+      expect(JSON.stringify(finops.logger.warn.mock.calls)).not.toContain(
+        'not sent yet',
+      );
+      for (let i = 0; i < 3; i++) await nextDay(finops);
+      expect(await stops(finops)).toBe(1200);
+    });
+
+    it('told every return of a hard cap before its day', async () => {
+      const owner = await start(REQUESTER, { admin: false });
+      const finops = await start(FINOPS);
+      let seed = 20261228;
+      const random = (n: number) => {
+        seed = (seed * 48271) % 2147483647;
+        return seed % n;
+      };
+      const returns: Array<{ steps: string[]; said: string; told: boolean }> =
+        [];
+      for (let run = 0; run < 16; run++) {
+        for (const table of [
+          'spend_request_decisions',
+          'spend_threshold_requests',
+          'spend_project_policies',
+        ]) {
+          await knex(table).del();
+        }
+        finops.mails.length = 0;
+        await saved(owner, 400, random(2) ? hard : {});
+        const steps: string[] = [];
+        const pass = dayPasses(finops, steps, returns);
+        for (let step = 0; step < 8; step++) {
+          const op = random(10);
+          const amount = 600 + run * 20 + step;
+          if (op < 5) {
+            const days = op === 4 ? undefined : random(7);
+            const extra = random(2) ? hard : {};
+            steps.push(
+              `grant ${amount} ${days ?? 'for ever'} ${
+                'capMode' in extra ? 'hard' : 'soft'
+              }`,
+            );
+            await grant(owner, finops, amount, days, extra);
+          } else if (op < 6) {
+            steps.push('save');
+            await saved(owner, 100 + step, random(2) ? hard : {});
+          } else await pass();
+        }
+        for (let i = 0; i < 9; i++) await pass();
+      }
+      expect(returns.filter(r => !r.told)).toEqual([]);
+      // The draw does bring hard caps back.
+      expect(returns.length).toBeGreaterThan(5);
+    }, 120_000);
+
+    it.each(['shadow', 'log-only'])(
+      'sends the notice once a gcp-core that skipped it (%s) goes live',
+      async reason => {
+        const owner = await start(REQUESTER, { admin: false });
+        expect((await owner.save(400, hard)).status).toBe(200);
+        const finops = await start(FINOPS);
+        await grant(owner, finops, 900, 6);
+        finops.mails.length = 0;
+        finops.down.skip = reason;
+        for (let i = 0; i < 5; i++) await nextDay(finops);
+        expect(finops.mails).toEqual([]);
+        finops.down.skip = undefined;
+        await finops.expire();
+        await finops.expire();
+        expect(finops.mails.map(m => m.subject)).toEqual([
+          `Hard cap of ${PROJECT} comes back on ${today(2)}`,
+        ]);
+      },
+    );
+
+    it('asks the budget to be written with what comes back', async () => {
+      const owner = await pending();
+      const finops = await start(FINOPS);
+      const [q] = await finops.queue();
+      await approve(finops, q, { expiresOn: today(0) });
+      await knex('spend_budget_sync').del();
+      await nextDay(finops);
+      expect(await threshold(owner)).toBe(400);
+      expect(await knex('spend_budget_sync')).toEqual([
+        expect.objectContaining({ project_id: PROJECT, status: 'PENDING' }),
+      ]);
+    });
+  });
+
   it('says in the mails that shadow mode writes nothing', async () => {
     await pending();
     const finops = await start(FINOPS, { mode: 'shadow' });
@@ -863,18 +1051,7 @@ describeWithPostgres('exception requests decided by FinOps', () => {
     await pending();
     const finops = await start(FINOPS, { exceptions: { maxDays: 30 } });
     const [q] = await finops.queue();
-    expect(q.lastDayMax).toBe(
-      new Date(
-        new Date(
-          `${new Date().toLocaleDateString('en-CA', {
-            timeZone: 'America/Los_Angeles',
-          })}T00:00:00Z`,
-        ).getTime() +
-          30 * 86_400_000,
-      )
-        .toISOString()
-        .slice(0, 10),
-    );
+    expect(q.lastDayMax).toBe(today(30));
     expect((await approve(finops, q, { expiresOn: today(40) })).status).toBe(
       400,
     );

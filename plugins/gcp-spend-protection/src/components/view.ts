@@ -275,8 +275,23 @@ export function readAmount(
   if (!/^\s*(\d+(\.\d*)?|\.\d+)\s*$/.test(text)) {
     return { error: 'Enter an amount in digits, for example 1500.50.' };
   }
+  if (/\.\d{3}\s*$/.test(text)) {
+    const typed = text.trim();
+    const thousands = Number(typed.replace('.', ''));
+    return {
+      error: `"${typed}" can be read two ways: write ${thousands} for the larger amount, ${Number(
+        typed,
+      ).toFixed(2)} for the smaller.`,
+    };
+  }
   const amount = Number(text);
   if (amount <= 0) return { error: 'Enter an amount above 0.' };
   if (!Number.isFinite(amount)) return { error: 'This amount is too large.' };
   return { amount };
+}
+
+/** An amount as the fields write it, so that `readAmount` reads it back: never three digits after the point. */
+export function amountText(amount: number): string {
+  const text = String(amount);
+  return /\.\d{3}$/.test(text) ? `${text}0` : text;
 }

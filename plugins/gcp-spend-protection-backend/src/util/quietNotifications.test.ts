@@ -17,9 +17,28 @@ describe('no address in what is logged', () => {
     'to=a@example.com,b@example.com',
     'user@localhost unknown',
     'o’brien@example.com',
+    "o'brien@example.com",
+    '"owner"@example.com',
+    '<"an owner"@example.com>',
+    '/users/owner%40example.com/inbox',
+    'to=owner%40sub.example.com&x=1',
   ])('removes the addresses of %s', text => {
     expect(noAddress(text)).not.toContain('@');
     expect(noAddress(text)).toContain('<address>');
+  });
+
+  it.each([
+    '"owner"@example.com',
+    "o'brien@example.com",
+    'owner%40example.com',
+  ])('leaves nothing of %s', address => {
+    expect(noAddress(`550 ${address} refused`)).toBe('550 <address> refused');
+  });
+
+  it('leaves a percent sign that is no address', () => {
+    expect(noAddress('100%40 and %40backstage/core')).toBe(
+      '100%40 and %40backstage/core',
+    );
   });
 
   it('leaves the rest of the text', () => {

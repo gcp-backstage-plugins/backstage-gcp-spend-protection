@@ -1180,6 +1180,8 @@ async function liftOne(
   /** The first ask, or a person asking again for a cap still in force; a release asks for no lift. */
   const personAsks =
     !cap.liftRequestedAt || (auditActor !== ACTOR && !release && inForce);
+  /** A person asking again for a lift already asked. */
+  const again = !!cap.liftRequestedAt && auditActor !== ACTOR && !release;
   const asked: Cap = {
     ...cap,
     // A lift covers the cap as it was when a person asked it: the job's retries never widen it.
@@ -1190,7 +1192,8 @@ async function liftOne(
     ),
     liftRequestedAt: cap.liftRequestedAt ?? deps.now(),
     liftRequestedBy: actor,
-    liftAttempts: (cap.liftAttempts ?? 0) + 1,
+    // A person asking again spends none of the tries the job has left.
+    liftAttempts: (cap.liftAttempts ?? 0) + (again ? 0 : 1),
     nextAttemptAt: null,
     updatedAt: deps.now(),
   };
@@ -1310,14 +1313,19 @@ async function liftOne(
     // Under way or waiting: no attempt is spent, so it is followed until it ends.
     // A good pass: the attempts count the failures since it.
     if (pending) asked.liftAttempts = 0;
+    const next = new Date(
+      now.getTime() +
+        (pending
+          ? retryAfter! * 1000
+          : retryDelayMs(Math.max(1, asked.liftAttempts!))),
+    );
+    // Nor does it push the job's next try back.
+    const due = again && cap.nextAttemptAt ? cap.nextAttemptAt : null;
     const failed: Cap = {
       ...asked,
       error,
       liftNote: note,
-      nextAttemptAt: new Date(
-        now.getTime() +
-          (pending ? retryAfter! * 1000 : retryDelayMs(asked.liftAttempts!)),
-      ),
+      nextAttemptAt: due && due < next ? due : next,
       updatedAt: now,
     };
     await deps.caps.save(
@@ -1333,7 +1341,7 @@ async function liftOne(
         : undefined,
     );
     // The job asks no more: said once, whether or not the project is near its next cap.
-    if (inForce && !pending && asked.liftAttempts === MAX_ATTEMPTS) {
+    if (inForce && !pending && !again && asked.liftAttempts === MAX_ATTEMPTS) {
       await tellFinOps(deps, failed, [
         'the plugin does not ask again by itself: lift again once it is fixed, or have FinOps release the cap.',
         error,

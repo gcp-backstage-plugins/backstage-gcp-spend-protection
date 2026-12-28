@@ -25,7 +25,14 @@ const request = (over: Partial<ExceptionRequest> = {}): ExceptionRequest => ({
   environmentKnown: true,
   spendToDate: 120,
   currentStopsAt: null,
-  afterLastDay: { monthlyThreshold: 400, stopsAt: null },
+  exceptions: {
+    base: {
+      monthlyThreshold: 400,
+      capMode: 'SOFT',
+      hardCapMarginPct: null,
+    },
+    running: [],
+  },
   lastDayMax: '2099-12-31',
   ceiling: 500,
   currency: 'EUR',
@@ -249,13 +256,45 @@ describe('ApprovalQueue', () => {
     }
   });
 
+  const capped = (monthlyThreshold: number) => ({
+    monthlyThreshold,
+    capMode: 'HARD' as const,
+    hardCapMarginPct: 20,
+  });
+
   it('says when the hard cap comes back after the last day', async () => {
-    await open({ afterLastDay: { monthlyThreshold: 400, stopsAt: 480 } });
+    await open({ exceptions: { base: capped(400), running: [] } });
     expect(screen.queryByText(/comes back: the project stops/)).toBeNull();
     type(/Holds until/, '2099-01-31');
     expect(screen.getByRole('dialog')).toHaveTextContent(
       'After 2099-01-31 the hard cap comes back: the project stops at €480.00.',
     );
+  });
+
+  it('says when an earlier exception brings one back, and then what was before', async () => {
+    await open({
+      exceptions: {
+        base: capped(400),
+        running: [{ expiresOn: '2099-03-31', ...capped(1000) }],
+      },
+    });
+    type(/Holds until/, '2099-01-31');
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent(
+      'After 2099-01-31 the hard cap comes back: the project stops at €1,200.00.',
+    );
+    expect(dialog).toHaveTextContent(
+      'After 2099-03-31 the hard cap comes back: the project stops at €480.00.',
+    );
+  });
+
+  it('refuses "1.000" with what to write', async () => {
+    await open();
+    type(/Monthly threshold/, '1.000');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      '"1.000" can be read two ways: write 1000 for the larger amount, 1.00 for the smaller.',
+    );
+    expect(confirmButton()).toBeDisabled();
   });
 
   it('refuses a last day beyond the limit', async () => {
@@ -343,11 +382,11 @@ describe('ApprovalQueue', () => {
     );
   });
 
-  it('says nothing of a cap that comes back higher than the one approved', async () => {
+  it('says nothing of a cap that stops no sooner than the one approved', async () => {
     await open({
       ...hard,
       spendToDate: 0,
-      afterLastDay: { monthlyThreshold: 2000, stopsAt: 2400 },
+      exceptions: { base: capped(2000), running: [] },
     });
     type(/Holds until/, '2099-01-31');
     expect(screen.getByRole('dialog')).not.toHaveTextContent('comes back: the');

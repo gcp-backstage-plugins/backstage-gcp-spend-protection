@@ -21,8 +21,20 @@ import {
 } from '@backstage/ui';
 import { gcpSpendApiRef, GcpSpendApiError } from '../api/GcpSpendClient';
 import type { ExceptionRequest } from '../api/types';
-import { hardCapAmount } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
-import { formatMoney, readAmount, safeHref, statusLabel } from './view';
+import {
+  addDays,
+  billingDay,
+  hardCapAmount,
+  hardCapReturns,
+  stopsAt,
+} from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import {
+  amountText,
+  formatMoney,
+  readAmount,
+  safeHref,
+  statusLabel,
+} from './view';
 
 type Deciding = { request: ExceptionRequest; as: 'approve' | 'reject' };
 
@@ -249,7 +261,7 @@ function Decision(
   const api = useApi(gcpSpendApiRef);
   const { request: r, as } = props;
   const untilId = useId();
-  const [amount, setAmount] = useState(String(r.requestedThreshold));
+  const [amount, setAmount] = useState(amountText(r.requestedThreshold));
   const [until, setUntil] = useState('');
   const [over, setOver] = useState(false);
   const [reason, setReason] = useState('');
@@ -271,11 +283,28 @@ function Decision(
     r.requestedMarginPct !== null
       ? hardCapAmount(threshold, r.requestedMarginPct)
       : null;
-  const back = until ? r.afterLastDay : null;
-  const capBack =
-    back?.stopsAt !== null &&
-    back?.stopsAt !== undefined &&
-    (stops === null || back.stopsAt < stops);
+  // What the last day will bring back, read as the mails and the restoration read it.
+  const returns =
+    approve && until && threshold !== undefined
+      ? hardCapReturns(
+          [
+            ...r.exceptions.running.map(e => ({
+              expiresOn: e.expiresOn,
+              values: e,
+            })),
+            {
+              expiresOn: until,
+              values: {
+                monthlyThreshold: threshold,
+                capMode: r.requestedCapMode,
+                hardCapMarginPct: r.requestedMarginPct,
+              },
+            },
+          ],
+          r.exceptions.base,
+          billingDay(new Date()),
+        )
+      : [];
 
   // The choice the refusal asks for, or else what it says.
   useEffect(() => {
@@ -391,15 +420,19 @@ function Decision(
                   title={`Choose a day up to ${r.lastDayMax}.`}
                 />
               )}
-              {capBack && (
+              {returns.map(back => (
                 <Alert
+                  key={back.day}
                   status="warning"
                   icon
-                  title={`After ${until} the hard cap comes back: the project stops at ${money(
-                    back!.stopsAt!,
+                  title={`After ${addDays(
+                    back.day,
+                    -1,
+                  )} the hard cap comes back: the project stops at ${money(
+                    stopsAt(back.values)!,
                   )}.`}
                 />
-              )}
+              ))}
             </>
           ) : (
             <TextAreaField

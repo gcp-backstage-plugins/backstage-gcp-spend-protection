@@ -8,14 +8,16 @@ import type { LoggerService } from '@backstage/backend-plugin-api';
 import type { NotificationProvider } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   addDays,
+  appliesOn,
   billingDay,
-  CapMode,
+  bringsHardCapBack,
+  DatedException,
   EnvironmentPolicy,
-  hardCapAmount,
+  hardCapReturns,
+  stopsAt,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import type {
   Decision,
-  DecisionMail,
   PreviousPolicy,
   RequestDecisions,
 } from '../store/RequestDecisions';
@@ -56,24 +58,6 @@ const valuesOf = (p: ProjectPolicy): Values => ({
   hardCapMarginPct: p.hardCapMarginPct,
   savedByAdmin: !!p.savedByAdmin,
 });
-
-/** The amount at which a project with these values is stopped; null: nothing stops it. */
-export const stopsAt = (v: {
-  monthlyThreshold: number;
-  capMode: CapMode | null;
-  hardCapMarginPct: number | null;
-}): number | null =>
-  v.capMode !== 'HARD' || v.hardCapMarginPct === null
-    ? null
-    : Math.round(hardCapAmount(v.monthlyThreshold, v.hardCapMarginPct) * 1e4) /
-      1e4;
-
-/** A hard cap stops sooner with `next` than with `current`: it comes back. */
-const capReturns = (current: Values, next: Values) => {
-  const to = stopsAt(next);
-  const from = stopsAt(current);
-  return to !== null && (from === null || to < from);
-};
 
 /** Before any policy: the highest a team may set itself, without a hard cap. */
 const ceilingOf = (
@@ -124,6 +108,17 @@ const returning = (
     spent >= stop ? ' That is already above it.' : ''
   }`;
 };
+
+/** What a dated approval gives, as the engine reads it. */
+export const datedOf = (d: Decision): DatedException<Values> => ({
+  expiresOn: d.expiresOn!,
+  values: {
+    monthlyThreshold: d.approvedThreshold!,
+    capMode: d.approvedCapMode!,
+    hardCapMarginPct: d.approvedMarginPct,
+    savedByAdmin: true,
+  },
+});
 
 const SHADOW =
   'The plugin runs in shadow mode: this is recorded in Backstage, nothing is written outside it and no cap acts.';
@@ -183,8 +178,15 @@ export async function grantException(
     );
   }
 
-  const lastDay = expiresOn ? addDays(expiresOn, 1) : null;
-  const returns = !!lastDay && !!base && capReturns(valuesOf(next), base);
+  const today = billingDay(now);
+  // Every hard cap the ends of these exceptions bring back, this one's or an earlier one's.
+  const returns = expiresOn
+    ? hardCapReturns(
+        [...running.map(datedOf), { expiresOn, values: valuesOf(next) }],
+        base,
+        today,
+      )
+    : [];
   const lines = [
     `${
       grant.by
@@ -196,14 +198,17 @@ export async function grantException(
       ? []
       : [`You asked for ${money(grant.requestedThreshold, currency)}.`]),
     ...(expiresOn ? [`It holds until ${expiresOn} included.`] : []),
-    ...(returns ? [returning(lastDay!, base!, grant.spent, currency)] : []),
+    ...returns.map(r => returning(r.day, r.values, grant.spent, currency)),
     ...(waitsForMerge
       ? ['The hard cap applies once its change request is merged.']
       : []),
   ];
-  const soon =
-    !!lastDay &&
-    lastDay <= addDays(billingDay(now), settings.capReturnReminderDays);
+  const noticeFrom = addDays(today, settings.capReturnReminderDays);
+  const toldHere =
+    !!expiresOn &&
+    returns.some(
+      r => r.day === addDays(expiresOn, 1) && r.day <= noticeFrom,
+    );
   await tx.decisions.record({
     requestId: grant.requestId,
     projectId,
@@ -214,10 +219,10 @@ export async function grantException(
     previous: base,
     savedAt: now,
     // Told in the approval mail: no second mail for an end that close.
-    remindedAt: returns && soon ? now : null,
+    remindedAt: toldHere ? now : null,
     mail: {
       to: grant.requester,
-      ...(returns ? { cc: settings.finopsRecipients } : {}),
+      ...(returns.length ? { cc: settings.finopsRecipients } : {}),
       subject: `Budget exception approved for ${projectId}`,
       text: shadowed(lines, settings.shadow),
     },
@@ -273,15 +278,13 @@ async function endOne(deps: ExpiryDeps, d: Decision): Promise<void> {
       const others = (await tx.decisions.active(d.projectId)).filter(
         o => o.savedAt?.getTime() === current.updatedAt.getTime(),
       );
-      const later = others.filter(o => o.expiresOn! >= today).pop();
-      const target: Values | null = later
-        ? {
-            monthlyThreshold: later.approvedThreshold!,
-            capMode: later.approvedCapMode!,
-            hardCapMarginPct: later.approvedMarginPct,
-            savedByAdmin: true,
-          }
-        : d.previous ?? ceilingOf(current.environment, deps.environments);
+      const chain = others.map(datedOf);
+      const target = appliesOn<Values>(
+        today,
+        chain,
+        d.previous ?? ceilingOf(current.environment, deps.environments),
+      );
+      const taking = others.find((_, i) => chain[i].values === target);
       const same =
         !!target &&
         JSON.stringify(target) === JSON.stringify(valuesOf(current));
@@ -316,10 +319,10 @@ async function endOne(deps: ExpiryDeps, d: Decision): Promise<void> {
       } else {
         lines = [
           `The exception on ${d.projectId} was given until ${d.expiresOn}.`,
-          later
-            ? `The monthly threshold is ${threshold}: a later exception holds until ${later.expiresOn} included.`
+          taking
+            ? `The monthly threshold is ${threshold}: another exception of the project holds until ${taking.expiresOn} included.`
             : `The monthly threshold is back to ${threshold}.`,
-          ...(!same && capReturns(valuesOf(current), target)
+          ...(bringsHardCapBack(valuesOf(current), target)
             ? [returning(today, target, spent, current.currency)]
             : []),
           ...(waits
@@ -355,68 +358,95 @@ export async function expireApprovals(deps: ExpiryDeps): Promise<void> {
   }
 }
 
-/** The values the end of `d` brings back, or null when it changes nothing. */
-function comingBack(
-  d: Decision,
-  running: Decision[],
-  current: ProjectPolicy,
-): Values | null {
-  const chain = running.filter(
-    o =>
-      o.projectId === d.projectId &&
-      o.savedAt?.getTime() === current.updatedAt.getTime(),
-  );
-  if (!chain.some(o => o.requestId === d.requestId)) return null;
-  const after = addDays(d.expiresOn!, 1);
-  const later = chain.filter(o => o.expiresOn! >= after).pop();
-  return later ? null : d.previous;
-}
-
-/** Tells FinOps and the requester, some days before, that a hard cap comes back. */
+/** Tells FinOps and the requesters, some days before, that a hard cap comes back. */
 export async function remindReturningCaps(deps: ExpiryDeps): Promise<void> {
   const now = deps.now();
-  const until = addDays(billingDay(now), deps.settings.capReturnReminderDays);
+  const today = billingDay(now);
+  const until = addDays(today, deps.settings.capReturnReminderDays);
   const running = await deps.decisions.running();
-  for (const d of running) {
-    const lastDay = addDays(d.expiresOn!, 1);
-    if (d.remindedAt || lastDay > until) continue;
+  for (const projectId of new Set(running.map(d => d.projectId))) {
     try {
-      const current = await deps.store.getPolicy(d.projectId);
-      const back = current && comingBack(d, running, current);
-      if (!current || !back || !capReturns(valuesOf(current), back)) continue;
-      if (!(await deps.decisions.claimReminder(d.requestId, now))) continue;
-      const spent = await spendToDate(deps.store, d.projectId, now);
-      const mail: DecisionMail = {
-        to: d.mail.to,
-        subject: `Hard cap of ${d.projectId} comes back on ${lastDay}`,
-        text: shadowed(
-          [
-            `The exception on ${d.projectId} is given until ${d.expiresOn}.`,
-            returning(lastDay, back, spent, current.currency),
-          ],
-          deps.settings.shadow,
-        ),
-      };
-      const sent = await deps.notifications.send({
-        to: [mail.to, ...deps.settings.finopsRecipients],
-        subject: mail.subject,
-        text: mail.text,
-        topic: 'spend.request',
-        severity: 'normal',
-      });
-      if (sent.status === 'failed') {
-        await deps.decisions.releaseReminder(d.requestId);
-        deps.logger.warn(
-          `reminder of request ${d.requestId} not sent yet: ${
-            sent.error ?? 'unknown'
-          }`,
+      const current = await deps.store.getPolicy(projectId);
+      if (!current) continue;
+      const chain = running.filter(
+        d =>
+          d.projectId === projectId &&
+          d.savedAt?.getTime() === current.updatedAt.getTime(),
+      );
+      const dated = chain.map(datedOf);
+      for (const back of hardCapReturns(
+        dated,
+        chain[0]?.previous ?? null,
+        today,
+      )) {
+        if (back.day > until) continue;
+        const ending = chain.filter(
+          d => addDays(d.expiresOn!, 1) === back.day && !d.remindedAt,
         );
+        const taking = chain.find((_, i) => dated[i].values === back.values);
+        await remind(deps, back, ending, taking, current);
       }
     } catch (e) {
-      await deps.decisions.releaseReminder(d.requestId).catch(() => {});
       deps.logger.warn(
-        `reminder of request ${d.requestId} not sent yet: ${errorSummary(e)}`,
+        `reminder of ${projectId} not sent yet: ${errorSummary(e)}`,
       );
     }
+  }
+}
+
+/** One notice for the exceptions that end the day before `back`; released when it did not leave. */
+async function remind(
+  deps: ExpiryDeps,
+  back: { day: string; values: Values },
+  ending: Decision[],
+  taking: Decision | undefined,
+  current: ProjectPolicy,
+): Promise<void> {
+  const now = deps.now();
+  const claimed: Decision[] = [];
+  for (const d of ending) {
+    if (await deps.decisions.claimReminder(d.requestId, now)) claimed.push(d);
+  }
+  if (!claimed.length) return;
+  const { projectId } = current;
+  let problem: string | undefined;
+  try {
+    const spent = await spendToDate(deps.store, projectId, now);
+    const sent = await deps.notifications.send({
+      to: [
+        ...new Set([
+          ...claimed.map(d => d.mail.to),
+          ...(taking ? [taking.mail.to] : []),
+          ...deps.settings.finopsRecipients,
+        ]),
+      ],
+      subject: `Hard cap of ${projectId} comes back on ${back.day}`,
+      text: shadowed(
+        [
+          `An exception on ${projectId} ends with ${claimed[0].expiresOn}.`,
+          returning(back.day, back.values, spent, current.currency),
+        ],
+        deps.settings.shadow,
+      ),
+      topic: 'spend.request',
+      severity: 'normal',
+    });
+    // As for a decision mail: shadow and `log` end when the operator goes live.
+    if (
+      sent.status === 'failed' ||
+      (sent.status === 'skipped' && sent.reason !== 'no-recipient')
+    ) {
+      problem = sent.error ?? sent.reason ?? 'unknown';
+    }
+  } catch (e) {
+    problem = errorSummary(e);
+  }
+  if (problem) {
+    for (const d of claimed) {
+      await deps.decisions.releaseReminder(d.requestId);
+    }
+    deps.logger.warn(
+      `reminder of request ${claimed[0].requestId} not sent yet: ${problem}`,
+    );
   }
 }

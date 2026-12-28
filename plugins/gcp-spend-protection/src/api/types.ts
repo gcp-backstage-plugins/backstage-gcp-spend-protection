@@ -251,8 +251,23 @@ export interface ExceptionRequest {
   currentCapMode: 'SOFT' | 'HARD' | null;
   /** The amount at which the saved hard cap stops the project; null: none. */
   currentStopsAt: number | null;
-  /** What comes back after the last day of a dated approval; null: no policy before. */
-  afterLastDay: { monthlyThreshold: number; stopsAt: number | null } | null;
+  /**
+   * The dated exceptions that run, in the order they were given, and what applied before the first of them (null: no
+   * policy). `hardCapReturns` of the common package reads them.
+   */
+  exceptions: {
+    base: {
+      monthlyThreshold: number;
+      capMode: 'SOFT' | 'HARD';
+      hardCapMarginPct: number | null;
+    } | null;
+    running: Array<{
+      expiresOn: string;
+      monthlyThreshold: number;
+      capMode: 'SOFT' | 'HARD';
+      hardCapMarginPct: number | null;
+    }>;
+  };
   /** The furthest last day an approval can be given. */
   lastDayMax: string;
   ceiling: number | null;
