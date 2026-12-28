@@ -50,7 +50,7 @@ The trick is that an Overflow claim is also an ordinary Belayline claim, so the 
 | Their PR | `Fixes #N` is accepted by the merge gate. Before merging, the sponsor completes the body with the other lines the gate requires (`merge_gate.body_lines`, default: `Claim: overflow-<login>`, `Docs:`, `Author model: … · reviewer: …`, both named and different) and has the PR reviewed like any PR (an adversarial verdict is required). A body edit is not a commit: the settlement window is unaffected |
 | Review | Belayline's own reviewers post verdicts as comments, never GitHub "Request changes": they cost nothing. A human reviewer, or a third-party review service on the repository, must comment rather than request changes: check its settings |
 | Settle | The sponsor, by hand, within 15 min of merge: an `overflow: settled N` label, then a comment |
-| Give it back | `/release`, unassign, remove the opening label |
+| Give it back | `/release` (or `/unclaim`), unassign, remove the opening label |
 
 Never:
 
