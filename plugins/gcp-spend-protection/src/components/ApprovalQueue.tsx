@@ -36,6 +36,14 @@ import {
   statusLabel,
 } from './view';
 
+const STOPPED = {
+  stopping: 'A hard cap is stopping the project.',
+  stopped: 'A hard cap has stopped the project: lift it.',
+  unknown: 'A hard cap may have stopped the project: check it, then lift.',
+  lift_unconfirmed:
+    'The lift of its hard cap is not confirmed: the project may still be stopped.',
+};
+
 type Deciding = {
   request: ExceptionRequest;
   as: 'approve' | 'reject' | 'settle';
@@ -253,6 +261,9 @@ function Item(props: {
           </Text>
         ) : (
           <Flex direction="column" gap="2">
+            {r.stoppedBy && (
+              <Alert status="warning" icon title={STOPPED[r.stoppedBy]} />
+            )}
             {r.givenByPolicy && (
               <Alert
                 status="info"
@@ -310,7 +321,7 @@ function Decision(
   const valid = {
     approve: threshold !== undefined && !late && (!r.changedSince || over),
     reject: !!reason.trim(),
-    settle: true,
+    settle: r.givenByPolicy || !!reason.trim(),
   }[as];
   const money = (v: number) => formatMoney(v, r.currency);
   const stops =
@@ -369,15 +380,14 @@ function Decision(
           }`,
         );
       } else if (as === 'settle') {
-        const { mailed } = await api.settleException(r.id, {
+        await api.settleException(r.id, {
           version: r.version,
           given: r.givenByPolicy,
+          ...(r.givenByPolicy ? {} : { reason: reason.trim() }),
         });
         props.onDone(
           true,
-          `Closed for ${r.projectId}. ${
-            mailed ? 'The requester is mailed.' : 'No mail is sent.'
-          }`,
+          `Closed for ${r.projectId}. The requester is mailed.`,
         );
       } else {
         await api.rejectException(r.id, {
@@ -484,12 +494,25 @@ function Decision(
             </>
           )}
           {as === 'settle' && (
-            <Text as="p">
-              The policy stays as it is and the request leaves the queue.{' '}
-              {r.givenByPolicy
-                ? 'The requester is mailed that the policy in force already gives it.'
-                : 'No mail is sent: the policy in force does not give what is asked.'}
-            </Text>
+            <>
+              {r.stoppedBy && (
+                <Alert status="warning" icon title={STOPPED[r.stoppedBy]} />
+              )}
+              <Text as="p">
+                The policy stays as it is and the request leaves the queue.{' '}
+                {r.givenByPolicy
+                  ? 'The requester is mailed that the policy in force already gives it.'
+                  : 'The policy in force does not give what is asked: the requester is mailed your reason, and reads it under My requests.'}
+              </Text>
+              {!r.givenByPolicy && (
+                <TextAreaField
+                  label="Reason (sent to the requester)"
+                  value={reason}
+                  onChange={setReason}
+                  maxLength={2000}
+                />
+              )}
+            </>
           )}
           {as === 'reject' && (
             <TextAreaField

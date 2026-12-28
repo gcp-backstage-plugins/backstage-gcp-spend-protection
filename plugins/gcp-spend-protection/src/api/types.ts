@@ -276,6 +276,8 @@ export interface ExceptionRequest {
   ownRequest: boolean;
   /** The policy in force already gives what is asked: it can be closed as already settled. */
   givenByPolicy: boolean;
+  /** A cap that stops the project now, or may; a saved policy does not undo it. */
+  stoppedBy: 'stopping' | 'stopped' | 'unknown' | 'lift_unconfirmed' | null;
   /** The policy was saved after the request. */
   changedSince: boolean;
   /** The ITSM ticket of the request, when one was opened. */

@@ -41,11 +41,14 @@ export interface GcpSpendApi {
     id: number,
     rejection: { version: string; reason: string },
   ): Promise<unknown>;
-  /** Closes a request FinOps had already settled. `given`: what was said of the mail. */
+  /**
+   * Closes a request FinOps had already settled. `given`: whether the policy was read as giving what was asked;
+   * otherwise `reason` is needed, sent to the requester.
+   */
   settleException(
     id: number,
-    closing: { version: string; given: boolean },
-  ): Promise<{ mailed: boolean }>;
+    closing: { version: string; given: boolean; reason?: string },
+  ): Promise<unknown>;
 }
 
 /** @public */
@@ -175,11 +178,11 @@ export class GcpSpendClient implements GcpSpendApi {
     );
   }
 
-  settleException(id: number, closing: { version: string; given: boolean }) {
-    return this.call<{ mailed: boolean }>(
-      `/admin/exceptions/${id}/settle`,
-      post(closing),
-    );
+  settleException(
+    id: number,
+    closing: { version: string; given: boolean; reason?: string },
+  ) {
+    return this.call<unknown>(`/admin/exceptions/${id}/settle`, post(closing));
   }
 
   updatePolicy(projectId: string, change: PolicyChange) {

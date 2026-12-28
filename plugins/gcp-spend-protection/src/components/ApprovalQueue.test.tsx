@@ -44,6 +44,7 @@ const request = (over: Partial<ExceptionRequest> = {}): ExceptionRequest => ({
   currency: 'EUR',
   ownRequest: false,
   givenByPolicy: false,
+  stoppedBy: null,
   changedSince: false,
   ...over,
 });
@@ -422,36 +423,63 @@ describe('ApprovalQueue', () => {
       expect(buttons.at(-1)).toHaveAccessibleName(/as already settled/);
     });
 
+    const closing = async (over: Partial<ExceptionRequest>) => {
+      const api = settleApi(over);
+      (api.settleException as jest.Mock).mockResolvedValue({ mailed: true });
+      const onDecided = show(api);
+      await press(/as already settled/);
+      return { api, onDecided };
+    };
+    const close = () =>
+      screen.getByRole('button', { name: /Close the request/ });
+
+    it('closes what the policy gives without a reason, and says what is mailed', async () => {
+      const { api, onDecided } = await closing({ givenByPolicy: true });
+      expect(screen.getByRole('dialog')).toHaveTextContent(
+        'The requester is mailed that the policy in force already gives it.',
+      );
+      expect(screen.queryByLabelText(/Reason/)).toBeNull();
+      fireEvent.click(close());
+      await waitFor(() => expect(onDecided).toHaveBeenCalled());
+      expect(api.settleException).toHaveBeenCalledWith(7, {
+        version: 'v1',
+        given: true,
+      });
+    });
+
+    it('asks a reason when it does not, and says it is mailed', async () => {
+      const { api, onDecided } = await closing({});
+      expect(screen.getByRole('dialog')).toHaveTextContent(
+        'The policy in force does not give what is asked',
+      );
+      expect(close()).toBeDisabled();
+      type(/Reason/, '  saved less  ');
+      fireEvent.click(close());
+      await waitFor(() => expect(onDecided).toHaveBeenCalled());
+      expect(api.settleException).toHaveBeenCalledWith(7, {
+        version: 'v1',
+        given: false,
+        reason: 'saved less',
+      });
+    });
+
     it.each([
+      ['stopping', 'A hard cap is stopping the project.'],
+      ['stopped', 'A hard cap has stopped the project: lift it.'],
       [
-        true,
-        /The requester is mailed that the policy in force already gives it/,
+        'unknown',
+        'A hard cap may have stopped the project: check it, then lift.',
       ],
       [
-        false,
-        /No mail is sent: the policy in force does not give what is asked/,
+        'lift_unconfirmed',
+        'The lift of its hard cap is not confirmed: the project may still be stopped.',
       ],
-    ])(
-      'says what closing does, given: %s, and closes it',
-      async (givenByPolicy, said) => {
-        const api = settleApi({ givenByPolicy });
-        (api.settleException as jest.Mock).mockResolvedValue({
-          mailed: givenByPolicy,
-        });
-        const onDecided = show(api);
-        await press(/as already settled/);
-        expect(screen.getByRole('dialog')).toHaveTextContent(said);
-        await press(/Close the request/);
-        await waitFor(() => expect(onDecided).toHaveBeenCalled());
-        expect(api.settleException).toHaveBeenCalledWith(7, {
-          version: 'v1',
-          given: givenByPolicy,
-        });
-        expect(await screen.findByRole('status')).toHaveTextContent(
-          givenByPolicy ? 'The requester is mailed.' : 'No mail is sent.',
-        );
-      },
-    );
+    ] as const)('says what still stops the project: %s', async (by, words) => {
+      show(settleApi({ stoppedBy: by }));
+      expect(await screen.findByRole('listitem')).toHaveTextContent(words);
+      await press(/as already settled/);
+      expect(screen.getByRole('dialog')).toHaveTextContent(words);
+    });
 
     it('offers nothing on your own request', async () => {
       show(settleApi({ ownRequest: true, givenByPolicy: true }));

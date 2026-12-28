@@ -1074,11 +1074,13 @@ on a new branch in the meantime.
   `exceptions.maxDays` (default 366) is the furthest last day that can be given. While the plugin runs in shadow mode,
   the mails and the dialog say that nothing is written outside Backstage and no cap acts.
 - **A request already settled** by saving the policy (all of them, before approvals existed) is closed with **Already
-  settled**, or `POST /v1/admin/exceptions/:id/settle` (`version`; optional `given`, refused with 409 when it is no
-  longer so): no policy changes, the request reads `SETTLED`, audited `threshold_request.settle`. Where the policy in
-  force gives what was asked (same cap mode, threshold at least the one asked, a hard cap stopping no sooner, no
-  exception with a last day, no other cap still in force), the queue says so (`givenByPolicy`) and the requester is
-  mailed that the request is closed; otherwise no mail is sent.
+  settled**, or `POST /v1/admin/exceptions/:id/settle`: no policy changes, the request reads `SETTLED`, audited
+  `threshold_request.settle`, and the requester is always mailed. Where the policy in force gives what was asked (same
+  cap mode, threshold at least the one asked, a hard cap stopping no sooner, no exception with a last day, no other cap
+  still in force, no cap stopping the project or whose lift is not confirmed), the queue says so (`givenByPolicy`) and
+  the mail says that. Otherwise a `reason` is needed, mailed and shown under "My requests". The body is `version` with
+  `given` (what was read, 409 when it is no longer so), `reason`, or both; neither is a 400. `stoppedBy` says what
+  still stops a project.
 - Amounts typed on the page take a decimal point; three digits after it (`1.000`) are refused, as they read two ways.
 - When the project inventory cannot be read, the queue still opens and a request can be rejected; an approval answers
   503 `UPSTREAM_UNAVAILABLE`.

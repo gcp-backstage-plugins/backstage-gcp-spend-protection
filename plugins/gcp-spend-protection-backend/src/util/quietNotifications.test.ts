@@ -32,6 +32,8 @@ describe('no address in what is logged', () => {
     "o'brien@example.com",
     'owner%40example.com',
     'owner%2540example.com',
+    'owner%252540example.com',
+    'owner%25252525252540example.com',
     'owner＠example.com',
   ])('leaves nothing of %s', address => {
     expect(noAddress(`550 ${address} refused`)).toBe('550 <address> refused');

@@ -79,8 +79,8 @@ Whatever the commit you come from:
 ### Added
 
 - **Already settled**, a third choice on a waiting request: closes it without approving or refusing, for those FinOps
-  settled by saving the policy. The queue suggests it where the policy in force already gives what was asked, and only
-  then is the requester mailed. New route `POST /v1/admin/exceptions/:id/settle`, new request status `SETTLED` (#160).
+  settled by saving the policy. The queue suggests it where the policy in force already gives what was asked; otherwise
+  a reason is needed. The requester is always mailed. New route `POST /v1/admin/exceptions/:id/settle`, new request status `SETTLED` (#160).
 - The drawer says under the field the amount it read (#158).
 
 ### Fixed

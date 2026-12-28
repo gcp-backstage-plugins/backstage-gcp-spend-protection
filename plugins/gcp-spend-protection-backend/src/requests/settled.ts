@@ -1,5 +1,7 @@
 /** Whether the policy in force already gives what a pending request asks (#160). */
 import {
+  CapRecord,
+  capInForce,
   CapValues,
   EnvironmentPolicy,
   stopsAt,
@@ -7,6 +9,21 @@ import {
 import type { Decision } from '../store/RequestDecisions';
 import type { ProjectPolicy, ThresholdRequest } from '../store/SpendStore';
 import { inForce } from './exceptions';
+
+/** A cap that stops the project now, or may: what a saved policy does not undo. */
+export type StoppedBy = 'stopping' | 'stopped' | 'unknown' | 'lift_unconfirmed';
+
+export function stoppedBy(
+  records: ReadonlyArray<
+    CapRecord & { shadow?: boolean; liftRequestedAt?: Date | null }
+  >,
+): StoppedBy | null {
+  const cap = capInForce(records.filter(r => !r.shadow));
+  if (!cap) return null;
+  if (cap.liftRequestedAt) return 'lift_unconfirmed';
+  if (cap.status === 'applying') return 'stopping';
+  return cap.status === 'enforced' ? 'stopped' : 'unknown';
+}
 
 export function givenByPolicy(args: {
   request: ThresholdRequest;
@@ -16,8 +33,11 @@ export function givenByPolicy(args: {
   /** The cap still in force where the saved one waits for its merge. */
   held: CapValues | null | undefined;
   environments: Readonly<Record<string, EnvironmentPolicy>>;
+  stopped: StoppedBy | null;
 }): boolean {
-  const { request, current, active, held, environments } = args;
+  const { request, current, active, held, environments, stopped } = args;
+  // Whatever is saved, a project a cap still stops does not have it.
+  if (stopped) return false;
   // What an exception gives ends on its day: the request asked for no end.
   if (!current || inForce(active, current).running.length) return false;
   const asked: CapValues = {
