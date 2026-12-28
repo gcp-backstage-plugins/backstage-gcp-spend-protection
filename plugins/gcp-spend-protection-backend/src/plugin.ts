@@ -697,6 +697,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             store,
             environments: config?.environments ?? {},
             decisions,
+            capGate,
             readProjects,
             settings: exceptionSettings,
             capAppliesOn,

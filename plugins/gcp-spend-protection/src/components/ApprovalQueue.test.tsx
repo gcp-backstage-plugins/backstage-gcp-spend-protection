@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { TestApiProvider } from '@backstage/frontend-test-utils';
 import {
   GcpSpendApi,
@@ -37,6 +43,7 @@ const request = (over: Partial<ExceptionRequest> = {}): ExceptionRequest => ({
   ceiling: 500,
   currency: 'EUR',
   ownRequest: false,
+  givenByPolicy: false,
   changedSince: false,
   ...over,
 });
@@ -390,5 +397,66 @@ describe('ApprovalQueue', () => {
     });
     type(/Holds until/, '2099-01-31');
     expect(screen.getByRole('dialog')).not.toHaveTextContent('comes back: the');
+  });
+
+  describe('a request already settled (#160)', () => {
+    const settleApi = (over: Partial<ExceptionRequest> = {}) =>
+      fakeApi(listing(request(over)));
+
+    it('says that the policy gives what was asked, and suggests to close it', async () => {
+      show(settleApi({ givenByPolicy: true }));
+      const item = await screen.findByRole('listitem');
+      expect(item).toHaveTextContent(
+        'The policy in force already gives what is asked: close it as already settled.',
+      );
+      const [first] = within(item).getAllByRole('button');
+      expect(first).toHaveAccessibleName(/as already settled/);
+    });
+
+    it('offers it too where the policy does not give it, without saying so', async () => {
+      show(settleApi());
+      const item = await screen.findByRole('listitem');
+      expect(item).not.toHaveTextContent('already gives');
+      const buttons = within(item).getAllByRole('button');
+      expect(buttons[0]).toHaveAccessibleName(/Approve/);
+      expect(buttons.at(-1)).toHaveAccessibleName(/as already settled/);
+    });
+
+    it.each([
+      [
+        true,
+        /The requester is mailed that the policy in force already gives it/,
+      ],
+      [
+        false,
+        /No mail is sent: the policy in force does not give what is asked/,
+      ],
+    ])(
+      'says what closing does, given: %s, and closes it',
+      async (givenByPolicy, said) => {
+        const api = settleApi({ givenByPolicy });
+        (api.settleException as jest.Mock).mockResolvedValue({
+          mailed: givenByPolicy,
+        });
+        const onDecided = show(api);
+        await press(/as already settled/);
+        expect(screen.getByRole('dialog')).toHaveTextContent(said);
+        await press(/Close the request/);
+        await waitFor(() => expect(onDecided).toHaveBeenCalled());
+        expect(api.settleException).toHaveBeenCalledWith(7, {
+          version: 'v1',
+          given: givenByPolicy,
+        });
+        expect(await screen.findByRole('status')).toHaveTextContent(
+          givenByPolicy ? 'The requester is mailed.' : 'No mail is sent.',
+        );
+      },
+    );
+
+    it('offers nothing on your own request', async () => {
+      show(settleApi({ ownRequest: true, givenByPolicy: true }));
+      await screen.findByRole('listitem');
+      expect(screen.queryByRole('button', { name: /settled/ })).toBeNull();
+    });
   });
 });

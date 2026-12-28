@@ -41,6 +41,11 @@ export interface GcpSpendApi {
     id: number,
     rejection: { version: string; reason: string },
   ): Promise<unknown>;
+  /** Closes a request FinOps had already settled. `given`: what was said of the mail. */
+  settleException(
+    id: number,
+    closing: { version: string; given: boolean },
+  ): Promise<{ mailed: boolean }>;
 }
 
 /** @public */
@@ -167,6 +172,13 @@ export class GcpSpendClient implements GcpSpendApi {
     return this.call<unknown>(
       `/admin/exceptions/${id}/reject`,
       post(rejection),
+    );
+  }
+
+  settleException(id: number, closing: { version: string; given: boolean }) {
+    return this.call<{ mailed: boolean }>(
+      `/admin/exceptions/${id}/settle`,
+      post(closing),
     );
   }
 

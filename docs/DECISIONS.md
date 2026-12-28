@@ -168,3 +168,7 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 - `requests.cap-return-notice` (#21). A hard cap that comes back is told to FinOps and the requester in the approval
   mail and `exceptions.capReturnReminderDays` (3) days before; `exceptions.maxDays` (366) limits the last day.
   Proposed. Source: Agent proposal from the review of #155, 2026-12-27. Status: proposed.
+- `requests.settled` (#160). A request FinOps already settled is closed without approving or refusing it. The
+  requester is mailed "closed: the policy in force already gives it" only when that is so (same cap mode, at least the
+  threshold asked, a hard cap stopping no sooner, nothing that ends on a day), and nothing otherwise: no true sentence
+  is left to send. Proposed. Source: Agent proposal, 2026-12-28. Status: proposed.

@@ -39,6 +39,34 @@ async function closeDrawer() {
 }
 
 describe('ProjectSpendPage', () => {
+  it('shows the queue to who manages only, and reads it again on Refresh (#158)', async () => {
+    const owner = fakeApi();
+    const first = renderPage(owner);
+    await screen.findByRole('grid');
+    expect(screen.queryByText(/Requests to decide/)).toBeNull();
+    expect(owner.listExceptions).not.toHaveBeenCalled();
+    first.unmount();
+    const finops = fakeApi({
+      getSettings: jest.fn(async () => ({ ...settings, canManage: true })),
+    });
+    renderPage(finops);
+    await screen.findByText('Requests to decide');
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(finops.listExceptions).toHaveBeenCalledTimes(2));
+  });
+
+  it('reads the queue again after a policy is saved in the drawer (#160)', async () => {
+    const api = fakeApi({
+      getSettings: jest.fn(async () => ({ ...settings, canManage: true })),
+    });
+    renderPage(api);
+    await userEvent.click(
+      await screen.findByRole('button', { name: /Configure/ }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: /^Save/ }));
+    await waitFor(() => expect(api.listExceptions).toHaveBeenCalledTimes(2));
+  });
+
   it('puts the queue of requests before the project list', async () => {
     renderPage(
       fakeApi({

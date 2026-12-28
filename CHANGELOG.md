@@ -74,6 +74,25 @@ Whatever the commit you come from:
 5. Start the older version. To go back to a version that counted days in UTC, see also the statement in
    [the playbook](HOW_TO_INTEGRATE.md#phase-6-verify-in-shadow-mode).
 
+## Next
+
+### Added
+
+- **Already settled**, a third choice on a waiting request: closes it without approving or refusing, for those FinOps
+  settled by saving the policy. The queue suggests it where the policy in force already gives what was asked, and only
+  then is the requester mailed. New route `POST /v1/admin/exceptions/:id/settle`, new request status `SETTLED` (#160).
+- The drawer says under the field the amount it read (#158).
+
+### Fixed
+
+- **Refresh**, and a policy saved in the drawer, read the queue of requests again (#160).
+- Addresses encoded twice (`%2540`) or written with a full-width `@` are removed from the logs (#158).
+
+### To do when you upgrade
+
+- **Close the old requests** you had settled by hand with **Already settled** instead of rejecting them (#160).
+- A client of the API that lists requests may now read the status `SETTLED`. No migration (#160).
+
 ## 2026-12-28
 
 ### Added
@@ -108,8 +127,8 @@ From `c0fa991`, with what is under 2026-12-27:
 - **Expect old requests under "Requests to decide".** `c0fa991` closed none: a request FinOps settled by saving the
   policy is still pending. **Reject** asks a reason and mails the requester that the request is refused. **Approve** asks
   you to confirm "over the policy saved since this request", saves what you approve over it, and mails the requester.
-  Closing one without either is not built
-  ([#160](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/issues/160)) (#155).
+  Closing one without either came after: see **Already settled** under Next (#160); take that version directly if old
+  requests are waiting (#155).
 - **New mails**, through gcp-core notifications (#155):
   - the decision, to the requester;
   - a later exception that replaces one still running, to the requester of the earlier one;

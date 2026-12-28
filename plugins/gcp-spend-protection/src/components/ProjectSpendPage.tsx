@@ -327,6 +327,7 @@ export function ProjectSpendPage() {
             variant="secondary"
             onPress={() => {
               setReads(0);
+              setLoads(n => n + 1);
               load('quiet');
             }}
           >
@@ -518,7 +519,11 @@ export function ProjectSpendPage() {
           project={editingProject}
           settings={settings}
           onClose={() => setEditing(undefined)}
-          onSaved={() => load('quiet')}
+          onSaved={() => {
+            // A saved policy changes what the queue says of a request.
+            setLoads(n => n + 1);
+            load('quiet');
+          }}
         />
       )}
     </Box>

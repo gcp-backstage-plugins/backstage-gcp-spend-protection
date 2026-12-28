@@ -63,7 +63,7 @@ export function createRequestDecisions(knex: Knex) {
     async decide(options: {
       requestId: number;
       createdAt: Date;
-      status: 'APPROVED' | 'REJECTED';
+      status: 'APPROVED' | 'REJECTED' | 'SETTLED';
       by: string;
       reason: string | null;
       at: Date;

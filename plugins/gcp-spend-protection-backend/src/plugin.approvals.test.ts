@@ -22,6 +22,7 @@ import {
   billingDay,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import { gcpSpendProtectionPlugin } from './plugin';
+import { createCapGateStore } from './store/CapGateStore';
 import { createRequestDecisions } from './store/RequestDecisions';
 import { createTestDatabase, describeWithPostgres } from './store/testDatabase';
 
@@ -778,6 +779,13 @@ describeWithPostgres('exception requests decided by FinOps', () => {
       await nextDay(finops);
       await finops.expire();
       expect(finops.mails).toEqual([]);
+      // The spend of the month the notice leaves in, which may be the next one.
+      await knex('spend_cost_daily').del();
+      await knex('spend_cost_daily').insert({
+        project_id: PROJECT,
+        usage_date: today(1),
+        net_cost: 700,
+      });
       await nextDay(finops);
       await finops.expire();
       expect(finops.mails).toHaveLength(1);
@@ -1138,5 +1146,225 @@ describeWithPostgres('exception requests decided by FinOps', () => {
     ]);
     expect(logged).toContain('not sent yet');
     expect(logged).not.toContain('@');
+  });
+
+  describe('a request settled before FinOps could decide it (#160)', () => {
+    const settle = (
+      t: Server,
+      q: { id: number; version: string },
+      body: object = {},
+    ) =>
+      t.post(`/admin/exceptions/${q.id}/settle`, {
+        version: q.version,
+        ...body,
+      });
+    /** A pending request for 900 soft, then what FinOps saved by hand. */
+    async function savedByHand(byHand?: number, extra: object = {}) {
+      const owner = await pending();
+      const finops = await start(FINOPS);
+      if (byHand) await saved(finops, byHand, extra);
+      const [q] = await finops.queue();
+      return { owner, finops, q };
+    }
+    const CAPPED = {
+      capMode: 'HARD',
+      hardCapMarginPct: 20,
+      hardCapConfirmed: true,
+    };
+
+    it.each([
+      ['nothing was saved since', undefined, {}, false],
+      ['the amount was saved', 900, {}, true],
+      ['more was saved', 1000, {}, true],
+      ['less was saved', 800, {}, false],
+      ['a hard cap was saved where a soft one was asked', 900, CAPPED, false],
+    ])(
+      'says whether the policy gives what was asked: %s',
+      async (_n, byHand, extra, given) => {
+        const { q } = await savedByHand(byHand, extra);
+        expect(q.givenByPolicy).toBe(given);
+      },
+    );
+
+    it.each([
+      ['the same margin', 900, 20, true],
+      ['a wider margin', 900, 30, true],
+      ['a narrower one', 900, 10, false],
+    ])(
+      'compares where a hard cap stops: %s',
+      async (_n, byHand, margin, given) => {
+        const owner = await pending({ ...CAPPED });
+        const finops = await start(FINOPS);
+        await saved(finops, byHand, { ...CAPPED, hardCapMarginPct: margin });
+        expect((await finops.queue())[0].givenByPolicy).toBe(given);
+        expect(owner).toBeDefined();
+      },
+    );
+
+    it('does not say given while a hard cap is still in force', async () => {
+      const { finops } = await savedByHand(900);
+      await createCapGateStore(knex).put(
+        PROJECT,
+        {
+          inForce: {
+            capMode: 'HARD',
+            monthlyThreshold: 400,
+            hardCapMarginPct: 20,
+            currency: 'EUR',
+            savedByAdmin: false,
+            environment: 'dev',
+          },
+          requests: [],
+          problem: null,
+        },
+        new Date(),
+      );
+      expect((await finops.queue())[0].givenByPolicy).toBe(false);
+    });
+
+    it('does not say given what an exception gives until a day', async () => {
+      const owner = await pending();
+      const finops = await start(FINOPS);
+      await approve(finops, (await finops.queue())[0], { expiresOn: today(5) });
+      await owner.save(600, { justification: 'for good this time' });
+      expect((await finops.queue())[0]).toMatchObject({
+        requestedThreshold: 600,
+        currentThreshold: 900,
+        givenByPolicy: false,
+      });
+    });
+
+    it('closes it, changes no policy, and says so to the requester', async () => {
+      const { owner, finops, q } = await savedByHand(900);
+      const before = await knex('spend_project_policies').first();
+      await knex('spend_budget_sync').del();
+      const res = await settle(finops, q, { given: true });
+      expect([res.status, res.body]).toEqual([
+        200,
+        { outcome: 'settled', mailed: true },
+      ]);
+      expect(await knex('spend_project_policies').first()).toEqual(before);
+      expect(await knex('spend_budget_sync')).toEqual([]);
+      expect(await finops.queue()).toEqual([]);
+      expect(finops.mails).toEqual([
+        expect.objectContaining({
+          to: [REQUESTER],
+          subject: `Your budget request on ${PROJECT} is closed`,
+          text: `${FINOPS} closed your request of 900 EUR on ${PROJECT}: the policy in force already gives it.`,
+        }),
+      ]);
+      expect((await owner.get('/requests')).body.requests[0]).toMatchObject({
+        status: 'SETTLED',
+        decisionReason: null,
+      });
+      const [row] = await knex('spend_audit_log').where({
+        action: 'threshold_request.settle',
+      });
+      expect(row.actor).toBe(FINOPS);
+      const again = await approve(finops, q, { overChange: true });
+      expect(again.body.error.message).toBe(
+        `the request of ${PROJECT} is already decided: closed as settled by ${FINOPS}`,
+      );
+    });
+
+    it('sends no mail when the policy does not give what was asked', async () => {
+      const { finops, q } = await savedByHand(800);
+      expect((await settle(finops, q)).body).toEqual({
+        outcome: 'settled',
+        mailed: false,
+      });
+      await finops.expire();
+      expect(finops.mails).toEqual([]);
+      expect(await audit()).toContain('threshold_request.settle');
+      expect(await finops.queue()).toEqual([]);
+    });
+
+    it('closes nothing when the mail would not be the one that was said', async () => {
+      const { finops, q } = await savedByHand(900);
+      await saved(finops, 500);
+      const res = await settle(finops, q, { given: true });
+      expect([res.status, res.body.error.code]).toEqual([
+        409,
+        'POLICY_CHANGED',
+      ]);
+      expect(await finops.queue()).toHaveLength(1);
+    });
+
+    it('is refused as any decision is', async () => {
+      const { owner, finops, q } = await savedByHand(900);
+      expect((await settle(owner, q)).status).toBe(403);
+      const self = await start(REQUESTER);
+      expect((await settle(self, q)).body.error.code).toBe('OWN_REQUEST');
+      expect(
+        (await settle(finops, { ...q, version: 'old' })).body.error.code,
+      ).toBe('REQUEST_CHANGED');
+      expect((await settle(finops, { id: q.id, version: '' })).status).toBe(
+        400,
+      );
+    });
+
+    it('says shadow mode in the mail', async () => {
+      await pending();
+      const finops = await start(FINOPS, { mode: 'shadow' });
+      await saved(finops, 900);
+      await settle(finops, (await finops.queue())[0]);
+      expect(finops.mails[0].text).toContain('shadow mode');
+    });
+  });
+
+  describe('what was left untested (#158)', () => {
+    it('keeps the pacing settings of the project through an approval', async () => {
+      const owner = await start(REQUESTER, { admin: false });
+      await saved(owner, 400, { pacingEnabled: false });
+      await knex('spend_project_policies').update({
+        pacing_config_json: JSON.stringify({ multiplier: 2 }),
+      });
+      await owner.save(900, { justification: 'x' });
+      const finops = await start(FINOPS);
+      await approve(finops, (await finops.queue())[0]);
+      expect(await knex('spend_project_policies').first()).toMatchObject({
+        pacing_enabled: false,
+        pacing_config_json: { multiplier: 2 },
+      });
+    });
+
+    it('says the policy is gone when an exception ends on none', async () => {
+      await pending();
+      const finops = await start(FINOPS);
+      await approve(finops, (await finops.queue())[0], { expiresOn: today(0) });
+      await knex('spend_project_policies').del();
+      finops.mails.length = 0;
+      await nextDay(finops);
+      expect(finops.mails[0].text).toContain('threshold is not set');
+      expect(await knex('spend_project_policies')).toEqual([]);
+    });
+
+    it('decides only the version that was read', async () => {
+      await pending();
+      const row = await knex('spend_threshold_requests').first();
+      const decisions = createRequestDecisions(knex);
+      const decide = (createdAt: Date) =>
+        decisions.decide({
+          requestId: Number(row.id),
+          createdAt,
+          status: 'REJECTED',
+          by: FINOPS,
+          reason: 'r',
+          at: new Date(),
+        });
+      expect(await decide(new Date(row.created_at.getTime() - 1))).toBe(false);
+      expect(await decide(row.created_at)).toBe(true);
+      expect(await decide(row.created_at)).toBe(false);
+    });
+
+    it('does not try again a mail that has nobody to reach', async () => {
+      await pending();
+      const finops = await start(FINOPS);
+      finops.down.skip = 'no-recipient';
+      await approve(finops, (await finops.queue())[0]);
+      finops.down.skip = undefined;
+      await finops.expire();
+      expect(finops.mails).toEqual([]);
+    });
   });
 });
