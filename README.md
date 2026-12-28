@@ -74,10 +74,12 @@ A hard cap is not a hard limit on the bill:
 
 ## What's new
 
+- **2026-12-28**: **Ask to lift again** tries at once what was waiting for a later try
+  ([#157](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/157)).
 - **2026-12-28**: FinOps approves or rejects exception requests on the page, with another amount or a last day if need
   be ([#155](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/155)).
 - **2026-12-27**: **Lift the cap** on the page, and **Release** for FinOps when a lift does not end
-  ([#151](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/151), [#157](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/157)).
+  ([#151](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/151)).
 - **2026-12-27**: after a workload stop that could not restore everything, no new cap until it is settled; read before
   you upgrade ([#150](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/150)).
 - **2026-12-27**: the budget file can carry the hard cap, off until you set `gitops.writeHardCap`; with it on, **a hard

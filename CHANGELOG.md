@@ -105,13 +105,35 @@ From `c0fa991`, with what is under 2026-12-27:
   already pending included, never their own. No new Backstage or Google Cloud permission: check who holds this one
   ([IAM](docs/iam-permissions.md#backstage-permissions-permission-framework)) (#155).
 - **No new key is required.** `exceptions.capReturnReminderDays` (3) and `exceptions.maxDays` (366) have defaults (#155).
-- **New mails**, through gcp-core notifications: the decision to the requester; where an approval with a last day ends
-  with a hard cap coming back, FinOps (`notifications.finopsRecipients`) too, in the approval mail and again 3 days
-  before; and the requester again when the exception ends. While gcp-core only logs or is in shadow mode, none leaves (#155).
+- **Expect old requests under "Requests to decide".** `c0fa991` closed none: a request FinOps settled by saving the
+  policy is still pending. **Reject** asks a reason and mails the requester that the request is refused. **Approve** asks
+  you to confirm "over the policy saved since this request", saves what you approve over it, and mails the requester.
+  Closing one without either is not built
+  ([#160](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/issues/160)) (#155).
+- **New mails**, through gcp-core notifications (#155):
+  - the decision, to the requester;
+  - a later exception that replaces one still running, to the requester of the earlier one;
+  - where an approval with a last day ends with a hard cap coming back, the approval mail also goes to FinOps
+    (`notifications.finopsRecipients`), and both are told again 3 days before;
+  - the end of an exception, to its requester;
+  - a released cap, to FinOps.
+- **Mails of decisions made while gcp-core logs or is in shadow mode are kept, not dropped**: they leave once it is
+  live, 50 at most per `spend-notify` run (every 5 minutes), with the text written at the time (one decided while the
+  plugin was in shadow mode still says so). The reminder of a returning cap waits the same way, until its day. One mail
+  waits per request: a later one (replaced, ended) takes its place. **Look before going live**, on the plugin's
+  database:
+
+  ```sql
+  SELECT request_id, project_id, mail_to, mail_subject
+    FROM spend_request_decisions WHERE mailed_at IS NULL ORDER BY request_id;
+  ```
+
+  Mails about caps, the release included, are not kept: one that cannot leave is lost.
 - **An approval with a last day changes the policy again by itself** the day after: what was there before is saved, and
   can put the project over its hard cap (#155).
 - **Two migrations** run at start: `20261231010000_workload_restore_errors.js` (#150) and
   `20270101000000_request_decisions.js` (#155).
+- A custom provider may read `askedByPerson` in the context of `liftCap`; it is not required to (#157).
 
 ## 2026-12-27
 
@@ -142,7 +164,6 @@ From `c0fa991`, with what is under 2026-12-27:
   next save (#141).
 - **Workload stop:** a project whose lift could not restore everything now takes **no new cap**, Google spend caps
   included, until somebody starts what is left or FinOps releases it. The page and a mail name what is left (#150).
-- A custom provider may read `askedByPerson` in the context of `liftCap`; it is not required to (#157).
 
 ## 2026-12-26
 

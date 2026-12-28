@@ -621,7 +621,8 @@ again. When the provider cannot be called any more, restore the project by hand,
 (`gcp.spend.admin.manage`).
 
 Every enforce, lift and release is in `spend_audit_log` (`cap.enforce`, `cap.lift`, `cap.release`) and
-`spend_enforcement_log`; `notifications.finopsRecipients` are mailed when a cap changes state (not on a lift).
+`spend_enforcement_log`; `notifications.finopsRecipients` are mailed when a cap changes state, at the end of a lift when the provider has
+something to say of it (a workload stop names what runs again and what was left), and on a release.
 
 #### Google spend caps (`gcp-native-spend-cap`)
 
