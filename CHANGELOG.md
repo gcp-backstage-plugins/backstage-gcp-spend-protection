@@ -23,7 +23,8 @@ Whatever the commit you come from:
 
 1. **Remove every cap first.** With `gitops.writeHardCap`, a soft save only takes effect once merged, so do not stop
    at the save:
-   - lift what is applied, and wait until no project says `lift not confirmed`
+   - lift what is applied, or have FinOps release it where a machine cannot be started again, and wait until no project
+     says `lift not confirmed`
      ([Going back to an earlier version](HOW_TO_INTEGRATE.md#going-back-to-an-earlier-version));
    - save each project with a hard cap as a soft cap;
    - merge each change request, and wait until no project says `waits for merge`, `not applied` or `file differs`. Or
@@ -34,7 +35,15 @@ Whatever the commit you come from:
      starts with `spend-cap ` of this installation still has a spend cap configured, and no project says
      `a cap is still armed at Google`. Those caps stay armed at Google whatever version runs.
 2. Turn `disableDefaultRecipients` off on the projects that have it, and let them sync.
-3. Note the amounts changed in Google: an older version writes the saved amount over them.
+3. Note the amounts changed in Google: an older version writes the saved amount over them. Going back before #155, note
+   too the approvals with a last day still to come: the older version ends none, undo them by hand. On the plugin's
+   database:
+
+   ```sql
+   SELECT project_id, approved_threshold, approved_cap_mode, expires_on
+     FROM spend_request_decisions WHERE expires_on IS NOT NULL AND expired_at IS NULL;
+   ```
+
 4. Stop every backend instance. With the files of the version you leave, undo, **newest first**, each migration the
    older version does not have, one command each, from the root of your application (the plugin's database is
    `backstage_plugin_gcp-spend-protection` by default):
@@ -47,7 +56,7 @@ Whatever the commit you come from:
 
    | Migration | Came with | Undoing it forgets |
    |---|---|---|
-   | `20270101000000_request_decisions.js` | #21 | the amounts and last days of the approvals: none ends by itself after it |
+   | `20270101000000_request_decisions.js` | #155 | the amounts and last days of the approvals: none ends by itself after it |
    | `20261231010000_workload_restore_errors.js` | #150 | why a stopped resource could not be restored |
    | `20261231000000_cap_gate.js` | #141 | what waits or was refused: **the older version applies every saved cap at once** |
    | `20261230000000_budget_amounts.js` | #127 | what was written to Google and the noted differences |
@@ -65,7 +74,7 @@ Whatever the commit you come from:
 5. Start the older version. To go back to a version that counted days in UTC, see also the statement in
    [the playbook](HOW_TO_INTEGRATE.md#phase-6-verify-in-shadow-mode).
 
-## Next
+## 2026-12-28
 
 ### Added
 
@@ -82,13 +91,27 @@ Whatever the commit you come from:
 - **Ask to lift again** spends none of the job's tries, pushes none back, and after the 7 days of a start that fails
   still tries once (#157).
 
-## 2026-12-28
-
 ### Fixed
 
 - **Ask to lift again** tries at once what waited for a later retry (`askedByPerson` in the context of `liftCap`);
   a lift that ends names what runs again, also after a try that was never recorded; the card says beside **Release**
   that a cap raised meanwhile can apply again (#156).
+
+### To do when you upgrade
+
+From `c0fa991`, with what is under 2026-12-27:
+
+- **Who decides.** Whoever holds `gcp.spend.admin.manage` now lists, approves and rejects exception requests, the ones
+  already pending included, never their own. No new Backstage or Google Cloud permission: check who holds this one
+  ([IAM](docs/iam-permissions.md#backstage-permissions-permission-framework)) (#155).
+- **No new key is required.** `exceptions.capReturnReminderDays` (3) and `exceptions.maxDays` (366) have defaults (#155).
+- **New mails**, through gcp-core notifications: the decision to the requester; where an approval with a last day ends
+  with a hard cap coming back, FinOps (`notifications.finopsRecipients`) too, in the approval mail and again 3 days
+  before; and the requester again when the exception ends. While gcp-core only logs or is in shadow mode, none leaves (#155).
+- **An approval with a last day changes the policy again by itself** the day after: what was there before is saved, and
+  can put the project over its hard cap (#155).
+- **Two migrations** run at start: `20261231010000_workload_restore_errors.js` (#150) and
+  `20270101000000_request_decisions.js` (#155).
 
 ## 2026-12-27
 
@@ -117,6 +140,9 @@ Whatever the commit you come from:
   older copy refuses the new fields. Turning it on keeps the caps already saved in force; turning it off (or moving to `api` mode)
   applies at once what **waited** for a merge; a cap **refused** in Git is not applied, the one before it stays until the
   next save (#141).
+- **Workload stop:** a project whose lift could not restore everything now takes **no new cap**, Google spend caps
+  included, until somebody starts what is left or FinOps releases it. The page and a mail name what is left (#150).
+- A custom provider may read `askedByPerson` in the context of `liftCap`; it is not required to (#157).
 
 ## 2026-12-26
 
