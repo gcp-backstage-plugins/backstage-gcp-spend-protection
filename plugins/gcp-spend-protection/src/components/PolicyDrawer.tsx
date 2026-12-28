@@ -4,7 +4,7 @@
  * self-service ceiling, which turns the save into an exception request for FinOps (issue #17). The backend re-checks
  * every guardrail; its refusal (422) is shown next to the field, a pending request (409) is explained.
  */
-import { useId, useState, useEffect } from 'react';
+import { useId, useRef, useState, useEffect } from 'react';
 import { useApi } from '@backstage/frontend-plugin-api';
 import {
   Alert,
@@ -22,6 +22,7 @@ import {
   TextField,
 } from '@backstage/ui';
 import { hardCapAmount } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
+import { unknownOutcome } from './outcome';
 import { gcpSpendApiRef, GcpSpendApiError } from '../api/GcpSpendClient';
 import type {
   CapPreview,
@@ -120,12 +121,87 @@ function defaultRecipientsText(project: ProjectSpend): string {
     : `${who} receive these alerts too.`;
 }
 
+/** A call that got no answer, and what the read since found. */
+type Unknown = {
+  /** Whether the project, as read, shows that it was done. */
+  done: (p: ProjectSpend) => boolean;
+  words: { yes: string; no: string };
+  found?: 'yes' | 'no' | 'failed';
+};
+
+const same = (a: string[], b: string[]) =>
+  [...a].sort().join('\n') === [...b].sort().join('\n');
+
+function savedPolicy(change: PolicyChange, exception: boolean): Unknown {
+  if (exception) {
+    return {
+      done: p =>
+        p.pendingRequest?.requestedThreshold === change.monthlyThreshold,
+      words: {
+        yes: 'the exception request was sent to FinOps.',
+        no: 'no exception request of yours waits. It can still arrive: read before you send it again.',
+      },
+    };
+  }
+  return {
+    done: p =>
+      p.policy?.monthlyThreshold === change.monthlyThreshold &&
+      p.policy.capMode === change.capMode &&
+      p.policy.pacingEnabled === change.pacingEnabled &&
+      (change.capMode !== 'HARD' ||
+        p.hardCapMarginPct === change.hardCapMarginPct) &&
+      (!change.alertContacts ||
+        same(
+          (p.alertContacts ?? []).map(c => c.email),
+          change.alertContacts,
+        )) &&
+      (!change.alertChannels ||
+        same(
+          (p.alertChannels ?? []).map(c => c.name),
+          change.alertChannels,
+        )) &&
+      (change.disableDefaultRecipients === undefined ||
+        !!p.disableDefaultRecipients === change.disableDefaultRecipients),
+    words: {
+      yes: 'it was saved.',
+      no: 'the saved policy does not hold what you sent. It can still arrive: read before you save again.',
+    },
+  };
+}
+
+const RESTORED_CAPS: Unknown = {
+  done: p => !p.changedInGoogle?.length,
+  words: {
+    yes: "the Google spend caps hold the plugin's amounts.",
+    no: 'the Google spend caps still differ. Asking again writes the same amounts.',
+  },
+};
+
+const RESTORED_AMOUNT: Unknown = {
+  done: p => !p.budgetDifference,
+  words: {
+    yes: "Google's budget holds Backstage's amount.",
+    no: "Google's budget still differs, as it does until the next budget sync. Asking again writes the same amount.",
+  },
+};
+
+function unknownText(unknown: Unknown, reading: boolean): string {
+  const start = 'No answer came: the outcome is not known.';
+  if (reading) return `${start} It is being read again.`;
+  if (unknown.found === 'failed') {
+    return `${start} It could not be read again: what you typed is kept; read again before you send it again.`;
+  }
+  return `${start} Read again: ${unknown.words[unknown.found ?? 'no']}`;
+}
+
 export function PolicyDrawer(props: {
   project: ProjectSpend;
   settings: SpendSettings;
   onClose: () => void;
   /** May answer once the project is read again. */
   onSaved: () => void | Promise<void>;
+  /** Reads the project again, to find out what a call without an answer did; rejects when it cannot. */
+  readProject?: () => Promise<ProjectSpend | undefined>;
 }) {
   const { project, settings } = props;
   const api = useApi(gcpSpendApiRef);
@@ -188,6 +264,31 @@ export function PolicyDrawer(props: {
   const [fieldError, setFieldError] = useState<string>();
   const [result, setResult] = useState<Result>();
   const [busy, setBusy] = useState(false);
+  const [unknown, setUnknown] = useState<Unknown>();
+  const [reading, setReading] = useState(false);
+  const told = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (unknown && !reading) told.current?.focus();
+  }, [unknown, reading]);
+
+  /** No answer came: says so, then reads the project again to find out. */
+  async function findOut(what: Unknown) {
+    setUnknown(what);
+    setReading(true);
+    try {
+      if (props.readProject) {
+        const now = await props.readProject();
+        setUnknown({ ...what, found: now && what.done(now) ? 'yes' : 'no' });
+      } else {
+        await props.onSaved();
+        setUnknown({ ...what, found: 'failed' });
+      }
+    } catch {
+      setUnknown({ ...what, found: 'failed' });
+    } finally {
+      setReading(false);
+    }
+  }
 
   // Same rule as the backend (evaluatePolicyChange): FinOps is the holder of gcp.spend.admin.manage, not a project
   // admin in gcp-core.
@@ -226,6 +327,7 @@ export function PolicyDrawer(props: {
   async function restoreAmount() {
     setBusy(true);
     setResult(undefined);
+    setUnknown(undefined);
     try {
       await api.restoreBudgetAmount(project.projectId);
       setResult({
@@ -234,13 +336,8 @@ export function PolicyDrawer(props: {
       });
       await props.onSaved();
     } catch (e) {
-      setResult({
-        kind: 'error',
-        text:
-          e instanceof GcpSpendApiError
-            ? e.message
-            : 'The amount could not be put back.',
-      });
+      if (unknownOutcome(e)) await findOut(RESTORED_AMOUNT);
+      else setResult({ kind: 'error', text: (e as Error).message });
     } finally {
       setBusy(false);
     }
@@ -251,6 +348,7 @@ export function PolicyDrawer(props: {
     setFieldError(undefined);
     setRefusal(undefined);
     setResult(undefined);
+    setUnknown(undefined);
     const change: PolicyChange = {
       monthlyThreshold: amount,
       capMode,
@@ -307,10 +405,10 @@ export function PolicyDrawer(props: {
       ) {
         const field = e.details!.field as RecipientField;
         setRefusal({ field, text: e.message.replace(`${field}: `, '') });
-      } else if (e instanceof GcpSpendApiError) {
-        setResult({ kind: 'error', text: e.message });
+      } else if (!unknownOutcome(e)) {
+        setResult({ kind: 'error', text: (e as Error).message });
       } else {
-        setResult({ kind: 'error', text: 'The change could not be saved.' });
+        await findOut(savedPolicy(change, aboveCeiling));
       }
     } finally {
       setBusy(false);
@@ -319,18 +417,15 @@ export function PolicyDrawer(props: {
 
   async function restore() {
     setBusy(true);
+    setResult(undefined);
+    setUnknown(undefined);
     try {
       await api.restoreCapAmount(project.projectId);
       setResult({ kind: 'ok', text: 'The spend caps were restored.' });
       await props.onSaved();
     } catch (e) {
-      setResult({
-        kind: 'error',
-        text:
-          e instanceof GcpSpendApiError
-            ? e.message
-            : 'The spend caps could not be restored.',
-      });
+      if (unknownOutcome(e)) await findOut(RESTORED_CAPS);
+      else setResult({ kind: 'error', text: (e as Error).message });
     } finally {
       setBusy(false);
     }
@@ -731,6 +826,26 @@ export function PolicyDrawer(props: {
               )}
             </>
           )}
+          {unknown && (
+            <div ref={told} tabIndex={-1}>
+              <Alert
+                role="alert"
+                status={unknown.found === 'yes' ? 'success' : 'warning'}
+                icon
+                title={unknownText(unknown, reading)}
+                customActions={
+                  unknown.found === 'failed' ? (
+                    <Button
+                      variant="secondary"
+                      onPress={() => findOut(unknown)}
+                    >
+                      Read again
+                    </Button>
+                  ) : undefined
+                }
+              />
+            </div>
+          )}
           {result && (
             <Alert
               role={result.kind === 'ok' ? 'status' : 'alert'}
@@ -746,7 +861,8 @@ export function PolicyDrawer(props: {
           Close
         </Button>
         <Button
-          isDisabled={!valid}
+          // Nothing is sent again before what the last call did is read.
+          isDisabled={!valid || (unknown?.found === 'failed' && !reading)}
           // Pending, not disabled: a disabled button loses the focus, and Escape would no longer close the drawer.
           isPending={busy}
           onPress={() => {

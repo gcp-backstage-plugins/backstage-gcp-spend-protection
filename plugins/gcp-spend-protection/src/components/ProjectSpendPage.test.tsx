@@ -292,7 +292,7 @@ describe('ProjectSpendPage', () => {
     expect(screen.queryByRole('button', { name: /retry/i })).toBeNull();
   });
 
-  it('on a 503 shows the error and a retry, never stale rows, and reloads on retry', async () => {
+  it('on a 503 after a read keeps the rows, says they are old, and reloads on retry', async () => {
     const listProjects = jest
       .fn()
       .mockResolvedValueOnce({ periodKey: '2026-12', projects: [project()] })
@@ -310,8 +310,8 @@ describe('ProjectSpendPage', () => {
     renderPage(fakeApi({ listProjects }));
     await screen.findByRole('row', { name: /Demo A/ });
     await userEvent.click(screen.getByRole('button', { name: /refresh/i }));
-    expect(await screen.findByText(/unavailable/i)).toBeInTheDocument();
-    expect(screen.queryByRole('row', { name: /Demo A/ })).toBeNull();
+    expect(await screen.findByRole('alert')).toHaveTextContent('read earlier');
+    expect(screen.getByRole('row', { name: /Demo A/ })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /retry/i }));
     expect(
       await screen.findByRole('row', { name: /Demo A2/ }),
@@ -436,7 +436,7 @@ describe('ProjectSpendPage', () => {
     expect(within(row).getByText('SOMETHING_NEW')).toBeInTheDocument();
   });
 
-  it('reloads quietly after a save (rows stay on screen), and a failed reload still shows the error', async () => {
+  it('reloads quietly after a save (rows stay on screen), and says when the reload failed', async () => {
     let failNext = false;
     let releaseReload: () => void = () => {};
     const api = fakeApi({
@@ -461,9 +461,10 @@ describe('ProjectSpendPage', () => {
       screen.getByRole('row', { name: /Demo A/, hidden: true }),
     ).toBeInTheDocument();
     await act(async () => releaseReload());
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      /unavailable.*export down/i,
+    await waitFor(() =>
+      expect(document.body).toHaveTextContent('read earlier'),
     );
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 
   // A column of its own, last of ten, is outside the visible table at 1280 px beside a side navigation (#104).
