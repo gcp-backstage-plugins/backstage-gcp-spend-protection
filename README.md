@@ -42,7 +42,7 @@ lifted, arms Google spend caps per service, or stops some VMs and Cloud Run serv
 come from GitHub (nothing is on npm yet), pinned to one commit, the one recommended today:
 
 ```text
-2e22c22b304551c3bfdc04769b6a56df0bdfd25f
+b3eae5455bd13213a90cad2085434d0a435bc503
 ```
 
 It is the `<sha>` of [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github); the whole playbook is
@@ -74,6 +74,8 @@ A hard cap is not a hard limit on the bill:
 
 ## What's new
 
+- **2026-12-28**: a request FinOps settled by saving the policy is closed with **Already settled**, without approving or
+  refusing it; **Refresh** reads the requests again ([#161](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/161)).
 - **2026-12-28**: **Ask to lift again** tries at once what was waiting for a later try
   ([#157](https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection/pull/157)).
 - **2026-12-28**: FinOps approves or rejects exception requests on the page, with another amount or a last day if need
@@ -102,13 +104,13 @@ All changes and what to do when you upgrade: [CHANGELOG.md](CHANGELOG.md).
 | Pub/Sub budget messages several times a day, each one an email | One open alert per project and signal (per crossed threshold for a budget); a repeat is counted on it, and a new one opens only after it resolved (new month, or a quiet period). Shown on the page, not mailed |
 | "Hard caps" that unlink billing and can destroy resources | Reversible caps only, opt-in per environment, with margin, audit and a lift action, through Google spend caps (per service), a workload stop, a webhook or a provider module |
 
-![The /gcp-spend page in shadow mode, synthetic data: a card for a hard cap in force with the reason to give and a Lift the cap button, one exception request to decide with Approve and Reject, then six projects with month-to-date spend, threshold or environment default, share used, pacing, cap, 30-day line and budget state](docs/assets/gcp-spend-page.png)
+![The /gcp-spend page in shadow mode, synthetic data: a card for a hard cap in force with the reason to give and a Lift the cap button, one exception request to decide with Approve, Reject and Already settled, then six projects with month-to-date spend, threshold or environment default, share used, pacing, cap, 30-day line and budget state](docs/assets/gcp-spend-page.png)
 
 The same facts as text (synthetic data, shadow mode, seen by FinOps):
 
 - at the top, a card for the project a hard cap holds: the reason to give, and **Lift the cap**;
 - the requests to decide: who asks what, what applies now, the spend so far, where the project would stop, why, and
-  **Approve** or **Reject**;
+  **Approve**, **Reject** or **Already settled**;
 - a row for each project, with its month-to-date spend, threshold (or the environment default), share used, pacing, cap, the last
   30 days and the budget state; the capped project says so and leads to its card;
 - below the table, the user's own requests.
@@ -135,7 +137,7 @@ What a project owner sees, and what a budget change goes through:
   Budgets API, or opens a change request in Git (`mutationMode: gitops`). Shadow mode, the default, skips that write.
 - **Above the ceiling**, it becomes an exception request with its justification; the `spend-notify` job sends it to
   FinOps by mail, with a ticket as an option. It waits while gcp-core is in shadow mode. FinOps approves it on the
-  page, with another amount or a last day if need be, or rejects it with a reason; nobody decides their own. The
+  page, with another amount or a last day if need be, or rejects it with a reason, or closes it as already settled; nobody decides their own. The
   requester is mailed the decision, and an approval with a last day ends by itself.
 - **Hard cap:** the `enforce-caps` job reads the spend again from the billing export and, past threshold × (1 + margin),
   calls the enforcement provider (`webhook`, `dry-run`, or yours). The page says `(not enforced)` when nothing would,
