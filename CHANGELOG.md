@@ -44,6 +44,9 @@ Whatever the commit you come from:
      FROM spend_request_decisions WHERE expires_on IS NOT NULL AND expired_at IS NULL;
    ```
 
+   Going back before #160 (to `2e22c22`): nothing to undo in the database. Requests closed as settled stay closed, and
+   the older page shows them as `SETTLED` under "My requests", with the reason where one was given.
+
 4. Stop every backend instance. With the files of the version you leave, undo, **newest first**, each migration the
    older version does not have, one command each, from the root of your application (the plugin's database is
    `backstage_plugin_gcp-spend-protection` by default):
@@ -74,29 +77,15 @@ Whatever the commit you come from:
 5. Start the older version. To go back to a version that counted days in UTC, see also the statement in
    [the playbook](HOW_TO_INTEGRATE.md#phase-6-verify-in-shadow-mode).
 
-## Next
+## 2026-12-28
 
 ### Added
 
 - **Already settled**, a third choice on a waiting request: closes it without approving or refusing, for those FinOps
   settled by saving the policy. The queue suggests it where the policy in force already gives what was asked; otherwise
-  a reason is needed. The requester is always mailed. New route `POST /v1/admin/exceptions/:id/settle`, new request status `SETTLED` (#160).
+  a reason is needed. The requester is
+  always mailed. New route `POST /v1/admin/exceptions/:id/settle`, new request status `SETTLED` (#160).
 - The drawer says under the field the amount it read (#158).
-
-### Fixed
-
-- **Refresh**, and a policy saved in the drawer, read the queue of requests again (#160).
-- Addresses encoded twice (`%2540`) or written with a full-width `@` are removed from the logs (#158).
-
-### To do when you upgrade
-
-- **Close the old requests** you had settled by hand with **Already settled** instead of rejecting them (#160).
-- A client of the API that lists requests may now read the status `SETTLED`. No migration (#160).
-
-## 2026-12-28
-
-### Added
-
 - FinOps approves or rejects the exception requests on the page or through `/v1/admin/exceptions`: another amount and a
   last day if need be, a reason to reject, never one's own request; the requester is mailed (#21).
 - `exceptions.capReturnReminderDays` (3) and `exceptions.maxDays` (366): a hard cap that comes back with the end of an
@@ -112,29 +101,39 @@ Whatever the commit you come from:
 
 ### Fixed
 
+- **Refresh**, and a policy saved in the drawer, read the queue of requests again (#160).
+- Addresses encoded twice (`%2540`) or written with a full-width `@` are removed from the logs (#158).
 - **Ask to lift again** tries at once what waited for a later retry (`askedByPerson` in the context of `liftCap`);
   a lift that ends names what runs again, also after a try that was never recorded; the card says beside **Release**
   that a cap raised meanwhile can apply again (#156).
 
 ### To do when you upgrade
 
-From `c0fa991`, with what is under 2026-12-27:
+From `c0fa991`, with what is under 2026-12-27. From `2e22c22`, only what is marked #160 is new: **no migration and no new
+key**.
 
 - **Who decides.** Whoever holds `gcp.spend.admin.manage` now lists, approves and rejects exception requests, the ones
   already pending included, never their own. No new Backstage or Google Cloud permission: check who holds this one
   ([IAM](docs/iam-permissions.md#backstage-permissions-permission-framework)) (#155).
 - **No new key is required.** `exceptions.capReturnReminderDays` (3) and `exceptions.maxDays` (366) have defaults (#155).
-- **Expect old requests under "Requests to decide".** `c0fa991` closed none: a request FinOps settled by saving the
-  policy is still pending. **Reject** asks a reason and mails the requester that the request is refused. **Approve** asks
-  you to confirm "over the policy saved since this request", saves what you approve over it, and mails the requester.
-  Closing one without either came after: see **Already settled** under Next (#160); take that version directly if old
-  requests are waiting (#155).
+- **Expect old requests under "Requests to decide".** A request FinOps settled by saving the policy is still pending,
+  from `c0fa991` as from `2e22c22`. Close each with **Already settled** (#160): the policy stays as it is, and the
+  requester is mailed, in one of two ways:
+  - the policy in force gives what was asked (same cap mode, a threshold at least the one asked, a hard cap stopping no
+    sooner, nothing that ends on a day, no cap stopping the project): the card says so, no reason is asked, and the mail
+    says the policy in force already gives it;
+  - otherwise a reason is required: the mail says the request is closed without approving it, with that reason, which
+    the requester also reads under "My requests".
+
+  **Reject** would mail that the request is refused; **Approve** asks you to confirm "over the policy saved since this
+  request" and saves what you approve over it (#155).
 - **New mails**, through gcp-core notifications (#155):
   - the decision, to the requester;
   - a later exception that replaces one still running, to the requester of the earlier one;
   - where an approval with a last day ends with a hard cap coming back, the approval mail also goes to FinOps
     (`notifications.finopsRecipients`), and both are told again 3 days before;
   - the end of an exception, to its requester;
+  - a request closed as already settled, to its requester (#160);
   - a released cap, to FinOps.
 - **Mails of decisions made while gcp-core logs or is in shadow mode are kept, not dropped**: they leave once it is
   live, 50 at most per `spend-notify` run (every 5 minutes), with the text written at the time (one decided while the
@@ -152,6 +151,7 @@ From `c0fa991`, with what is under 2026-12-27:
   can put the project over its hard cap (#155).
 - **Two migrations** run at start: `20261231010000_workload_restore_errors.js` (#150) and
   `20270101000000_request_decisions.js` (#155).
+- A client of the API that lists requests may now read the status `SETTLED` (#160).
 - A custom provider may read `askedByPerson` in the context of `liftCap`; it is not required to (#157).
 
 ## 2026-12-27
