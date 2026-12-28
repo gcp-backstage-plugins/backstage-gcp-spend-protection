@@ -10,6 +10,8 @@ import {
   percentOfThreshold,
   splitLinks,
   statusLabel,
+  readAmount,
+  amountText,
 } from './view';
 import type { ProjectSpend } from '../api/types';
 
@@ -337,5 +339,45 @@ describe('a cap that waits for the merge of the budget file (#96)', () => {
 
   it('says nothing without a change', () => {
     expect(capChangeText(hard, 'EUR')).toBeNull();
+  });
+});
+
+describe('readAmount', () => {
+  it.each([
+    ['1500', 1500],
+    [' 1500.50 ', 1500.5],
+    ['.5', 0.5],
+    ['10.', 10],
+  ])('reads %s', (text, amount) => {
+    expect(readAmount(text)).toEqual({ amount });
+  });
+
+  it.each(['10,000', '1,5', 'ten', '0', '0.0', '1e3', `1${'0'.repeat(400)}`])(
+    'refuses %s',
+    text => {
+      expect(readAmount(text).amount).toBeUndefined();
+      expect(readAmount(text).error).toBeTruthy();
+    },
+  );
+
+  it.each(['1.000', ' 12.500 ', '0.125', '.500'])(
+    'refuses %s, which reads two ways',
+    text => {
+      expect(readAmount(text).amount).toBeUndefined();
+      expect(readAmount(text).error).toContain('can be read two ways');
+    },
+  );
+
+  it.each([
+    [1000.125, '1000.1250'],
+    [1000.5, '1000.5'],
+    [1000, '1000'],
+  ])('writes %s as a text it reads back', (amount, text) => {
+    expect(amountText(amount)).toBe(text);
+    expect(readAmount(text)).toEqual({ amount });
+  });
+
+  it('says nothing of an empty field', () => {
+    expect(readAmount('  ')).toEqual({});
   });
 });

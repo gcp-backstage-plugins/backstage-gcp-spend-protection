@@ -572,3 +572,36 @@ describe('alerts.contacts.writeToGit', () => {
     ]);
   });
 });
+
+describe('exceptions', () => {
+  const read = (exceptions?: object) => {
+    const r = readSpendProtectionConfig({ exceptions });
+    if (!r.configured) throw new Error('expected configured');
+    return r;
+  };
+
+  it('notifies three days before and takes a year by default', () => {
+    expect(read().config.exceptions).toEqual({
+      capReturnReminderDays: 3,
+      maxDays: 366,
+    });
+    expect(read().issues).toEqual([]);
+  });
+
+  it('reads both, also as strings', () => {
+    expect(
+      read({ capReturnReminderDays: '0', maxDays: 30 }).config.exceptions,
+    ).toEqual({ capReturnReminderDays: 0, maxDays: 30 });
+  });
+
+  it.each([{ capReturnReminderDays: -1 }, { maxDays: 0 }, { maxDays: 'soon' }])(
+    'reports %j and keeps the defaults',
+    value => {
+      const r = read(value);
+      expect(r.issues.map(i => i.path)).toEqual([
+        `gcpSpendProtection.exceptions.${Object.keys(value)[0]}`,
+      ]);
+      expect(r.config.exceptions.maxDays).toBe(366);
+    },
+  );
+});

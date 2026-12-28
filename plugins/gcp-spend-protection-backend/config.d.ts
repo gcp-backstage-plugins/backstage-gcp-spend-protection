@@ -64,6 +64,12 @@ export interface Config {
       /** Also record an ITSM event for each exception request (through gcp-core ITSM). Default false. */
       itsm?: boolean;
     };
+    exceptions?: {
+      /** Days before the end of an exception at which a hard cap that comes back is told again. Default 3. */
+      capReturnReminderDays?: number;
+      /** The furthest last day an approval can be given, in days from today. Default 366. */
+      maxDays?: number;
+    };
     billingExport?: {
       enabled?: boolean;
       /** `<project>.<dataset>.<table>` of the standard usage cost export. */

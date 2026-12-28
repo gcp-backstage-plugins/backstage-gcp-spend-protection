@@ -39,6 +39,19 @@ async function closeDrawer() {
 }
 
 describe('ProjectSpendPage', () => {
+  it('puts the queue of requests before the project list', async () => {
+    renderPage(
+      fakeApi({
+        getSettings: jest.fn(async () => ({ ...settings, canManage: true })),
+      }),
+    );
+    const queue = await screen.findByText('Requests to decide');
+    const table = screen.getByRole('grid', { name: 'Project spend' });
+    expect(queue.compareDocumentPosition(table)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+
   it('shows a loading state, then one row per project with spend, threshold, % bar, pacing, cap, sparkline and top services', async () => {
     renderPage(fakeApi());
     expect(screen.getByText(/loading/i)).toBeInTheDocument();

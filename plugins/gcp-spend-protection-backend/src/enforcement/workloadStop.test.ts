@@ -69,7 +69,10 @@ function setup(
     });
   const running = () =>
     [...google.vms.values()].filter(v => v.status === 'RUNNING').length;
-  return { google, rows, enforce, lift, running };
+  const pass = (ms: number) => {
+    clock += ms;
+  };
+  return { google, rows, enforce, lift, running, pass };
 }
 
 describe('the deadline of a call', () => {
@@ -426,4 +429,59 @@ describe('the remainders of the lift button (#156)', () => {
       expect([...rows.values()][0].state).toBe('left');
     },
   );
+});
+
+describe('what a person asks of a start that fails (#157)', () => {
+  const failing = async () => {
+    const app = setup();
+    app.google.addVm(PROJECT, 'web');
+    await app.enforce();
+    app.google.fail('instances.start', { code: 'FORBIDDEN' });
+    await app.lift();
+    const row = () => [...app.rows.values()][0];
+    return { ...app, row };
+  };
+  const starts = (app: { google: { calls: string[] } }) =>
+    app.google.calls.filter(c => c.startsWith('instances.start')).length;
+
+  it('does not delay the automatic tries', async () => {
+    const app = await failing();
+    const { startFailures, startAfter } = app.row();
+    for (let i = 0; i < 4; i++) {
+      app.google.fail('instances.start', { code: 'FORBIDDEN' });
+      app.pass(1000);
+      await app.lift(undefined, true);
+    }
+    expect(starts(app)).toBe(5);
+    expect(app.row()).toMatchObject({ startFailures, startAfter });
+    app.pass(startAfter!.getTime() - Date.parse('2026-06-01T00:00:00Z'));
+    expect((await app.lift()).status).toBe('lifted');
+  });
+
+  it('tries once after the 7 days, when a person asks', async () => {
+    const app = await failing();
+    app.pass(8 * 86_400_000);
+    await app.lift();
+    expect(starts(app)).toBe(1);
+    app.google.fail('instances.start', { code: 'FORBIDDEN' });
+    await app.lift(undefined, true);
+    expect(starts(app)).toBe(2);
+    await app.lift();
+    expect(starts(app)).toBe(2);
+    await app.lift(undefined, true);
+    expect(app.running()).toBe(1);
+  });
+
+  it('tries at once over a failure the job has not read yet', async () => {
+    const app = setup();
+    app.google.addVm(PROJECT, 'web');
+    await app.enforce();
+    app.google.slow.start = true;
+    await app.lift();
+    app.google.slow.startError = 'ZONE_RESOURCE_POOL_EXHAUSTED';
+    app.google.finish();
+    app.google.slow.start = false;
+    app.google.slow.startError = '';
+    expect((await app.lift(undefined, true)).status).toBe('lifted');
+  });
 });

@@ -29,6 +29,7 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-core-react';
 import { gcpSpendApiRef, GcpSpendApiError } from '../api/GcpSpendClient';
 import type { MyRequest, ProjectSpend, SpendSettings } from '../api/types';
+import { ApprovalQueue } from './ApprovalQueue';
 import { LiftCap } from './LiftCap';
 import { PolicyDrawer } from './PolicyDrawer';
 import { Sparkline } from './Sparkline';
@@ -116,6 +117,7 @@ export function ProjectSpendPage() {
   const [state, setState] = useState<State>({ kind: 'loading' });
   const [filters, setFilters] = useState<ProjectFilters>({});
   const [editing, setEditing] = useState<string>();
+  const [loads, setLoads] = useState(0);
 
   /** A read that followed a lift failed: what is on screen stays, and is said to be old. */
   const [stale, setStale] = useState(false);
@@ -139,7 +141,10 @@ export function ProjectSpendPage() {
   const load = useCallback(
     async (mode: 'first' | 'quiet' | 'keep' = 'first') => {
       const seq = ++latest.current;
-      if (mode === 'first') setState({ kind: 'loading' });
+      if (mode === 'first') {
+        setState({ kind: 'loading' });
+        setLoads(n => n + 1);
+      }
       try {
         const [settings, list, requests] = await Promise.all([
           api.getSettings(),
@@ -451,6 +456,14 @@ export function ProjectSpendPage() {
             title={`Entries of the budgets configuration that match no project with a saved threshold: ${settings.budgetUnmatched.join(
               ', ',
             )}`}
+          />
+        )}
+        {settings.canManage && (
+          <ApprovalQueue
+            // Read again with the page.
+            key={loads}
+            shadowMode={settings.shadowMode}
+            onDecided={() => load('quiet')}
           />
         )}
         {projects.length === 0 ? (

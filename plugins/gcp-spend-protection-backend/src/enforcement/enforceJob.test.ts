@@ -709,6 +709,66 @@ describeWithPostgres('hard-cap enforcement on PostgreSQL 16', () => {
       expect(calls.lift.map(c => !!c.askedByPerson)).toEqual([true, false]);
     });
 
+    it('spends no try of the job and pushes none back when a person asks again (#157)', async () => {
+      await policy();
+      const { deps, at, notifications } = setup({
+        lift: async () => ({ status: 'failed' as const, actions: [] }),
+      });
+      await runEnforcement(deps);
+      await ask(deps);
+      const [first] = await caps();
+      for (let i = 0; i < 6; i++) {
+        at(new Date(deps.now().getTime() + 1000));
+        await ask(deps);
+      }
+      const [cap] = await caps();
+      expect(cap.liftAttempts).toBe(first.liftAttempts);
+      expect(cap.nextAttemptAt).toEqual(first.nextAttemptAt);
+      expect(notifications.outbox).toHaveLength(1);
+    });
+
+    it('takes the sooner try that the answer to a person asks for', async () => {
+      await policy();
+      let retryAfterSeconds: number | undefined = undefined;
+      const { deps, at } = setup({
+        lift: async () => ({
+          status: 'failed' as const,
+          actions: [],
+          retryAfterSeconds,
+        }),
+      });
+      await runEnforcement(deps);
+      await ask(deps);
+      retryAfterSeconds = 60;
+      at(new Date(deps.now().getTime() + 1000));
+      await ask(deps);
+      expect((await caps())[0].nextAttemptAt).toEqual(
+        new Date(deps.now().getTime() + 60_000),
+      );
+    });
+
+    it('leaves an overdue try due, and mails the stop of the tries once', async () => {
+      await policy();
+      const { deps, at, notifications } = setup({
+        lift: async () => ({ status: 'failed' as const, actions: [] }),
+      });
+      await runEnforcement(deps);
+      await ask(deps);
+      const [first] = await caps();
+      at(new Date(first.nextAttemptAt!.getTime() + 1000));
+      await ask(deps);
+      expect((await caps())[0].nextAttemptAt).toEqual(first.nextAttemptAt);
+      for (let i = 0; i < 8; i++) {
+        at(new Date(deps.now().getTime() + 7 * 3600_000));
+        await runEnforcement(deps);
+      }
+      expect((await caps())[0].liftAttempts).toBe(5);
+      const mails = notifications.outbox.length;
+      await ask(deps);
+      await ask(deps);
+      expect(notifications.outbox).toHaveLength(mails);
+    });
+
     it('widens what a lift covers when a person asks again, not the job, not a release', async () => {
       const { deps, at } = await underWay();
       expect(await held()).toBe(120);

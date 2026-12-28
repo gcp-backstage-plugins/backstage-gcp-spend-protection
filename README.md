@@ -129,7 +129,8 @@ What a project owner sees, and what a budget change goes through:
 - **Within the ceiling**, it is saved and audited, then the `budget-sync` job writes the Cloud Billing budget through the
   Budgets API, or opens a change request in Git (`mutationMode: gitops`). Shadow mode, the default, skips that write.
 - **Above the ceiling**, it becomes an exception request with its justification; the `spend-notify` job sends it to
-  FinOps by mail, with a ticket as an option. It waits while gcp-core is in shadow mode.
+  FinOps by mail, with a ticket as an option. It waits while gcp-core is in shadow mode. FinOps approves it on the
+  page, with another amount or a last day if need be, or rejects it with a reason; nobody decides their own.
 - **Hard cap:** the `enforce-caps` job reads the spend again from the billing export and, past threshold × (1 + margin),
   calls the enforcement provider (`webhook`, `dry-run`, or yours). The page says `(not enforced)` when nothing would.
 - **Google spend caps:** with `gcp-native-spend-cap`, allow-listed projects get one Google cap per listed service

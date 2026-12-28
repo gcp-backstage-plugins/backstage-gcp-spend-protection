@@ -228,3 +228,64 @@ export interface CapPreview {
   /** Not everything could be listed. */
   partial: boolean;
 }
+
+/** An exception request waiting for FinOps. @public */
+export interface ExceptionRequest {
+  id: number;
+  /** Sent back with the decision: the request as it was read. */
+  version: string;
+  projectId: string;
+  requesterEmail: string;
+  requestedThreshold: number;
+  requestedCapMode: 'SOFT' | 'HARD';
+  requestedMarginPct: number | null;
+  justification: string;
+  createdAt: string;
+  /** The environment that rules the request. */
+  environment: string | null;
+  /** False: the inventory could not be read; approving may be refused. */
+  environmentKnown: boolean;
+  /** Month-to-date net cost. */
+  spendToDate: number;
+  currentThreshold: number | null;
+  currentCapMode: 'SOFT' | 'HARD' | null;
+  /** The amount at which the saved hard cap stops the project; null: none. */
+  currentStopsAt: number | null;
+  /**
+   * The dated exceptions that run, in the order they were given, and what applied before the first of them (null: no
+   * policy). `hardCapReturns` of the common package reads them.
+   */
+  exceptions: {
+    base: {
+      monthlyThreshold: number;
+      capMode: 'SOFT' | 'HARD';
+      hardCapMarginPct: number | null;
+    } | null;
+    running: Array<{
+      expiresOn: string;
+      monthlyThreshold: number;
+      capMode: 'SOFT' | 'HARD';
+      hardCapMarginPct: number | null;
+    }>;
+  };
+  /** The furthest last day an approval can be given. */
+  lastDayMax: string;
+  ceiling: number | null;
+  currency: string | null;
+  /** The caller asked for it: somebody else decides. */
+  ownRequest: boolean;
+  /** The policy was saved after the request. */
+  changedSince: boolean;
+  /** The ITSM ticket of the request, when one was opened. */
+  ticketKey?: string | null;
+  ticketUrl?: string | null;
+}
+
+/** @public */
+export interface ExceptionApproval {
+  version: string;
+  monthlyThreshold?: number;
+  /** `YYYY-MM-DD`, the last day it holds. */
+  expiresOn?: string;
+  overChange?: boolean;
+}

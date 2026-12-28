@@ -604,8 +604,9 @@ cap holds has a card at the top, and its row says so and leads there. Someone wh
 card follows the lift by itself and says how it ended; when no answer comes (a proxy time-out), it says "being
 checked", not that the lift failed. It reads again every 15
 seconds, after five minutes every 5 minutes, and not while the tab is hidden. FinOps gets **Release: restored by hand** once a lift does not end.
-**Ask to lift again** asks the provider at once, without waiting for the next try of a start that failed; a cap
-raised since the first ask is covered by it, not by a release.
+**Ask to lift again** asks the provider at once, without waiting for the next try of a start that failed; it spends
+none of the job's tries and does not push the next one back. A cap raised since the first ask is covered by it, not by
+a release.
 The provider receives the state it returned when it capped. **Until the provider answers `lifted`, the page
 says `lift not confirmed`, not `capped`**, and the job asks again with the same `capId`, up to 5 times. Such a cap holds
 back the next one: each run that would cap logs it, the page says it, and `finopsRecipients` are mailed once a month;
@@ -748,7 +749,7 @@ At the crossing (billing export, as for `webhook`), for a project listed now:
   **After 7 days** the plugin stops asking and says so in a mail and on the page. The lift stays not confirmed, and **no
   new cap is applied to the project**, Google spend caps included, until it is settled: somebody starts the VM (seen
   within 5 minutes), or FinOps releases the cap (`POST /api/gcp-spend-protection/v1/projects/<gcp-project-id>/lift-cap`
-  with `{"release": true}`).
+  with `{"release": true}`). **Ask to lift again** still tries it once at each press.
 - A VM that got the exclusion label since the cap is not started, and is named as left as it is (proposed).
 - **Every end names what was left as it is**, on the page and by mail, however many times the lift was asked, until a
   later lift reads it running. A release asks Google nothing: it names what was off when last read.
@@ -888,6 +889,10 @@ Cloud Billing budget file follow the saved amount. A later change of the file is
 **To go back** to a version without `20261231000000_cap_gate.js`: **that version applies every saved cap at once, the
 ones refused in Git included.** Merge, or save back what waits or was refused, stop every instance, then undo the
 migration as for the others (`npx knex migrate:down 20261231000000_cap_gate.js …`).
+
+**To go back** to a version without `20270101000000_request_decisions.js`: that version ends no approval. Note the
+approvals that have a last day still to come, to undo them by hand, then run
+`npx knex migrate:down 20270101000000_request_decisions.js …` first (newest first).
 
 - A project turned back to a soft budget gets a change request that removes the three fields. A soft budget's file is
   what it was before.
@@ -1044,6 +1049,32 @@ on a new branch in the meantime.
 - `GET /api/gcp-spend-protection/v1/settings` answers the mode, mutation mode, currency, environment guardrails and
   `canManage` (the caller holds `gcp.spend.admin.manage`; additive field);
   `GET /v1/requests` lists only the caller's own exception requests.
+- **FinOps decides exception requests** on `/gcp-spend`, under "Requests to decide" (`gcp.spend.admin.manage`), or
+  through `GET /v1/admin/exceptions` and `POST /v1/admin/exceptions/:id/approve` (`version` as listed; optional
+  `monthlyThreshold`, `expiresOn` as `YYYY-MM-DD`, `overChange`) or `/reject` (`version`, `reason`). Nobody decides
+  their own request (403 `OWN_REQUEST`). A request already decided answers 409 `ALREADY_DECIDED`, one its requester
+  changed meanwhile 409 `REQUEST_CHANGED`, a policy saved after the request 409 `POLICY_CHANGED` unless `overChange`
+  is true, and a change the environment does not allow 422 `POLICY_REJECTED`. An approval is a save like any other:
+  audited (`threshold_request.approve`), written to the budget, and a hard cap still waits for its merge where
+  `writeHardCap` is on. The requester is mailed the decision through gcp-core notifications (topic `spend.request`),
+  retried by `spend-notify`.
+- **An approval with a last day** ends the day after it (US Pacific), at the next `spend-notify` run: the policy that
+  was there before is saved again (a project that had none gets its environment's `maxSelfServiceThreshold`, soft),
+  audited `threshold_request.expire`, and the requester is told. If a person saved the policy after the approval, it is
+  left as it is, and the requester is told that too. A lower threshold can put the project over its hard cap: the next
+  `enforce-caps` run then applies it.
+- **Exceptions that follow one another** before the first ends: the last one given applies; when the last that runs
+  ends, what applied before the first comes back. An approval without a last day replaces them all.
+- **A hard cap that comes back** with the end of an exception, what applied before or an earlier exception that takes
+  over, is told in the approval mail, to the requester and `notifications.finopsRecipients`, with the day, the spend so
+  far and the amount at which the project stops, and again `exceptions.capReturnReminderDays` days before (default 3;
+  not twice when the approval is that close to the end). While gcp-core only logs or is in shadow, that notice is tried
+  at each run and leaves once it goes live, if the day has not come.
+  `exceptions.maxDays` (default 366) is the furthest last day that can be given. While the plugin runs in shadow mode,
+  the mails and the dialog say that nothing is written outside Backstage and no cap acts.
+- Amounts typed on the page take a decimal point; three digits after it (`1.000`) are refused, as they read two ways.
+- When the project inventory cannot be read, the queue still opens and a request can be rejected; an approval answers
+  503 `UPSTREAM_UNAVAILABLE`.
 - An exception request (202 above) is sent once to `notifications.finopsRecipients` by the `spend-notify` job (every
   5 minutes; retried on a provider failure), with an ITSM event when `notifications.itsm` is true. While gcp-core
   only logs (`gcpCore.notifications.mode: log`, its default) or runs in shadow, or when neither recipients nor ITSM

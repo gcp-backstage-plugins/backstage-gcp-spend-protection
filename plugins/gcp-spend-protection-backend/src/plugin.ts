@@ -25,6 +25,11 @@ import {
   gcpSpendEnforcementExtensionPoint,
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-node';
 import Router from 'express-promise-router';
+import { createExceptionsRouter } from './api/exceptionsRouter';
+import { sendDecisionMails } from './requests/decisionMail';
+import { expireApprovals, remindReturningCaps } from './requests/exceptions';
+import { createRequestDecisions } from './store/RequestDecisions';
+import { quietNotifications } from './util/quietNotifications';
 import { createProjectsRouter, RequestAccess } from './api/projectsRouter';
 import { ALERT_RESOLVE_JOB, runAlertResolution } from './alerts/resolveJob';
 import { runSpendScan, SPEND_SCAN_JOB } from './billing/spendScan';
@@ -156,6 +161,8 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
         const knex = await deps.database.getClient();
         await applyMigrations(knex);
         const store = createSpendStore(knex);
+        // Every mail of the plugin: what the provider says of a failure holds no address.
+        const mails = quietNotifications(deps.gcpCore.notifications);
 
         const read = readSpendProtectionConfig(
           deps.config.getOptional(GCP_SPEND_PROTECTION_CONFIG_ROOT),
@@ -473,7 +480,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
             (await listInventory()).find(p => p.projectId === projectId),
           installation: installationLabel,
           audit,
-          notifications: deps.gcpCore.notifications,
+          notifications: mails,
           recipients: config?.notifications.finopsRecipients ?? [],
           logger,
           now: () => new Date(),
@@ -562,7 +569,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                 audit,
                 logger,
                 now: () => new Date(),
-                notifications: deps.gcpCore.notifications,
+                notifications: mails,
                 recipients: config?.notifications.finopsRecipients ?? [],
                 observe: async projectId =>
                   (
@@ -664,6 +671,40 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
           }),
         );
 
+        const decisions = createRequestDecisions(knex);
+        const decisionMails = () =>
+          sendDecisionMails({
+            decisions,
+            notifications: mails,
+            logger,
+            now: () => new Date(),
+          });
+        const capAppliesOn: 'merge' | 'save' = capsWaitForMerge
+          ? 'merge'
+          : 'save';
+        const exceptionSettings = {
+          capReturnReminderDays: config?.exceptions.capReturnReminderDays ?? 3,
+          maxDays: config?.exceptions.maxDays ?? 366,
+          finopsRecipients: config?.notifications.finopsRecipients ?? [],
+          shadow: config?.mode !== 'active',
+        };
+        router.use(
+          createExceptionsRouter({
+            logger,
+            now: () => new Date(),
+            currency: config?.currency,
+            access,
+            store,
+            environments: config?.environments ?? {},
+            decisions,
+            readProjects,
+            settings: exceptionSettings,
+            capAppliesOn,
+            writes: createTransactionalWrites(knex),
+            tell: decisionMails,
+          }),
+        );
+
         const pubsub = config?.pubsub;
         if (pubsub?.enabled) {
           if (pubsub.expectedAudience && pubsub.expectedServiceAccount) {
@@ -762,7 +803,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                           stateOf: ref =>
                             gcpCore.gitops.getChangeRequestState(ref),
                           audit,
-                          notifications: gcpCore.notifications,
+                          notifications: mails,
                           recipients: config.notifications.finopsRecipients,
                           logger,
                           now: () => new Date(),
@@ -782,7 +823,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                           project,
                         )
                       : undefined,
-                  notifications: gcpCore.notifications,
+                  notifications: mails,
                   logger,
                   now: () => new Date(),
                 }),
@@ -798,11 +839,25 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
               knex,
               lockKey: `${GCP_SPEND_PROTECTION_PLUGIN_ID}:${SPEND_NOTIFY_JOB}`,
               logger,
-              run: () =>
-                runRequestNotifications({
+              run: async () => {
+                const expiry = {
+                  store,
+                  decisions,
+                  writes: createTransactionalWrites(knex),
+                  environments: config.environments,
+                  capAppliesOn,
+                  settings: exceptionSettings,
+                  notifications: mails,
+                  logger,
+                  now: () => new Date(),
+                };
+                await expireApprovals(expiry);
+                await remindReturningCaps(expiry);
+                await decisionMails();
+                return runRequestNotifications({
                   store,
                   outbox,
-                  notifications: gcpCore.notifications,
+                  notifications: mails,
                   itsm: gcpCore.itsm,
                   writes: createTransactionalWrites(knex),
                   settings: config.notifications,
@@ -811,7 +866,8 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                     : undefined,
                   logger,
                   now: () => new Date(),
-                }),
+                });
+              },
               describe: r => r.status,
             }),
           });
@@ -840,7 +896,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                   simulatedSpend,
                   audit,
                   environmentOf: async () => undefined,
-                  notifications: deps.gcpCore.notifications,
+                  notifications: mails,
                   recipients: config.notifications.finopsRecipients,
                   logger,
                   now: () => new Date(),
@@ -879,7 +935,7 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
                       native: { ...native, lookup: readProject },
                     };
                   })(),
-                  notifications: deps.gcpCore.notifications,
+                  notifications: mails,
                   recipients: config.notifications.finopsRecipients,
                   logger,
                   now: () => new Date(),

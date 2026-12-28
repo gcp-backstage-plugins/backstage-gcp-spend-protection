@@ -47,6 +47,7 @@ Whatever the commit you come from:
 
    | Migration | Came with | Undoing it forgets |
    |---|---|---|
+   | `20270101000000_request_decisions.js` | #21 | the amounts and last days of the approvals: none ends by itself after it |
    | `20261231010000_workload_restore_errors.js` | #150 | why a stopped resource could not be restored |
    | `20261231000000_cap_gate.js` | #141 | what waits or was refused: **the older version applies every saved cap at once** |
    | `20261230000000_budget_amounts.js` | #127 | what was written to Google and the noted differences |
@@ -68,28 +69,42 @@ Whatever the commit you come from:
 
 ### Added
 
-- **Lift the cap** from `/gcp-spend`: a card for each project a cap holds, with a reason, followed to its end (#149).
+- FinOps approves or rejects the exception requests on the page or through `/v1/admin/exceptions`: another amount and a
+  last day if need be, a reason to reject, never one's own request; the requester is mailed (#21).
+- `exceptions.capReturnReminderDays` (3) and `exceptions.maxDays` (366): a hard cap that comes back with the end of an
+  exception is told to FinOps and the requester in the approval mail and again before the day (#21).
+- No e-mail address in the logs, also inside the text of a mail provider (#21).
+
+### Changed
+
+- An amount with three digits after the point (`1.000`) is refused in the fields of `/gcp-spend`, with what to write
+  (#21).
+- **Ask to lift again** spends none of the job's tries, pushes none back, and after the 7 days of a start that fails
+  still tries once (#157).
+
+## 2026-12-28
 
 ### Fixed
 
 - **Ask to lift again** tries at once what waited for a later retry (`askedByPerson` in the context of `liftCap`);
   a lift that ends names what runs again, also after a try that was never recorded; the card says beside **Release**
   that a cap raised meanwhile can apply again (#156).
-- A lift names what an earlier try left as it is, and a second lift or an answer without a report takes nothing away
-  (#149).
-- "The plugin cannot read or restore it" goes once a read succeeds, and a lift asked again by a person covers a cap
-  raised meanwhile (#154).
 
 ## 2026-12-27
 
 ### Fixed
 
+- A lift names what an earlier try left as it is, and a second lift or an answer without a report takes nothing away
+  (#149).
+- "The plugin cannot read or restore it" goes once a read succeeds, and a lift asked again by a person covers a cap
+  raised meanwhile (#154).
 - A workload stop that could not restore everything: the project takes no new cap until it is settled; every VM and
   Cloud Run service left off is named, on the page and by mail; a lift covers the cap as it was when it was asked, so a
   cap raised meanwhile applies once the project is settled (#150).
 
 ### Added
 
+- **Lift the cap** from `/gcp-spend`: a card for each project a cap holds, with a reason, followed to its end (#149).
 - `gitops.writeHardCap`, **off by default**: the budget file of a hard-cap project carries `capMode`,
   `hardCapMarginPct` and `capEnforcement`, a note of who would act that enforces nothing (#141). With it on, **a hard
   cap (new, raised, lowered, another margin, turned soft) takes effect when its change request is merged**; until then

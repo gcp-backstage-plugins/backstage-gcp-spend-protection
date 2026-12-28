@@ -7,3 +7,4 @@ export * from './contacts';
 export * from './enforcement';
 export * from './nativeSpendCap';
 export * from './billingMonth';
+export * from './exceptions';

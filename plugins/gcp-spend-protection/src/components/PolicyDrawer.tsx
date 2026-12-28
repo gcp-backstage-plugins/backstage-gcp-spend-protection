@@ -37,10 +37,11 @@ import {
   safeHref,
   notEnforcedWarning,
   pausedAtOnce,
+  readAmount,
+  amountText,
 } from './view';
 
-/** What the number controls took: digits, with a decimal point for an amount. `Number()` alone takes `0x10`. */
-const AMOUNT = /^\s*(\d+(\.\d*)?|\.\d+)\s*$/;
+/** What the margin control takes. `Number()` alone takes `0x10`. */
 const WHOLE = /^\s*\d+\s*$/;
 
 type Result = { kind: 'ok' | 'error'; text: string };
@@ -145,11 +146,11 @@ export function PolicyDrawer(props: {
       project.cap?.status ?? '',
     );
 
-  const [threshold, setThreshold] = useState(
-    String(
-      project.policy?.monthlyThreshold ?? project.effectiveThreshold ?? '',
-    ),
-  );
+  const [threshold, setThreshold] = useState(() => {
+    const saved =
+      project.policy?.monthlyThreshold ?? project.effectiveThreshold;
+    return saved === undefined || saved === null ? '' : amountText(saved);
+  });
   const [capMode, setCapMode] = useState<'SOFT' | 'HARD'>(
     project.policy?.capMode ?? 'SOFT',
   );
@@ -194,16 +195,11 @@ export function PolicyDrawer(props: {
   const hardAllowed =
     env?.allowedCapModes === 'soft_or_hard' ||
     (env?.allowedCapModes === 'hard_admin_only' && isFinOps);
-  const amount = Number(threshold);
-  const notANumber = threshold.trim() !== '' && !AMOUNT.test(threshold);
-  const marginPct = Number(margin);
   // Why the typed amount cannot be saved, said at the field. A blank field says nothing.
-  let amountError: string | undefined;
-  if (notANumber)
-    amountError = 'Enter an amount in digits, for example 1500.50.';
-  else if (threshold.trim() !== '' && amount <= 0)
-    amountError = 'Enter an amount above 0.';
-  else if (!Number.isFinite(amount)) amountError = 'This amount is too large.';
+  const read = readAmount(threshold);
+  const amount = read.amount ?? 0;
+  const amountError = read.error;
+  const marginPct = Number(margin);
   const thresholdError = amountError ?? fieldError;
   const aboveCeiling =
     !!env && !isFinOps && !amountError && amount > env.maxSelfServiceThreshold;

@@ -78,6 +78,9 @@ export function fakeApi(
     liftCap: jest.fn(async () => ({ cap: { status: 'lifted' as const } })),
     capPreview: jest.fn(async () => ({ preview: null })),
     listMyRequests: jest.fn(async () => []),
+    listExceptions: jest.fn(async () => []),
+    approveException: jest.fn(async () => ({ waitsForMerge: false })),
+    rejectException: jest.fn(async () => ({})),
     restoreBudgetAmount: jest.fn(async () => {}),
     updatePolicy: jest.fn(async () => ({
       outcome: 'applied' as const,
