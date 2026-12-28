@@ -345,9 +345,26 @@ export async function previewWorkloads(
   };
 }
 
+const GIVE_BACK =
+  'Give the plugin back the permission to read and change what it cannot restore, or restore it by hand, or have FinOps release the cap.';
+/** Marks a restore fault that a later read did not meet: no longer true, but already said. */
+const PASSED = 'passed: ';
+const hasPassed = (why: string | null | undefined) => !!why?.startsWith(PASSED);
+const passed = (why: string | null | undefined) =>
+  why && !hasPassed(why) ? `${PASSED}${why}` : why;
+
+/** One line for each resource a lift left as it is, with why. */
+const leftAsItIs = (rows: WorkloadStop[]) =>
+  rows
+    .filter(r => r.state === 'left' && r.restoreError && !r.startError)
+    .map(r => `${short(r.resource)}: left as it is, ${r.restoreError}`);
+
 export function createWorkloadStopProvider(
   deps: WorkloadStopDeps,
-): GcpSpendEnforcementProvider {
+): GcpSpendEnforcementProvider & {
+  /** For a release, from the records alone. */
+  stillOff(capId: string): Promise<string[]>;
+} {
   const { clients, records, logger } = deps;
   const recent = (at: Date | null) =>
     !!at && deps.now().getTime() - at.getTime() < IN_FLIGHT_MS;
@@ -578,7 +595,7 @@ export function createWorkloadStopProvider(
       return { status: 'enforced', actions, preState };
     },
 
-    async liftCap(projectId, _actor, { capId, signal }) {
+    async liftCap(projectId, _actor, { capId, signal, askedByPerson }) {
       // From now on no enforce of this cap stops anything.
       await records.askLift(capId, projectId, deps.now());
       const began = deps.now().getTime();
@@ -586,35 +603,52 @@ export function createWorkloadStopProvider(
       /** Still under way at Google. */
       const waiting: string[] = [];
       const restored: string[] = [];
-      const left: string[] = [];
+      /** Faults said before, gone at a good read, and back now. */
+      const returned = new Set<string>();
       let nextStart: number | undefined;
       let remaining = 0;
       const leave = async (row: WorkloadStop, why: string) => {
-        await save(row, { state: 'left', startError: null });
-        left.push(`${short(row.resource)}: left as it is, ${why}`);
+        // The reason is kept: the resource is named at every end until it is read running.
+        await save(row, {
+          state: 'left',
+          startError: null,
+          restoreError: why,
+        });
       };
       const back = async (row: WorkloadStop) => {
-        await save(row, { state: 'restored' });
+        await save(row, { state: 'restored', restoreError: null });
         restored.push(short(row.resource));
       };
       const notBefore = (at: Date) => {
         nextStart = Math.min(nextStart ?? at.getTime(), at.getTime());
       };
-      /** Capacity, quota or a refusal: asked again with a new request, later each time. */
+      /**
+       * Capacity, quota or a refusal: asked again with a new request, later each time. A failure that comes while the
+       * next automatic try is still ahead is of a try a person asked for: it counts for nothing and pushes nothing back.
+       */
       const startFailed = async (row: WorkloadStop, why: string) => {
-        const failures = (row.startFailures ?? 0) + 1;
-        const startAfter = new Date(
-          deps.now().getTime() + startWaitMs(failures),
-        );
-        await save(row, {
+        const ahead =
+          row.startAfter && row.startAfter.getTime() > deps.now().getTime();
+        const failures = (row.startFailures ?? 0) + (ahead ? 0 : 1);
+        const startAfter = ahead
+          ? row.startAfter!
+          : new Date(deps.now().getTime() + startWaitMs(failures));
+        const next = {
           startRequestId: null,
           startFailures: failures,
           startAfter,
           startFailedSince: row.startFailedSince ?? deps.now(),
           startError: why,
-        });
+        };
+        await save(row, next);
         notBefore(startAfter);
+        return { ...row, ...next };
       };
+
+      const givenUp = (row: WorkloadStop) =>
+        !!row.startFailedSince &&
+        deps.now().getTime() - row.startFailedSince.getTime() >=
+          START_GIVE_UP_MS;
 
       const liftVm = async (stored: WorkloadStop) => {
         const name = short(stored.resource);
@@ -668,7 +702,11 @@ export function createWorkloadStopProvider(
             return undefined;
           }
           const why = start && failedWith(start);
-          if (why) return startFailed(current, why);
+          if (why) {
+            current = await startFailed(current, why);
+            // A person who asks is not answered with the failure of an earlier try.
+            if (!askedByPerson) return undefined;
+          }
           // Long asked and nothing came of it, the operation forgotten: a new request.
           if (
             !start &&
@@ -678,7 +716,12 @@ export function createWorkloadStopProvider(
             current = { ...current, startRequestId: null };
           }
         }
+        // Seven days asked: not asked again, and the cap stays unsettled (`workload-start-limit`).
+        if (givenUp(current) && !askedByPerson) {
+          return save(current, { startRequestId: null });
+        }
         if (
+          !askedByPerson &&
           current.startAfter &&
           current.startAfter.getTime() > deps.now().getTime()
         ) {
@@ -698,7 +741,8 @@ export function createWorkloadStopProvider(
         } catch (e) {
           // A refusal of one VM spends no attempt of the lift: the others go on.
           if (!refused(e) || isMissing(e)) throw e;
-          return startFailed(asked, errorSummary(e));
+          await startFailed(asked, errorSummary(e));
+          return undefined;
         }
         const after = await clients.getInstance(row.resource);
         if (after.status === 'RUNNING') return back(asked);
@@ -748,23 +792,46 @@ export function createWorkloadStopProvider(
         return undefined;
       };
 
+      /** A resource left as it is stops being named only once a reading proves that it runs. */
+      const lookAtLeft = async (row: WorkloadStop) => {
+        try {
+          if (row.kind === 'vm') {
+            const vm = await clients.getInstance(row.resource);
+            const before = row.before as VmBefore;
+            if (vm.id === before.id && vm.status === 'RUNNING') await back(row);
+          } else {
+            const service = await clients.getService(row.resource);
+            const before = row.before as RunBefore;
+            if (service.uid === before.uid && !atZero(service.scaling)) {
+              await back(row);
+            }
+          }
+        } catch (e) {
+          deps.logger.warn(
+            `${short(row.resource)}: left as it is, not read: ${errorSummary(
+              e,
+            )}`,
+          );
+        }
+      };
+
       for (const row of await records.list(capId)) {
         const name = short(row.resource);
-        const expired =
-          !!row.startFailedSince &&
-          (row.state === 'stopped' || row.state === 'planned') &&
-          deps.now().getTime() - row.startFailedSince.getTime() >=
-            START_GIVE_UP_MS;
-        if (expired) await save(row, { state: 'left', startRequestId: null });
-        // Given up: looked at only to see it running again.
-        if (expired || (row.state === 'left' && row.startError)) {
-          try {
-            const vm = await clients.getInstance(row.resource);
-            if (vm.status === 'RUNNING') await back(row);
-          } catch (e) {
-            logger.warn(`${name} not read: ${errorSummary(e)}`);
-          }
+        if (
+          row.state === 'left' &&
+          row.restoreError &&
+          !row.startError &&
+          row.before.v === 1 &&
+          !signal.aborted &&
+          deps.now().getTime() - began <= LIFT_BUDGET_MS
+        ) {
+          await lookAtLeft(row);
           continue;
+        }
+        // Given up by an earlier version: held like the others until somebody settles it.
+        if (row.state === 'left' && row.startError) {
+          row.state = 'stopped';
+          await save(row, {});
         }
         if (row.state !== 'stopped' && row.state !== 'planned') continue;
         if (signal.aborted || deps.now().getTime() - began > LIFT_BUDGET_MS) {
@@ -772,15 +839,36 @@ export function createWorkloadStopProvider(
           continue;
         }
         if (row.before.v !== 1) {
-          errors.push(`${name}: saved by a newer version, restore it by hand`);
+          const why = 'saved by a newer version, restore it by hand';
+          errors.push(`${name}: ${why}`);
+          await save(row, { restoreError: why });
           continue;
         }
         try {
           if (row.kind === 'vm') await liftVm(row);
           else await liftService(row);
+          // Read without a fault this time: what could not be read or restored before is no longer true.
+          if (row.restoreError) {
+            const now = (await records.list(capId)).find(
+              r => r.resource === row.resource,
+            );
+            if (now && (now.state === 'stopped' || now.state === 'planned')) {
+              // Kept, marked: a fault that returns is not mailed again.
+              await save(now, { restoreError: passed(now.restoreError) });
+            }
+          }
         } catch (e) {
           if (isMissing(e)) await leave(row, 'it no longer exists');
-          else errors.push(`${name}: ${errorSummary(e)}`);
+          else {
+            const why = errorSummary(e);
+            errors.push(`${name}: ${why}`);
+            // Read again: a start may have recorded something in this pass.
+            const now = (await records.list(capId)).find(
+              r => r.resource === row.resource,
+            );
+            if (hasPassed(row.restoreError)) returned.add(row.resource);
+            await save(now ?? row, { restoreError: why });
+          }
         }
       }
       if (remaining) {
@@ -793,16 +881,15 @@ export function createWorkloadStopProvider(
       const off = after.filter(
         r => r.startError && (r.state === 'stopped' || r.state === 'planned'),
       );
-      const down = off
-        .filter(r => r.startFailedSince)
+      const left = leftAsItIs(after);
+      const failing = off.filter(r => r.startFailedSince);
+      const down = failing
+        .filter(r => !givenUp(r))
         .map(
           r => `${short(r.resource)} could not be started (${r.startError}).`,
         );
-      const unproven = off
-        .filter(r => !r.startFailedSince)
-        .map(r => `${short(r.resource)} stays off: ${UNPROVEN}.`);
-      const givenUp = after
-        .filter(r => r.startError && r.state === 'left')
+      const abandoned = failing
+        .filter(givenUp)
         .map(
           r =>
             `${short(
@@ -811,11 +898,38 @@ export function createWorkloadStopProvider(
               r.startError
             }).`,
         );
+      const unproven = off
+        .filter(r => !r.startFailedSince)
+        .map(r => `${short(r.resource)} stays off: ${UNPROVEN}.`);
+      // Whatever the kind and the reason, a resource still stopped is named until it is restored or left.
+      const cannot = (r: WorkloadStop) =>
+        `${short(
+          r.resource,
+        )} stays off, the plugin cannot read or restore it (${
+          r.restoreError
+        }).`;
+      const faulty = after.filter(
+        r =>
+          r.restoreError &&
+          !hasPassed(r.restoreError) &&
+          (r.state === 'stopped' || r.state === 'planned'),
+      );
+      const unrestored = faulty.map(cannot);
+      /** Lines of the report that are no news, for the mail. */
+      const saidBefore = [
+        ...faulty.filter(r => returned.has(r.resource)).map(cannot),
+        ...(returned.size ? [GIVE_BACK] : []),
+      ];
       // What to do comes first: a long list is cut at its end.
       const needs = [
-        ...(off.length || givenUp.length
+        ...(off.length
           ? [
               'Free capacity or quota, or grant the permission a start needs, then start them in Compute Engine if they should run, or have FinOps release the cap.',
+            ]
+          : []),
+        ...(abandoned.length
+          ? [
+              'No new cap is applied to this project until they run again or FinOps releases the cap.',
             ]
           : []),
         ...(down.length
@@ -823,10 +937,17 @@ export function createWorkloadStopProvider(
               'The plugin asks again, at most every 6 hours, for 7 days after the first failure.',
             ]
           : []),
+        ...(unrestored.length ? [GIVE_BACK] : []),
+        ...unrestored,
         ...unproven,
         ...down,
-        ...givenUp,
+        ...abandoned,
       ];
+      if (needs.length) {
+        needs.push(
+          'The lift covers the cap as it was when a person last asked it: a higher one saved or merged since applies once every resource is settled, unless someone asks the lift again.',
+        );
+      }
       const actions = [
         ...(restored.length ? [`running again: ${named(restored)}`] : []),
         ...left,
@@ -834,12 +955,19 @@ export function createWorkloadStopProvider(
         ...needs,
       ];
       if (!errors.length && !waiting.length && !off.length) {
+        // From the records: an earlier try may have started a machine and never been recorded, and what was said
+        // before ("could not be started") is replaced only by a report.
+        const running = after
+          .filter(r => r.state === 'restored')
+          .map(r => short(r.resource));
+        const report = [
+          ...(running.length ? [`running again: ${named(running)}`] : []),
+          ...left,
+        ];
         return {
           status: 'lifted',
           actions,
-          ...(restored.length || left.length || givenUp.length
-            ? { report: actions.join('\n') }
-            : {}),
+          ...(report.length ? { report: report.join('\n') } : {}),
         };
       }
       const wait = () => {
@@ -852,12 +980,37 @@ export function createWorkloadStopProvider(
         status: 'failed',
         actions,
         error: [...errors, ...needs, ...waiting].join('; ').slice(0, 500),
-        // While something is under way or will be asked again, no attempt of the lift is spent.
-        ...(errors.length && !waiting.length && !down.length
+        // While something is under way, held or will be asked again, no attempt of the lift is spent.
+        ...(errors.length && !waiting.length && !off.length
           ? {}
           : { retryAfterSeconds: wait() }),
-        ...(needs.length ? { report: needs.join('\n') } : {}),
+        ...(needs.length ? { report: [...needs, ...left].join('\n') } : {}),
+        saidBefore,
       };
+    },
+
+    /** What the records say was not restored, for a release: no call to Google, and no promise of one. */
+    async stillOff(capId: string): Promise<string[]> {
+      const rows = await records.list(capId);
+      return [
+        ...rows
+          .filter(r => r.state === 'stopped')
+          .map(r => {
+            const why =
+              r.startError ??
+              (hasPassed(r.restoreError) ? null : r.restoreError);
+            return `${short(r.resource)} stays off${why ? ` (${why})` : ''}.`;
+          }),
+        ...rows
+          .filter(r => r.state === 'planned')
+          .map(
+            r =>
+              `${short(
+                r.resource,
+              )} may still be off: nothing read it running since the cap.`,
+          ),
+        ...leftAsItIs(rows),
+      ];
     },
   };
 }

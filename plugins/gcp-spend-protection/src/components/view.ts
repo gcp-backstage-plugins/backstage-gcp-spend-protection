@@ -23,6 +23,7 @@ const STATUS_LABELS: Record<string, string> = {
   AWAITING_MERGE: 'Waiting for merge',
   APPROVED: 'Approved',
   REJECTED: 'Rejected',
+  SETTLED: 'Settled',
   SOFT: 'Soft',
   HARD: 'Hard',
 };
@@ -47,6 +48,55 @@ export function splitLinks(
     .filter(part => part.text);
 }
 
+const CHANGE_BADGE: Record<string, string> = {
+  waiting: 'waits for merge',
+  refused: 'not applied',
+  differs: 'file differs',
+};
+
+type CapFigure = { capMode: 'SOFT' | 'HARD'; capAmount: number | null };
+
+/** What the page says of a saved cap that is not in force, or of an open request that carries another (#96). */
+export function capChangeText(
+  p: ProjectSpend,
+  currency: string | null,
+): string | null {
+  const change = p.capChange;
+  if (!change) return null;
+  const figure = ({ capMode, capAmount }: CapFigure) =>
+    capMode === 'HARD' && capAmount !== null
+      ? `a hard cap of ${formatMoney(capAmount, currency)}`
+      : 'no hard cap';
+  const { openRequest } = change;
+  let other = '';
+  if (openRequest) {
+    const does =
+      openRequest.onMerge === 'applies'
+        ? 'merging it applies that'
+        : 'merging it applies nothing, a later save cancelled it';
+    other = `Another change request is still open and carries ${figure(
+      openRequest.carries,
+    )}: ${does}.`;
+  }
+  const held = figure(change.inForce);
+  let text = '';
+  if (change.state === 'refused') {
+    text = `Not applied: the change request was closed without a merge. The cap stays: ${held}.`;
+  } else if (change.state === 'differs') {
+    text = `The budget file differs from what was saved (${change.detail}). The cap stays: ${held}.`;
+  } else if (change.state === 'waiting') {
+    let waits = 'Waits for a merge: its change request is not opened yet.';
+    if (change.changeRequestUrl) {
+      waits = 'Waits for the merge of the change request.';
+    } else if (openRequest) {
+      waits =
+        'Waits for a merge: proposed once the open change request is merged or closed.';
+    }
+    text = `${waits} Until then: ${held}.`;
+  }
+  return [text, other].filter(Boolean).join(' ');
+}
+
 /**
  * Cap badge text: `Soft`, `Hard +N%`, `None`. A hard cap reads as active only when the backend says it is enforced:
  * otherwise `(shadow)` or `(not enforced)` (SUITE §5).
@@ -55,6 +105,9 @@ export function capBadge(p: ProjectSpend, shadowMode: boolean): string {
   if (!p.policy) return 'None';
   const hard = p.policy.capMode === 'HARD';
   const label = hard ? `Hard +${p.hardCapMarginPct ?? 0}%` : 'Soft';
+  // Saved, and not what is in force: never read as in force.
+  const changed = p.capChange && CHANGE_BADGE[p.capChange.state];
+  if (changed) return `${label} (${changed})`;
   if (hard && p.hardCap?.enforced) return label;
   if (shadowMode) return `${label} (shadow)`;
   return hard ? `${label} (not enforced)` : label;
@@ -100,6 +153,8 @@ const NOT_ENFORCED: Record<string, string> = {
   not_allowed: 'the project is not in the list of projects that may be capped',
   excluded: 'the project is excluded from caps by a label',
   not_armed: 'the Google spend caps of this project are not set up yet',
+  waits_for_merge: 'it waits for the merge of its change request',
+  merge_refused: 'its change request was closed without a merge',
   by_hand:
     'a Google spend cap was changed or removed outside this page; save again to set it up',
 };
@@ -208,4 +263,36 @@ export function safeHref(url: string | null | undefined): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * One reading of a typed amount for the whole plugin: digits, with a decimal point. A comma is refused: "10,000" reads
+ * as ten in one country and ten thousand in another.
+ */
+export function readAmount(
+  text: string,
+): { amount: number; error?: undefined } | { amount?: number; error?: string } {
+  if (text.trim() === '') return {};
+  if (!/^\s*(\d+(\.\d*)?|\.\d+)\s*$/.test(text)) {
+    return { error: 'Enter an amount in digits, for example 1500.50.' };
+  }
+  if (/\.\d{3}\s*$/.test(text)) {
+    const typed = text.trim();
+    const thousands = Number(typed.replace('.', ''));
+    return {
+      error: `"${typed}" can be read two ways: write ${thousands} for the larger amount, ${Number(
+        typed,
+      ).toFixed(2)} for the smaller.`,
+    };
+  }
+  const amount = Number(text);
+  if (amount <= 0) return { error: 'Enter an amount above 0.' };
+  if (!Number.isFinite(amount)) return { error: 'This amount is too large.' };
+  return { amount };
+}
+
+/** An amount as the fields write it, so that `readAmount` reads it back: never three digits after the point. */
+export function amountText(amount: number): string {
+  const text = String(amount);
+  return /\.\d{3}$/.test(text) ? `${text}0` : text;
 }

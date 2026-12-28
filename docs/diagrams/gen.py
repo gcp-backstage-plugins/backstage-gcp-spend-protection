@@ -182,7 +182,7 @@ def functional(dark):
     s.arrow([(725, 370), (725, 430)], start=endpoint, end=stored)
 
     owner = s.box(40, 580, 170, 110, "Project\nowner", fill="blue", ellipse=True)
-    page = s.box(330, 580, 610, 110, "/gcp-spend page, only the projects they can access\nspend, pacing, alert level, budget sync,\ntheir own exception requests", fill="blue")
+    page = s.box(330, 580, 610, 110, "/gcp-spend page, only the projects they can access\nspend, pacing, alert level, budget sync,\ntheir own exception requests; FinOps: requests to decide", fill="blue")
     s.arrow([(635, 514), (635, 580)], start=stored, end=page)
     s.text(650, 534, "shown", size=18)
     s.arrow([(210, 635), (330, 635)], start=owner, end=page)
@@ -203,13 +203,13 @@ def functional(dark):
     s.text(740, 892, "above the ceiling", size=18)
 
     budget = s.box(left, 1100, w, 84, "Cloud Billing budget\nBudgets API, or change request in Git", fill="green", dashed=True)
-    finops = s.box(right, 1100, w, 84, "FinOps team\nmail, and a ticket as an option", fill="blue", dashed=True)
+    finops = s.box(right, 1100, w, 84, "FinOps team: mail, ticket as an option\napproves or rejects on the page", fill="blue", dashed=True)
     s.arrow([(255, 1024), (255, 1100)], start=saved, end=budget)
     s.text(270, 1036, "skipped in shadow mode,\nthe default", size=18, color="claude")
     s.arrow([(725, 1024), (725, 1100)], start=request, end=finops)
     s.text(740, 1036, "waits while gcp-core\nis in shadow mode", size=18, color="claude")
 
-    s.note(40, 1210, "Not built yet: deciding a request in the plugin, and applying a hard cap\n(the chosen cap mode is stored, nothing is stopped).", color="stop")
+    s.note(40, 1210, "Not drawn: the enforce-caps job, which applies a hard cap (nothing in shadow mode),\nand its lift from the page.", color="muted")
     return s.doc()
 
 
@@ -220,18 +220,18 @@ def architecture(dark):
     s.note(40, 66, "solid: in this repository · dashed: outside it")
 
     s.frame(40, 104, 900, 536, "This repository, plugins/ and around it (pre-alpha)")
-    front = s.box(60, 160, 490, 110, "gcp-spend-protection\n/gcp-spend page and its drawer\nnew frontend system + legacy export", fill="blue")
+    front = s.box(60, 160, 490, 110, "gcp-spend-protection\n/gcp-spend page: drawer, lift card, requests\nnew frontend system + legacy export", fill="blue")
     back = s.box(
         60,
         340,
         490,
         280,
         "gcp-spend-protection-backend\n\napi/  REST routes\npubsub/  push endpoint\nbilling/  spend-scan job\n"
-        "alerts/  alert-resolve job\nbudgets/  budget-sync job\nrequests/  spend-notify job\nstore/ and migrations/",
+        "alerts/  alert-resolve job\nbudgets/  budget-sync job\nrequests/  decisions, spend-notify job\nenforcement/  hard caps, lifts\nstore/ and migrations/",
         fill="violet",
     )
     common = s.box(640, 160, 280, 220, "-common\nconfiguration,\npermissions, and the\npure engines: pacing,\ngrowth, alerts, budget,\nguardrails", fill="yellow")
-    s.note(640, 390, "-node: still an empty package")
+    s.note(640, 390, "-node: enforcement providers")
     s.box(640, 430, 280, 88, "templates/, schemas/\nwiring, Terraform,\nbudget file and its CI", fill="gray", size=18)
     s.box(640, 532, 280, 88, ".github/workflows/\nCI: docs checks, lint,\ntests on PostgreSQL, build", fill="gray", size=18)
     s.arrow([(305, 270), (305, 340)], start=front, end=back)

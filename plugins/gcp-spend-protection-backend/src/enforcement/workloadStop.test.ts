@@ -58,11 +58,21 @@ function setup(
       dryRun: false,
       signal,
     });
-  const lift = (signal = new AbortController().signal) =>
-    provider.liftCap(PROJECT, 'o@example.com', { capId: 'cap-1', signal });
+  const lift = (
+    signal = new AbortController().signal,
+    askedByPerson?: boolean,
+  ) =>
+    provider.liftCap(PROJECT, 'o@example.com', {
+      capId: 'cap-1',
+      signal,
+      askedByPerson,
+    });
   const running = () =>
     [...google.vms.values()].filter(v => v.status === 'RUNNING').length;
-  return { google, rows, enforce, lift, running };
+  const pass = (ms: number) => {
+    clock += ms;
+  };
+  return { google, rows, enforce, lift, running, pass };
 }
 
 describe('the deadline of a call', () => {
@@ -353,5 +363,125 @@ describe('what the reviewers found untested', () => {
     expect(result.status).toBe('lifted');
     expect(result.actions.join(' ')).toContain('it no longer exists');
     expect([...rows.values()][0].state).toBe('left');
+  });
+});
+
+describe('the remainders of the lift button (#156)', () => {
+  it('says running again what an earlier, unrecorded try had started', async () => {
+    const { google, enforce, lift } = setup();
+    google.addVm(PROJECT, 'web');
+    await enforce();
+    google.fail('instances.start', { code: 'FORBIDDEN' });
+    expect((await lift()).report).toContain('web could not be started');
+    // The backend stops after the machine is started and before the lift is recorded: the answer is lost.
+    await lift(undefined, true);
+    const asked = await lift();
+    expect(asked.status).toBe('lifted');
+    expect(asked.report).toContain('running again: web');
+    expect(asked.report).not.toContain('could not be started');
+  });
+
+  it('tries at once when a person asks, and waits otherwise', async () => {
+    const { google, enforce, lift, running } = setup();
+    google.addVm(PROJECT, 'web');
+    await enforce();
+    google.fail('instances.start', { code: 'FORBIDDEN' });
+    await lift();
+    await lift();
+    expect(running()).toBe(0);
+    expect((await lift(undefined, true)).status).toBe('lifted');
+    expect(running()).toBe(1);
+  });
+
+  it.each(['vm', 'service'] as const)(
+    'keeps naming a %s left as it is that was recreated',
+    async kind => {
+      const { google, rows, enforce, lift } = setup({ regions: true });
+      if (kind === 'vm') google.addVm(PROJECT, 'web');
+      else google.addService(PROJECT, 'api');
+      await enforce();
+      const [name, row] = [...rows][0];
+      rows.set(name, { ...row, state: 'left', restoreError: 'FORBIDDEN' });
+      if (kind === 'vm') {
+        const vm = [...google.vms.values()][0];
+        vm.id = 'another';
+        vm.status = 'RUNNING';
+      } else {
+        const service = [...google.services.values()][0];
+        service.uid = 'another';
+        service.scaling = { scalingMode: 'AUTOMATIC' };
+      }
+      await lift();
+      expect([...rows.values()][0].state).toBe('left');
+    },
+  );
+
+  it.each(['vm', 'service'] as const)(
+    'keeps naming a %s left as it is that still does not run',
+    async kind => {
+      const { google, rows, enforce, lift } = setup({ regions: true });
+      if (kind === 'vm') google.addVm(PROJECT, 'web');
+      else google.addService(PROJECT, 'api');
+      await enforce();
+      const [name, row] = [...rows][0];
+      rows.set(name, { ...row, state: 'left', restoreError: 'FORBIDDEN' });
+      await lift();
+      expect([...rows.values()][0].state).toBe('left');
+    },
+  );
+});
+
+describe('what a person asks of a start that fails (#157)', () => {
+  const failing = async () => {
+    const app = setup();
+    app.google.addVm(PROJECT, 'web');
+    await app.enforce();
+    app.google.fail('instances.start', { code: 'FORBIDDEN' });
+    await app.lift();
+    const row = () => [...app.rows.values()][0];
+    return { ...app, row };
+  };
+  const starts = (app: { google: { calls: string[] } }) =>
+    app.google.calls.filter(c => c.startsWith('instances.start')).length;
+
+  it('does not delay the automatic tries', async () => {
+    const app = await failing();
+    const { startFailures, startAfter } = app.row();
+    for (let i = 0; i < 4; i++) {
+      app.google.fail('instances.start', { code: 'FORBIDDEN' });
+      app.pass(1000);
+      await app.lift(undefined, true);
+    }
+    expect(starts(app)).toBe(5);
+    expect(app.row()).toMatchObject({ startFailures, startAfter });
+    app.pass(startAfter!.getTime() - Date.parse('2026-06-01T00:00:00Z'));
+    expect((await app.lift()).status).toBe('lifted');
+  });
+
+  it('tries once after the 7 days, when a person asks', async () => {
+    const app = await failing();
+    app.pass(8 * 86_400_000);
+    await app.lift();
+    expect(starts(app)).toBe(1);
+    app.google.fail('instances.start', { code: 'FORBIDDEN' });
+    await app.lift(undefined, true);
+    expect(starts(app)).toBe(2);
+    await app.lift();
+    expect(starts(app)).toBe(2);
+    await app.lift(undefined, true);
+    expect(app.running()).toBe(1);
+  });
+
+  it('tries at once over a failure the job has not read yet', async () => {
+    const app = setup();
+    app.google.addVm(PROJECT, 'web');
+    await app.enforce();
+    app.google.slow.start = true;
+    await app.lift();
+    app.google.slow.startError = 'ZONE_RESOURCE_POOL_EXHAUSTED';
+    app.google.finish();
+    app.google.slow.start = false;
+    app.google.slow.startError = '';
+    expect((await app.lift(undefined, true)).status).toBe('lifted');
   });
 });

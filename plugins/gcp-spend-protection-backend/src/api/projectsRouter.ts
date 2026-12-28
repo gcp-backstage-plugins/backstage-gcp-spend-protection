@@ -6,6 +6,7 @@
  * change through the guardrail engine: within policy it is saved and audited, above the ceiling it becomes the
  * project's pending exception request.
  */
+import { savePolicy } from '../store/savePolicy';
 import { errorSummary } from '../util/errorSummary';
 import { LoggerService } from '@backstage/backend-plugin-api';
 import type { BasicPermission } from '@backstage/plugin-permission-common';
@@ -69,6 +70,8 @@ export interface RequestAccess {
 
 export interface ProjectsRouterDeps {
   logger: LoggerService;
+  /** Wraps each request, so that what is costly to read is read once in it. */
+  perRequest?: express.RequestHandler;
   now: () => Date;
   /** `gcpSpendProtection.currency`: set on a project's first policy (amounts are never converted). */
   currency?: string;
@@ -94,6 +97,8 @@ export interface ProjectsRouterDeps {
     shadowMode: boolean;
     mutationMode: 'api' | 'gitops';
     enforcementProvider: string;
+    /** `merge`: a saved hard cap takes effect when the change request of its budget file is merged (#96). */
+    capAppliesOn?: 'save' | 'merge';
   };
   /** Why `budgets` cannot be read (no budget is written meanwhile), and the projects it names to no effect. */
   budgetProblems: readonly string[];
@@ -178,6 +183,8 @@ export interface ProjectSummary {
     description: string | null;
     netCost: number;
   }>;
+  /** While a cap holds: whether the caller may lift it, and whether only FinOps may. */
+  lift?: { allowed: boolean; finopsOnly?: true };
   budgetSync: {
     status: string;
     lastError: string | null;
@@ -223,6 +230,8 @@ const liftBodySchema = z
   .object({
     /** FinOps: record the cap as lifted without calling the provider (restored by hand). */
     release: z.boolean().optional(),
+    /** Why, as the page asks it; recorded in the audit log. */
+    reason: z.string().trim().min(1).max(500).optional(),
   })
   .strict();
 
@@ -476,6 +485,8 @@ class ResolverUnavailable extends Error {}
 export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
   const router = Router();
   router.use(express.json({ limit: '64kb' }));
+  // After the body parser: the context would be lost across the events of the body's stream.
+  if (deps.perRequest) router.use(deps.perRequest);
 
   /** The projects whose alert addresses the caller may read: those whose policy they may save (as PUT decides). */
   async function addressReader(req: express.Request, isAdmin: boolean) {
@@ -571,6 +582,25 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         : []
       ).map(c => [c.projectId, c]),
     );
+    /** While a cap holds or may hold the project: whether this caller may lift it (#149). */
+    const liftOffer = async (
+      p: ScopedGcpProject,
+      view: ProjectCapView | undefined,
+    ) => {
+      const status = view?.cap?.status;
+      const holds =
+        status === 'applying' ||
+        status === 'enforced' ||
+        status === 'unknown' ||
+        status === 'lift_unconfirmed';
+      if (!holds || !deps.enforcement) return {};
+      const ownerMay = await deps.enforcement.ownerMayLift(p.projectId);
+      const allowed = isAdmin || (readsAddresses(p) && ownerMay);
+      // Who to turn to: an owner is not the answer where only FinOps may.
+      return {
+        lift: { allowed, ...(ownerMay ? {} : { finopsOnly: true as const }) },
+      };
+    };
     const capViews = await deps.enforcement?.projects(
       [...policies.values()],
       list.map(p => ({
@@ -659,6 +689,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         dailySpend,
         topServices: top[p.projectId] ?? [],
         ...capViews?.get(p.projectId),
+        ...(await liftOffer(p, capViews?.get(p.projectId))),
         ...(policy?.googleAmount && !policy.amountToWrite
           ? {
               budgetDifference: {
@@ -879,10 +910,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
     guarded(req, res, async () => {
       const { projects } = await scope(req);
       const projectId = req.params.projectId;
-      if (
-        !projects.some(p => p.projectId === projectId) ||
-        !deps.enforcement
-      ) {
+      if (!projects.some(p => p.projectId === projectId) || !deps.enforcement) {
         sendError(res, 404, 'NOT_FOUND', 'project not found');
         return;
       }
@@ -960,6 +988,18 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         );
         return;
       }
+      if (body.data.reason) {
+        const { reason } = body.data;
+        await deps.writes(tx =>
+          tx.audit.append({
+            actor: who.email,
+            action: 'cap.lift.reason',
+            target: projectId,
+            reason,
+            dryRun: false,
+          }),
+        );
+      }
       const outcome = await deps.enforcement.lift({
         projectId,
         actor: who.email,
@@ -967,7 +1007,9 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
       });
       if (!outcome.ok && outcome.reason === 'pending') {
         // Accepted: under way at Google, followed by the plugin until it ends.
-        res.status(202).json({ projectId, cap: { status: 'lift_unconfirmed' } });
+        res
+          .status(202)
+          .json({ projectId, cap: { status: 'lift_unconfirmed' } });
         return;
       }
       if (!outcome.ok) {
@@ -1268,8 +1310,13 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         savedByAdmin: isAdmin,
         updatedAt: now,
       };
+      let waitsForMerge = false;
       await deps.writes(async tx => {
-        await tx.store.upsertPolicy(next);
+        waitsForMerge = await savePolicy(tx, next, {
+          capAppliesOn: deps.settings.capAppliesOn,
+          actor: who.email,
+          now,
+        });
         if (recipientChange) {
           await tx.contacts.setEmails(
             projectId,
@@ -1301,11 +1348,17 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
               hardCapMarginPct: next.hardCapMarginPct,
               pacingEnabled: next.pacingEnabled,
             },
+            ...(waitsForMerge ? { capWaitsForMerge: true } : {}),
             ...recipientChange?.audit,
           },
         });
       });
-      res.json({ outcome: 'applied', policy: next, budgetSync: 'PENDING' });
+      res.json({
+        outcome: 'applied',
+        policy: next,
+        budgetSync: 'PENDING',
+        ...(waitsForMerge ? { waitsForMerge } : {}),
+      });
     }),
   );
 

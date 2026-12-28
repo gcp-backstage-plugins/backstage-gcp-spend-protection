@@ -68,9 +68,21 @@ export interface SpendProtectionConfig {
   /** The budget-sync job (Cloud Billing budgets in `api` mode, merge requests in `gitops` mode). */
   budgetSync: { scheduleCron: string };
   /** Where `gitops` mode writes one budget file per project, through gcp-core GitOps. */
-  gitops: { repository?: string; pathTemplate: string; baseBranch?: string };
+  gitops: {
+    repository?: string;
+    pathTemplate: string;
+    baseBranch?: string;
+    writeHardCap?: boolean;
+  };
   /** Who hears about exception requests: FinOps e-mails (lowercased), and an optional ITSM ticket. */
   notifications: { finopsRecipients: string[]; itsm: boolean };
+  /** Exception requests decided by FinOps (#21). */
+  exceptions: {
+    /** A hard cap that comes back with the end of an exception is told again this many days before. */
+    capReturnReminderDays: number;
+    /** The furthest last day an approval can be given, in days from today. */
+    maxDays: number;
+  };
   billingExport: {
     enabled: boolean;
     bigqueryTable?: string;
@@ -304,6 +316,7 @@ const ROOT_KEYS = [
   'budgetSync',
   'gitops',
   'notifications',
+  'exceptions',
   'billingExport',
   'environments',
   'pacing',
@@ -326,6 +339,8 @@ const gitopsSchema = z.object({
     })
     .default('gcp-spend-budgets/{projectId}.json'),
   baseBranch: z.string().min(1).optional(),
+  /** Write the hard cap in the budget files (#96). Off: the adopter's copy of the schema may not know the fields. */
+  writeHardCap: bool(false).optional(),
 });
 
 const notificationsSchema = z.object({
@@ -338,6 +353,11 @@ const notificationsSchema = z.object({
     )
     .default([]),
   itsm: bool(false),
+});
+
+const exceptionsSchema = z.object({
+  capReturnReminderDays: z.coerce.number().int().min(0).max(31).default(3),
+  maxDays: z.coerce.number().int().min(1).max(3660).default(366),
 });
 
 const defaultProviderSchema = z
@@ -528,6 +548,7 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
     'budgetSync',
     'gitops',
     'notifications',
+    'exceptions',
   ];
   function parse<T>(key: string, schema: z.ZodType<T>, fallback: T): T {
     const value =
@@ -617,6 +638,10 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
     finopsRecipients: [],
     itsm: false,
   });
+  const exceptions = parse('exceptions', exceptionsSchema, {
+    capReturnReminderDays: 3,
+    maxDays: 366,
+  });
   const enforcement = readEnforcement(section.enforcement, issues);
 
   const environments: Record<string, EnvironmentPolicy> = {};
@@ -659,6 +684,7 @@ export function readSpendProtectionConfig(raw: unknown): ReadConfigResult {
       budgetSync,
       gitops,
       notifications,
+      exceptions,
       billingExport,
       environments,
       pacing,

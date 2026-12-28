@@ -35,6 +35,7 @@ import {
   BudgetTarget,
   buildBudget,
   buildBudgetFile,
+  BudgetFileCap,
   checkAlertContacts,
   CloudBillingBudget,
   MAX_ALERT_CHANNELS,
@@ -51,6 +52,10 @@ import type {
 } from '../store/OutboxStore';
 import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
 import { errorSummary } from '../util/errorSummary';
+import { capSettingOf } from '../store/CapGateStore';
+import { capWords } from './budgetFileCap';
+import type { CapMerge } from './capMerge';
+import type { InventoryProject } from '../enforcement/nativeSpendCap';
 import { shadowWriteKeepingWrites } from '../util/shadowWriteKeepingWrites';
 import {
   alsoAlerting,
@@ -131,6 +136,11 @@ export interface BudgetSyncDeps {
   channelRecords: ChannelStore;
   /** `backend.baseUrl`: with the database's secret, it identifies this installation. */
   installationUrl: string;
+  /** What the budget file of `mutationMode: gitops` says of a hard cap (#96). */
+  fileCap?: (
+    policy: ProjectPolicy,
+    project: InventoryProject | undefined,
+  ) => BudgetFileCap | undefined;
   gitops: GcpGitOpsProvider;
   audit: AuditLog;
   config: SpendProtectionConfig;
@@ -139,11 +149,17 @@ export interface BudgetSyncDeps {
   /** `gcpCore.clients.mode: simulated`: what is read comes from the simulator, and the shadow list says so. */
   simulatedClients: boolean;
   /** Project number and billing account from gcp-core, when it knows them; throws when it cannot be asked. */
-  lookupProject(
-    projectId: string,
-  ): Promise<{ projectNumber?: string; billingAccountId?: string } | undefined>;
+  lookupProject(projectId: string): Promise<
+    | (Partial<InventoryProject> & {
+        projectNumber?: string;
+        billingAccountId?: string;
+      })
+    | undefined
+  >;
   logger: LoggerService;
   now: () => Date;
+  /** Present when a hard cap waits for the merge of the budget file (#96). */
+  capMerge?: CapMerge;
   /** FinOps is mailed when an amount was changed outside Backstage. */
   notifications?: NotificationProvider;
 }
@@ -257,6 +273,7 @@ export async function runBudgetSync(
         );
       } else counts.waiting++;
     }
+    if (run.capMerge && !shadow) await run.capMerge.recheck();
     await mailWaits(run);
     const { removed: channelsRemoved, kept: channelsKept } =
       await cleanUpChannels(run, shadow);
@@ -706,7 +723,20 @@ async function syncOne(
     topic: deps.config.pubsub.topic,
   };
   return deps.config.mutationMode === 'gitops'
-    ? syncGitOps(deps, row, policy, target, shadow, lookupFailed)
+    ? syncGitOps(
+        deps,
+        row,
+        policy,
+        {
+          ...target,
+          hardCap: deps.fileCap?.(
+            policy,
+            project as InventoryProject | undefined,
+          ),
+        },
+        shadow,
+        lookupFailed,
+      )
     : syncApi(deps, policy, target, project, shadow, lookupFailed);
 }
 
@@ -1526,6 +1556,12 @@ async function syncGitOps(
         ? row.changeRequestFor.getTime() === row.requestedAt.getTime()
         : row.status === 'AWAITING_MERGE';
       const state = await deps.gitops.getChangeRequestState(row.changeRequest);
+      // Whatever was saved since: what this request carried is settled by it.
+      if (state === 'merged') {
+        await deps.capMerge?.merged(target.projectId, row.changeRequest.url);
+      } else if (state === 'closed') {
+        await deps.capMerge?.closed(target.projectId, row.changeRequest.url);
+      }
       if (state === 'open') {
         if (ofLatestSave) {
           return { status: 'AWAITING_MERGE', changeRequest: row.changeRequest };
@@ -1564,7 +1600,14 @@ async function syncGitOps(
       // One branch per attempt: gcp-core refuses an existing branch.
       branch: `${BRANCH_PREFIX}${target.projectId}-${deps.now().getTime()}`,
       title: `Budget of ${target.projectId}: ${target.amount} ${target.currency}`,
-      description: `Monthly budget of ${target.projectId} set to ${target.amount} ${target.currency} in Backstage (gcp-spend-protection).`,
+      // The preview of shadow mode and the live request say the cap in the same words.
+      description: `Monthly budget of ${target.projectId} set to ${
+        target.amount
+      } ${target.currency} in Backstage (gcp-spend-protection).${
+        deps.config.gitops.writeHardCap
+          ? ` ${capWords(target.hardCap, target.amount, target.currency)}`
+          : ''
+      }`,
       mutations: [replaceFileMutation(path, content)],
       actorEmail: policy.updatedBy,
       // Checked by gcp-core, then written byte for byte in the title, commit message and description
@@ -1576,6 +1619,7 @@ async function syncGitOps(
     const details: Record<string, unknown> = {
       amount: target.amount,
       currency: target.currency,
+      ...(target.hardCap ? { hardCap: target.hardCap } : {}),
       path,
       ...(alertContacts.length ? { alertContacts: alertContacts.length } : {}),
     };
@@ -1659,9 +1703,15 @@ async function syncGitOps(
     }
     const opened = result.result;
     if (opened.status === 'opened' && opened.changeRequest) {
+      await deps.capMerge?.proposed(
+        target.projectId,
+        capSettingOf(policy),
+        opened.changeRequest,
+      );
       return { status: 'AWAITING_MERGE', changeRequest: opened.changeRequest };
     }
     if (opened.status === 'shadow_skip') return { status: 'SHADOW' };
+    await deps.capMerge?.unchanged(target.projectId, capSettingOf(policy));
     return { status: 'SYNCED' }; // no_change: the file already holds this budget
   } catch (e) {
     // Provider down or refused: the project fails in this run and is retried with a growing delay (issue #16).

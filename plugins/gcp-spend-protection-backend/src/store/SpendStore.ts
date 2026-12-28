@@ -90,11 +90,15 @@ export interface ThresholdRequest {
   requestedCapMode: CapMode;
   requestedMarginPct: number | null;
   justification: string;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  /** `SETTLED`: closed without a decision, FinOps having settled it by saving the policy (#160). */
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'SETTLED';
   decidedBy: string | null;
   decisionReason: string | null;
   createdAt: Date;
   decidedAt: Date | null;
+  /** The ITSM ticket of the request, when one was opened. */
+  ticketKey?: string | null;
+  ticketUrl?: string | null;
 }
 
 export interface SpendStore {
@@ -461,6 +465,8 @@ export function createSpendStore(knex: Knex): SpendStore {
         decisionReason: r.decision_reason,
         createdAt: new Date(r.created_at),
         decidedAt: r.decided_at ? new Date(r.decided_at) : null,
+        ticketKey: r.itsm_ticket_key,
+        ticketUrl: r.itsm_ticket_url,
       }));
     },
     async knownProjectIds() {

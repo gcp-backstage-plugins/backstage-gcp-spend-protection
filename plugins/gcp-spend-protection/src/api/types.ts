@@ -43,6 +43,21 @@ export interface ProjectSpend {
   hardCapMarginPct: number | null;
   /** Hard cap policies only; absent from an older backend, read as not enforced. */
   hardCap?: HardCapStatus;
+  /** A saved cap that is not the one in force, or a budget file that differs (#96). */
+  capChange?: {
+    state: 'waiting' | 'refused' | 'differs' | 'open_request';
+    changeRequestUrl?: string;
+    /** An open request that carries something else than saved, and what its merge would do. */
+    openRequest?: {
+      url: string;
+      carries: { capMode: 'SOFT' | 'HARD'; capAmount: number | null };
+      onMerge: 'applies' | 'nothing';
+    };
+    detail?: string;
+    inForce: { capMode: 'SOFT' | 'HARD'; capAmount: number | null };
+  };
+  /** While a cap holds: whether the caller may lift it. */
+  lift?: { allowed: boolean; finopsOnly?: boolean };
   /** The cap in force, else this month's latest. */
   cap?: {
     status:
@@ -59,6 +74,14 @@ export interface ProjectSpend {
     note?: string;
     /** Workload stop: resources left running. */
     keptRunning?: number;
+    /** The provider that capped, whatever is configured today. */
+    provider?: string;
+    /** Of a lifted cap: what the provider said came back or stays off. */
+    outcome?: string;
+    /** Lifted by a release: recorded as restored by hand, the provider was not called. */
+    released?: boolean;
+    /** Google spend caps: services with a cap still armed, not paused. */
+    armedServices?: string[];
   } | null;
   /** Google's budget holds another amount than the saved one, changed outside Backstage. */
   budgetDifference?: {
@@ -137,6 +160,8 @@ export interface HardCapStatus {
 export interface SpendSettings {
   shadowMode: boolean;
   mutationMode: 'api' | 'gitops';
+  /** `merge`: a saved hard cap waits for the merge of its change request; absent: applies when saved. */
+  capAppliesOn?: 'save' | 'merge';
   currency: string | null;
   enforcementProvider: string;
   /** Whether a hard cap is enforced on this installation; absent from an older backend, read as not. */
@@ -189,7 +214,7 @@ export interface MyRequest {
   requestedCapMode: string;
   requestedMarginPct: number | null;
   justification: string;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'SETTLED';
   decisionReason: string | null;
   createdAt: string;
   decidedAt: string | null;
@@ -204,3 +229,67 @@ export interface CapPreview {
   partial: boolean;
 }
 
+/** An exception request waiting for FinOps. @public */
+export interface ExceptionRequest {
+  id: number;
+  /** Sent back with the decision: the request as it was read. */
+  version: string;
+  projectId: string;
+  requesterEmail: string;
+  requestedThreshold: number;
+  requestedCapMode: 'SOFT' | 'HARD';
+  requestedMarginPct: number | null;
+  justification: string;
+  createdAt: string;
+  /** The environment that rules the request. */
+  environment: string | null;
+  /** False: the inventory could not be read; approving may be refused. */
+  environmentKnown: boolean;
+  /** Month-to-date net cost. */
+  spendToDate: number;
+  currentThreshold: number | null;
+  currentCapMode: 'SOFT' | 'HARD' | null;
+  /** The amount at which the saved hard cap stops the project; null: none. */
+  currentStopsAt: number | null;
+  /**
+   * The dated exceptions that run, in the order they were given, and what applied before the first of them (null: no
+   * policy). `hardCapReturns` of the common package reads them.
+   */
+  exceptions: {
+    base: {
+      monthlyThreshold: number;
+      capMode: 'SOFT' | 'HARD';
+      hardCapMarginPct: number | null;
+    } | null;
+    running: Array<{
+      expiresOn: string;
+      monthlyThreshold: number;
+      capMode: 'SOFT' | 'HARD';
+      hardCapMarginPct: number | null;
+    }>;
+  };
+  /** The furthest last day an approval can be given. */
+  lastDayMax: string;
+  ceiling: number | null;
+  currency: string | null;
+  /** The caller asked for it: somebody else decides. */
+  ownRequest: boolean;
+  /** The policy in force already gives what is asked: it can be closed as already settled. */
+  givenByPolicy: boolean;
+  /** A cap that stops the project now, or may; a saved policy does not undo it. */
+  stoppedBy: 'stopping' | 'stopped' | 'unknown' | 'lift_unconfirmed' | null;
+  /** The policy was saved after the request. */
+  changedSince: boolean;
+  /** The ITSM ticket of the request, when one was opened. */
+  ticketKey?: string | null;
+  ticketUrl?: string | null;
+}
+
+/** @public */
+export interface ExceptionApproval {
+  version: string;
+  monthlyThreshold?: number;
+  /** `YYYY-MM-DD`, the last day it holds. */
+  expiresOn?: string;
+  overChange?: boolean;
+}

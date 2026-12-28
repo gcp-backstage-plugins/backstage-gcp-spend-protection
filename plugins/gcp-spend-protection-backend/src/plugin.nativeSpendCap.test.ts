@@ -1324,6 +1324,35 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     expect((await view()).armedAtGoogle).toEqual(['Cloud Run']);
   });
 
+  // #149: the card of the cap that acted names what stays armed beside it, and nothing else.
+  it('names, with the cap in force, only the other services still armed', async () => {
+    const { run, save, view, google } = await start();
+    await save();
+    await run();
+    google.spend(PROJECT, GEMINI, 700);
+    await run();
+    expect((await view()).cap).toMatchObject({
+      pausedServices: ['Gemini API'],
+      armedServices: ['Cloud Run'],
+    });
+    expect((await view()).cap).not.toHaveProperty('outcome');
+    const other = () =>
+      knex('spend_native_caps').whereNot('output_state', 'ENFORCED');
+    for (const gone of [
+      { state: 'disarmed' },
+      { state: 'armed', output_state: null },
+    ]) {
+      await other().update(gone);
+      expect((await view()).cap).not.toHaveProperty('armedServices');
+      await knex('spend_native_caps')
+        .whereNot('output_state', 'ENFORCED')
+        .orWhereNull('output_state')
+        .update({ state: 'armed', output_state: 'CONFIGURED' });
+    }
+    await knex('spend_caps').update({ provider: 'webhook' });
+    expect((await view()).cap).not.toHaveProperty('armedServices');
+  });
+
   it('disarms a project gone from the inventory, and tells until it is', async () => {
     const { run, save, google, now, mails } = await start();
     await save();
@@ -1824,6 +1853,72 @@ describeWithPostgres('Google spend caps of the started plugin', () => {
     await save();
     await run();
     expect(await audits('cap.native.arm')).toHaveLength(8);
+  });
+
+  it('arms no Google cap on a project whose workload stop is not settled (#148)', async () => {
+    const t = await start();
+    await t.save();
+    await knex('spend_caps').insert({
+      id: 'unsettled',
+      lift_attempts: 5,
+      project_id: PROJECT,
+      period_key: '2026-01',
+      cap_amount: 600,
+      monthly_threshold: 500,
+      margin_pct: 20,
+      current_spend: 700,
+      currency: 'EUR',
+      provider: 'reversible-workload-stop',
+      status: 'enforced',
+      shadow: false,
+      attempts: 1,
+      created_at: new Date(),
+      updated_at: new Date(),
+      lift_requested_at: new Date(),
+    });
+    await t.run();
+    expect([...t.google.budgets.values()]).toEqual([]);
+    // The restore of amounts changed by hand creates nothing either.
+    await t.restore();
+    expect([...t.google.budgets.values()]).toEqual([]);
+    await knex('spend_caps').del();
+    await t.run();
+    expect([...t.google.budgets.values()]).not.toEqual([]);
+  });
+
+  it.each([
+    ['no lift of it was asked', { lift_requested_at: null }],
+    ['it is lifted', { status: 'lifted', lifted_at: new Date('2026-01-20') }],
+    ['the lift under way is of another provider', { provider: 'custom-test' }],
+  ])('arms them when %s', async (_n, over) => {
+    const t = await start();
+    await t.save();
+    await knex('spend_caps').insert({
+      id: 'settled',
+      lift_attempts: 5,
+      project_id: PROJECT,
+      period_key: '2026-01',
+      cap_amount: 600,
+      monthly_threshold: 500,
+      margin_pct: 20,
+      current_spend: 700,
+      currency: 'EUR',
+      provider: 'reversible-workload-stop',
+      status: 'enforced',
+      shadow: false,
+      attempts: 1,
+      created_at: new Date(),
+      updated_at: new Date(),
+      lift_requested_at: new Date(),
+      ...over,
+    });
+    // By the restore of amounts as by the job.
+    await t.restore();
+    expect([...t.google.budgets.values()]).not.toEqual([]);
+    for (const table of ['spend_native_caps']) await knex(table).del();
+    t.google.budgets.clear();
+    await t.run();
+    expect([...t.google.budgets.values()]).not.toEqual([]);
   });
 });
 

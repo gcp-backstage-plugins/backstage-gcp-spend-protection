@@ -15,6 +15,7 @@ import {
   DialogFooter,
   DialogHeader,
   Flex,
+  Link,
   Select,
   Text,
   TextAreaField,
@@ -32,12 +33,15 @@ import {
   formatMoney,
   guardrailMessage,
   hardCapImpact,
+  capChangeText,
+  safeHref,
   notEnforcedWarning,
   pausedAtOnce,
+  readAmount,
+  amountText,
 } from './view';
 
-/** What the number controls took: digits, with a decimal point for an amount. `Number()` alone takes `0x10`. */
-const AMOUNT = /^\s*(\d+(\.\d*)?|\.\d+)\s*$/;
+/** What the margin control takes. `Number()` alone takes `0x10`. */
 const WHOLE = /^\s*\d+\s*$/;
 
 type Result = { kind: 'ok' | 'error'; text: string };
@@ -131,12 +135,22 @@ export function PolicyDrawer(props: {
     : undefined;
   const currency = project.policy?.currency ?? settings.currency;
   const money = (v: number) => formatMoney(v, currency);
-
-  const [threshold, setThreshold] = useState(
-    String(
-      project.policy?.monthlyThreshold ?? project.effectiveThreshold ?? '',
-    ),
+  const requestLink = safeHref(
+    project.capChange?.changeRequestUrl ?? project.capChange?.openRequest?.url,
   );
+  /** A cap that stops the project, or would at its crossing, whatever the form now says. */
+  const capHolds =
+    project.capChange?.inForce.capMode === 'HARD' ||
+    !!project.hardCap?.enforced ||
+    ['applying', 'enforced', 'unknown', 'lift_unconfirmed'].includes(
+      project.cap?.status ?? '',
+    );
+
+  const [threshold, setThreshold] = useState(() => {
+    const saved =
+      project.policy?.monthlyThreshold ?? project.effectiveThreshold;
+    return saved === undefined || saved === null ? '' : amountText(saved);
+  });
   const [capMode, setCapMode] = useState<'SOFT' | 'HARD'>(
     project.policy?.capMode ?? 'SOFT',
   );
@@ -181,16 +195,11 @@ export function PolicyDrawer(props: {
   const hardAllowed =
     env?.allowedCapModes === 'soft_or_hard' ||
     (env?.allowedCapModes === 'hard_admin_only' && isFinOps);
-  const amount = Number(threshold);
-  const notANumber = threshold.trim() !== '' && !AMOUNT.test(threshold);
-  const marginPct = Number(margin);
   // Why the typed amount cannot be saved, said at the field. A blank field says nothing.
-  let amountError: string | undefined;
-  if (notANumber)
-    amountError = 'Enter an amount in digits, for example 1500.50.';
-  else if (threshold.trim() !== '' && amount <= 0)
-    amountError = 'Enter an amount above 0.';
-  else if (!Number.isFinite(amount)) amountError = 'This amount is too large.';
+  const read = readAmount(threshold);
+  const amount = read.amount ?? 0;
+  const amountError = read.error;
+  const marginPct = Number(margin);
   const thresholdError = amountError ?? fieldError;
   const aboveCeiling =
     !!env && !isFinOps && !amountError && amount > env.maxSelfServiceThreshold;
@@ -368,6 +377,33 @@ export function PolicyDrawer(props: {
               </Button>
             </Flex>
           )}
+          {project.capChange && (
+            <Flex direction="column" gap="1">
+              <Alert
+                status="warning"
+                title={capChangeText(project, currency) ?? ''}
+              />
+              {requestLink && (
+                <Link href={requestLink} target="_blank">
+                  Open the change request
+                </Link>
+              )}
+            </Flex>
+          )}
+          {capMode === 'SOFT' && capHolds && (
+            <Alert
+              status="warning"
+              title={`A hard cap is in force on this project${
+                settings.capAppliesOn === 'merge'
+                  ? ', and turning it soft waits for the merge of the change request'
+                  : ''
+              }. To stop it at once, lift the cap: an owner with configure access to this project can, or FinOps (only FinOps where the environment keeps hard caps to FinOps). A lift works once the project is capped: before that nothing is stopped. ${
+                project.lift
+                  ? 'Close this panel: "Lift the cap" is at the top of the page.'
+                  : 'Once it stops something, a "Lift the cap" button appears at the top of the page.'
+              }`}
+            />
+          )}
           {project.cap?.note && (
             <Alert status="warning" title={project.cap.note} />
           )}
@@ -416,12 +452,19 @@ export function PolicyDrawer(props: {
                   value={threshold}
                   onChange={setThreshold}
                   isInvalid={!!thresholdError}
-                  aria-describedby={
-                    thresholdError
-                      ? `${titleId}-te ${titleId}-t`
-                      : `${titleId}-t`
-                  }
+                  aria-describedby={[
+                    thresholdError && `${titleId}-te`,
+                    read.amount !== undefined && `${titleId}-tr`,
+                    `${titleId}-t`,
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
                 />
+                {read.amount !== undefined && (
+                  <Text as="p" id={`${titleId}-tr`} variant="body-small">
+                    Read as {money(read.amount)} a month.
+                  </Text>
+                )}
                 {/* Primary colour: the secondary one is under 4.5:1 on the dark dialog. */}
                 <Text as="p" id={`${titleId}-t`} variant="body-small">
                   Self-service between {money(env.minSelfServiceThreshold)} and{' '}
@@ -505,6 +548,9 @@ export function PolicyDrawer(props: {
                       settings.enforcementProblems?.length
                         ? `Wrong: ${settings.enforcementProblems.join(', ')}.`
                         : '',
+                      settings.capAppliesOn === 'merge'
+                        ? 'A hard cap takes effect when the change request is merged. A lift is immediate.'
+                        : 'A hard cap applies as soon as it is saved.',
                       hardCapImpact(
                         settings.enforcementProvider,
                         money(hardCapAmount(amount || 0, marginPct || 0)),

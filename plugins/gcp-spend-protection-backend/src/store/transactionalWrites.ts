@@ -9,19 +9,23 @@ import {
   createDatabaseAuditLog,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
+import { CapGateStore, createCapGateStore } from './CapGateStore';
 import { ContactsStore, createContactsStore } from './ContactsStore';
 import { AUDIT_TABLE } from './migrations';
 import { createOutboxStore, OutboxStore } from './OutboxStore';
+import { createRequestDecisions, RequestDecisions } from './RequestDecisions';
 import { createSpendStore, SpendStore } from './SpendStore';
 
 export interface TransactionalWriteScope {
   store: Pick<
     SpendStore,
-    'upsertPolicy' | 'createThresholdRequest' | 'amountState'
+    'upsertPolicy' | 'createThresholdRequest' | 'amountState' | 'getPolicy'
   >;
+  capGate: CapGateStore;
   outbox: Pick<OutboxStore, 'queueBudgetSync' | 'recordRequestNotification'>;
   contacts: Pick<ContactsStore, 'setEmails'>;
   audit: Pick<AuditLog, 'append'>;
+  decisions: RequestDecisions;
 }
 
 export type TransactionalWrites = <T>(
@@ -33,8 +37,10 @@ export function createTransactionalWrites(knex: Knex): TransactionalWrites {
     knex.transaction(trx =>
       fn({
         store: createSpendStore(trx),
+        capGate: createCapGateStore(trx),
         outbox: createOutboxStore(trx),
         contacts: createContactsStore(trx),
+        decisions: createRequestDecisions(trx),
         audit: createDatabaseAuditLog({ knex: trx, table: AUDIT_TABLE }),
       }),
     );

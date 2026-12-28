@@ -75,6 +75,8 @@ export interface BudgetTarget {
   topic?: string;
   /** `gitops` only: the addresses to warn, written in the budget file (#99). */
   alertContacts?: readonly string[];
+  /** `gitops` only: the hard cap, written in the budget file (#96). Absent for a soft budget. */
+  hardCap?: BudgetFileCap;
 }
 
 const NANOS = 1_000_000_000;
@@ -333,11 +335,38 @@ export const budgetFileSchema = z
       // A refinement does not reach the JSON Schema: said for the validators of the adopter's repository.
       .meta({ uniqueItems: true })
       .optional(),
+    /**
+     * The cap mode and margin stored for the project (#96), written for a hard cap only: absent means a soft budget,
+     * or a file written before. Information: the plugin enforces, never the IaC that reads this file.
+     */
+    capMode: z.enum(['SOFT', 'HARD']).optional(),
+    hardCapMarginPct: z.number().min(0).optional(),
+    /** Who would act on the cap, as configured when the file was written; `none`: nothing would. */
+    capEnforcement: z
+      .object({
+        provider: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
+        appliesTo: z.enum(['project', 'each-service']).optional(),
+        note: z.string(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
 /** @public */
 export type BudgetFile = z.infer<typeof budgetFileSchema>;
+
+/** A hard cap as the budget file says it (#96). @public */
+export interface BudgetFileCap {
+  marginPct: number;
+  /** The provider that would act, or `none`. */
+  provider: string;
+}
+
+const CAP_NOTE =
+  'Not enforced by this file, which says the cap as configured when this file was written. The plugin acts on it once this file is merged, and its page says whether the cap is enforced now.';
+const NO_CAP_NOTE =
+  'Nothing enforces this cap as configured when this file was written.';
 
 /** @public */
 export function buildBudgetFile(target: BudgetTarget): BudgetFile {
@@ -353,6 +382,24 @@ export function buildBudgetFile(target: BudgetTarget): BudgetFile {
     ...(target.topic ? { pubsubTopic: target.topic } : {}),
     ...(target.alertContacts?.length
       ? { alertContacts: [...target.alertContacts] }
+      : {}),
+    ...(target.hardCap
+      ? {
+          capMode: 'HARD' as const,
+          hardCapMarginPct: target.hardCap.marginPct,
+          capEnforcement: {
+            provider: target.hardCap.provider,
+            ...(target.hardCap.provider === 'none'
+              ? {}
+              : {
+                  appliesTo:
+                    target.hardCap.provider === 'gcp-native-spend-cap'
+                      ? ('each-service' as const)
+                      : ('project' as const),
+                }),
+            note: target.hardCap.provider === 'none' ? NO_CAP_NOTE : CAP_NOTE,
+          },
+        }
       : {}),
   };
 }

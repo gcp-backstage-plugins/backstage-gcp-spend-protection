@@ -1,7 +1,9 @@
 # Reference IaC for `mutationMode: gitops`: one Cloud Billing budget per budget file that gcp-spend-protection
 # proposes (schemas/budget-file.schema.json), applied by YOUR pipeline after the merge request is merged. The same
 # budget as `mutationMode: api` builds (plugins/gcp-spend-protection-common/src/engine/budget.ts): net of all credits,
-# calendar month, the file's thresholds and, when present, its Pub/Sub topic.
+# calendar month, the file's thresholds and, when present, its Pub/Sub topic. A file of a hard cap also carries capMode,
+# hardCapMarginPct and capEnforcement: INFORMATION ONLY. This module builds no cap from them; the plugin enforces
+# (HOW_TO_INTEGRATE.md > The hard cap in the budget file).
 # Resource: https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/billing_budget
 # The pipeline's identity needs roles/billing.costsManager on the billing account, pubsub.topics.setIamPolicy on the
 # notification topic (main.tf grants it on the topic when var.pipeline_sa_email is set), and
