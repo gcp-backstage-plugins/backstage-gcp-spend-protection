@@ -36,7 +36,29 @@ import {
   statusLabel,
 } from './view';
 
-type Deciding = { request: ExceptionRequest; as: 'approve' | 'reject' };
+const STOPPED = {
+  stopping: 'A hard cap is stopping the project.',
+  stopped: 'A hard cap has stopped the project: lift it.',
+  unknown: 'A hard cap may have stopped the project: check it, then lift.',
+  lift_unconfirmed:
+    'The lift of its hard cap is not confirmed: the project may still be stopped.',
+};
+
+type Deciding = {
+  request: ExceptionRequest;
+  as: 'approve' | 'reject' | 'settle';
+};
+
+const HEADINGS = {
+  approve: 'Approve the request of',
+  reject: 'Reject the request of',
+  settle: 'Already settled: the request of',
+};
+const CONFIRM = {
+  approve: 'Confirm approval',
+  reject: 'Confirm rejection',
+  settle: 'Close the request',
+};
 
 /** Somebody else moved first: what is on screen is old. */
 const STALE = ['ALREADY_DECIDED', 'REQUEST_CHANGED', 'NOT_FOUND'];
@@ -158,6 +180,15 @@ function Item(props: {
 }) {
   const r = props.request;
   const money = (v: number) => formatMoney(v, r.currency);
+  const settled = (
+    <Button
+      variant={r.givenByPolicy ? 'primary' : 'tertiary'}
+      aria-label={`Close the request of ${r.projectId} as already settled`}
+      onPress={() => props.decide('settle')}
+    >
+      Already settled
+    </Button>
+  );
   return (
     <Box
       role="listitem"
@@ -229,20 +260,35 @@ function Item(props: {
             Your own request: somebody else decides it.
           </Text>
         ) : (
-          <Flex gap="2" style={{ flexWrap: 'wrap' }}>
-            <Button
-              aria-label={`Approve the request of ${r.projectId}`}
-              onPress={() => props.decide('approve')}
-            >
-              <Icon>✓</Icon> Approve
-            </Button>
-            <Button
-              variant="secondary"
-              aria-label={`Reject the request of ${r.projectId}`}
-              onPress={() => props.decide('reject')}
-            >
-              <Icon>✕</Icon> Reject
-            </Button>
+          <Flex direction="column" gap="2">
+            {r.stoppedBy && (
+              <Alert status="warning" icon title={STOPPED[r.stoppedBy]} />
+            )}
+            {r.givenByPolicy && (
+              <Alert
+                status="info"
+                icon
+                title="The policy in force already gives what is asked: close it as already settled."
+              />
+            )}
+            <Flex gap="2" style={{ flexWrap: 'wrap' }}>
+              {r.givenByPolicy && settled}
+              <Button
+                variant={r.givenByPolicy ? 'secondary' : 'primary'}
+                aria-label={`Approve the request of ${r.projectId}`}
+                onPress={() => props.decide('approve')}
+              >
+                <Icon>✓</Icon> Approve
+              </Button>
+              <Button
+                variant="secondary"
+                aria-label={`Reject the request of ${r.projectId}`}
+                onPress={() => props.decide('reject')}
+              >
+                <Icon>✕</Icon> Reject
+              </Button>
+              {!r.givenByPolicy && settled}
+            </Flex>
           </Flex>
         )}
       </Flex>
@@ -272,9 +318,11 @@ function Decision(
   const read = readAmount(amount);
   const threshold = read.error ? undefined : read.amount;
   const late = !!until && until > r.lastDayMax;
-  const valid = approve
-    ? threshold !== undefined && !late && (!r.changedSince || over)
-    : !!reason.trim();
+  const valid = {
+    approve: threshold !== undefined && !late && (!r.changedSince || over),
+    reject: !!reason.trim(),
+    settle: r.givenByPolicy || !!reason.trim(),
+  }[as];
   const money = (v: number) => formatMoney(v, r.currency);
   const stops =
     approve &&
@@ -331,6 +379,16 @@ function Decision(
               : ''
           }`,
         );
+      } else if (as === 'settle') {
+        await api.settleException(r.id, {
+          version: r.version,
+          given: r.givenByPolicy,
+          ...(r.givenByPolicy ? {} : { reason: reason.trim() }),
+        });
+        props.onDone(
+          true,
+          `Closed for ${r.projectId}. The requester is mailed.`,
+        );
       } else {
         await api.rejectException(r.id, {
           version: r.version,
@@ -360,7 +418,7 @@ function Decision(
       style={{ maxWidth: '100vw' }}
     >
       <DialogHeader>
-        {approve ? 'Approve' : 'Reject'} the request of {r.projectId}
+        {HEADINGS[as]} {r.projectId}
       </DialogHeader>
       <DialogBody style={{ overflowWrap: 'anywhere' }}>
         <Flex direction="column" gap="3">
@@ -371,7 +429,7 @@ function Decision(
               title="Shadow mode: the decision is recorded in Backstage; nothing is written outside it and no cap acts."
             />
           )}
-          {approve ? (
+          {approve && (
             <>
               <TextField
                 label="Monthly threshold"
@@ -434,7 +492,29 @@ function Decision(
                 />
               ))}
             </>
-          ) : (
+          )}
+          {as === 'settle' && (
+            <>
+              {r.stoppedBy && (
+                <Alert status="warning" icon title={STOPPED[r.stoppedBy]} />
+              )}
+              <Text as="p">
+                The policy stays as it is and the request leaves the queue.{' '}
+                {r.givenByPolicy
+                  ? 'The requester is mailed that the policy in force already gives it.'
+                  : 'The policy in force does not give what is asked: the requester is mailed your reason, and reads it under My requests.'}
+              </Text>
+              {!r.givenByPolicy && (
+                <TextAreaField
+                  label="Reason (sent to the requester)"
+                  value={reason}
+                  onChange={setReason}
+                  maxLength={2000}
+                />
+              )}
+            </>
+          )}
+          {as === 'reject' && (
             <TextAreaField
               label="Reason (sent to the requester)"
               value={reason}
@@ -459,7 +539,7 @@ function Decision(
           Cancel
         </Button>
         <Button isDisabled={!valid} isPending={busy} onPress={() => send()}>
-          {approve ? 'Confirm approval' : 'Confirm rejection'}
+          {CONFIRM[as]}
         </Button>
       </DialogFooter>
     </Dialog>

@@ -381,3 +381,9 @@ describe('readAmount', () => {
     expect(readAmount('  ')).toEqual({});
   });
 });
+
+describe('statusLabel of a request closed as settled (#160)', () => {
+  it('reads as settled', () => {
+    expect(statusLabel('SETTLED')).toBe('Settled');
+  });
+});

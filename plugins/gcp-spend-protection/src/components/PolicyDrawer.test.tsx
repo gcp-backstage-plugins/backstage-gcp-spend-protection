@@ -1005,4 +1005,14 @@ describe('PolicyDrawer: Google holds another amount (question 10)', () => {
     await screen.findByRole('button', { name: /Cap mode/ });
     expect(screen.queryByText(lift)).not.toBeInTheDocument();
   });
+
+  it('says the amount it read under the field (#158)', async () => {
+    renderDrawer(fakeApi());
+    const field = screen.getByLabelText(/monthly threshold/i);
+    await userEvent.clear(field);
+    await userEvent.type(field, '150');
+    expect(field).toHaveAccessibleDescription(/Read as €150\.00 a month\./);
+    await userEvent.type(field, ',5');
+    expect(field).not.toHaveAccessibleDescription(/Read as/);
+  });
 });

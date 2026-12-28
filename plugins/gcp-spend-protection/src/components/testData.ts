@@ -81,6 +81,7 @@ export function fakeApi(
     listExceptions: jest.fn(async () => []),
     approveException: jest.fn(async () => ({ waitsForMerge: false })),
     rejectException: jest.fn(async () => ({})),
+    settleException: jest.fn(async () => ({})),
     restoreBudgetAmount: jest.fn(async () => {}),
     updatePolicy: jest.fn(async () => ({
       outcome: 'applied' as const,

@@ -30,6 +30,9 @@ import type {
   SpendStore,
   ThresholdRequest,
 } from '../store/SpendStore';
+import { givenByPolicy, stoppedBy } from '../requests/settled';
+import type { CapGateStore } from '../store/CapGateStore';
+import type { CapStore } from '../store/CapStore';
 import type { RequestDecisions } from '../store/RequestDecisions';
 import type { TransactionalWrites } from '../store/transactionalWrites';
 import { errorSummary } from '../util/errorSummary';
@@ -43,6 +46,8 @@ export interface ExceptionsRouterDeps {
   store: Pick<SpendStore, 'listThresholdRequests' | 'getPolicy' | 'dailyCosts'>;
   environments: Readonly<Record<string, EnvironmentPolicy>>;
   decisions: Pick<RequestDecisions, 'active'>;
+  capGate: Pick<CapGateStore, 'get'>;
+  caps: Pick<CapStore, 'list'>;
   /** A reader of the inventory for one request: the inventory is read once, at the first project asked. */
   readProjects(): (
     projectId: string,
@@ -68,6 +73,15 @@ const approveSchema = z.object({
     .optional(),
   overChange: z.boolean().optional(),
 });
+const settleSchema = z
+  .object({
+    version,
+    /** What was read: nothing is closed if it is now otherwise. */
+    given: z.boolean().optional(),
+    /** Why, to the requester: needed when the policy in force does not give what was asked. */
+    reason: z.string().trim().min(1).max(2000).optional(),
+  })
+  .refine(b => b.given !== undefined || b.reason !== undefined);
 const rejectSchema = z.object({
   version,
   reason: z.string().trim().min(1).max(2000),
@@ -89,7 +103,12 @@ const alreadyDecided = (r?: ThresholdRequest) =>
     'ALREADY_DECIDED',
     r?.decidedBy
       ? `the request of ${r.projectId} is already decided: ${
-          r.status === 'APPROVED' ? 'approved' : 'refused'
+          {
+            APPROVED: 'approved',
+            REJECTED: 'refused',
+            SETTLED: 'closed as settled',
+            PENDING: 'pending',
+          }[r.status]
         } by ${r.decidedBy}`
       : 'the request is already decided',
   );
@@ -198,10 +217,9 @@ export function createExceptionsRouter(
           r.requestedCapMode === 'HARD'
             ? r.requestedMarginPct ?? policy?.defaultHardCapMarginPct ?? null
             : null;
-        const { base, running } = inForce(
-          await deps.decisions.active(r.projectId),
-          current,
-        );
+        const active = await deps.decisions.active(r.projectId);
+        const { base, running } = inForce(active, current);
+        const stopped = stoppedBy(await deps.caps.list([r.projectId]));
         requests.push({
           id: r.id,
           version: versionOf(r),
@@ -235,6 +253,15 @@ export function createExceptionsRouter(
           currency: current?.currency ?? deps.currency ?? null,
           lastDayMax: addDays(billingDay(now), deps.settings.maxDays),
           ownRequest: r.requesterEmail === who.email,
+          stoppedBy: stopped,
+          givenByPolicy: givenByPolicy({
+            stopped,
+            request: r,
+            current,
+            active,
+            held: (await deps.capGate.get(r.projectId))?.inForce,
+            environments: deps.environments,
+          }),
           changedSince: !!current && current.updatedAt > r.createdAt,
           ticketKey: r.ticketKey ?? null,
           ticketUrl: r.ticketUrl ?? null,
@@ -372,6 +399,98 @@ export function createExceptionsRouter(
       });
       await tell();
       res.json({ outcome: 'approved', waitsForMerge });
+    }),
+  );
+
+  router.post(
+    '/v1/admin/exceptions/:id/settle',
+    guarded(async (req, res) => {
+      const body = settleSchema.safeParse(req.body);
+      if (!body.success) {
+        throw new Refused(400, 'INVALID_REQUEST', 'invalid closing');
+      }
+      const { who, request } = await decidable(req, body.data.version);
+      const { projectId } = request;
+      const now = deps.now();
+      const stopped = stoppedBy(await deps.caps.list([projectId]));
+      await deps.writes(async tx => {
+        await tx.capGate.lock(projectId);
+        const current = await tx.store.getPolicy(projectId);
+        const given = givenByPolicy({
+          stopped,
+          request,
+          current,
+          active: await tx.decisions.active(projectId),
+          held: (await tx.capGate.get(projectId))?.inForce,
+          environments: deps.environments,
+        });
+        if (body.data.given !== undefined && body.data.given !== given) {
+          throw new Refused(
+            409,
+            'POLICY_CHANGED',
+            'the policy changed since the queue was read',
+          );
+        }
+        // Never a refusal in silence.
+        const reason = given ? null : body.data.reason;
+        if (reason === undefined) {
+          throw new Refused(
+            400,
+            'REASON_REQUIRED',
+            'the policy in force does not give what was asked: say why',
+          );
+        }
+        const decided = await tx.decisions.decide({
+          requestId: request.id,
+          createdAt: request.createdAt,
+          status: 'SETTLED',
+          by: who.email,
+          reason,
+          at: now,
+        });
+        if (!decided) throw await lost(request.id);
+        const currency = current?.currency ?? deps.currency ?? '';
+        const asked = `${request.requestedThreshold} ${currency}`.trim();
+        const closed = `${who.email} closed your request of ${asked} on ${projectId}`;
+        await tx.decisions.record({
+          requestId: request.id,
+          projectId,
+          approvedThreshold: null,
+          approvedCapMode: null,
+          approvedMarginPct: null,
+          expiresOn: null,
+          previous: null,
+          savedAt: null,
+          mail: {
+            to: request.requesterEmail,
+            subject: `Your budget request on ${projectId} is closed`,
+            text: `${
+              reason === null
+                ? `${closed}: the policy in force already gives it.`
+                : `${closed} without approving it.\nReason: ${reason}`
+            }${
+              deps.settings.shadow
+                ? '\nThe plugin runs in shadow mode: nothing is written outside Backstage.'
+                : ''
+            }`,
+          },
+        });
+        await tx.audit.append({
+          actor: who.email,
+          action: 'threshold_request.settle',
+          target: projectId,
+          ...(reason === null ? {} : { reason }),
+          dryRun: false,
+          details: {
+            requestId: request.id,
+            requestedThreshold: request.requestedThreshold,
+            currentThreshold: current?.monthlyThreshold ?? null,
+            given,
+          },
+        });
+      });
+      await tell();
+      res.json({ outcome: 'settled' });
     }),
   );
 

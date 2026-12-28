@@ -452,12 +452,19 @@ export function PolicyDrawer(props: {
                   value={threshold}
                   onChange={setThreshold}
                   isInvalid={!!thresholdError}
-                  aria-describedby={
-                    thresholdError
-                      ? `${titleId}-te ${titleId}-t`
-                      : `${titleId}-t`
-                  }
+                  aria-describedby={[
+                    thresholdError && `${titleId}-te`,
+                    read.amount !== undefined && `${titleId}-tr`,
+                    `${titleId}-t`,
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
                 />
+                {read.amount !== undefined && (
+                  <Text as="p" id={`${titleId}-tr`} variant="body-small">
+                    Read as {money(read.amount)} a month.
+                  </Text>
+                )}
                 {/* Primary colour: the secondary one is under 4.5:1 on the dark dialog. */}
                 <Text as="p" id={`${titleId}-t`} variant="body-small">
                   Self-service between {money(env.minSelfServiceThreshold)} and{' '}

@@ -23,6 +23,7 @@ const STATUS_LABELS: Record<string, string> = {
   AWAITING_MERGE: 'Waiting for merge',
   APPROVED: 'Approved',
   REJECTED: 'Rejected',
+  SETTLED: 'Settled',
   SOFT: 'Soft',
   HARD: 'Hard',
 };
