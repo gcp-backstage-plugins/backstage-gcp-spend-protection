@@ -877,7 +877,8 @@ describe('ProjectSpendPage and a hard cap that stopped something (#149)', () => 
     });
 
     it('folds them from four on, in a box of bounded height, and opens the one asked for', async () => {
-      renderPage(fakeApi({ listProjects: listing(many(40)) }));
+      // Role queries walk the whole page: with 40 cards they took over 3 s, and past 5 s on a loaded machine.
+      renderPage(fakeApi({ listProjects: listing(many(8)) }));
       await screen.findByRole('grid');
       expect(forms()).toHaveLength(0);
       const box = within(section()).getByRole('list');

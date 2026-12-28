@@ -377,6 +377,7 @@ describeWithPostgres('hard-cap enforcement on PostgreSQL 16', () => {
           capId: calls.enforce[0].capId,
           preState: { instances: ['vm-1'] },
           signal: expect.any(AbortSignal),
+          askedByPerson: true,
         },
       ]);
       expect((await store.getPolicy(PROJECT))?.isCapped).toBe(false);
@@ -677,6 +678,73 @@ describeWithPostgres('hard-cap enforcement on PostgreSQL 16', () => {
     await policy({ threshold: 401 });
     await runEnforcement(deps);
     expect(calls.enforce).toHaveLength(2);
+  });
+
+  describe('what a person asks and what the job asks again (#156)', () => {
+    const ask = (deps: EnforcementDeps, release?: boolean) =>
+      liftProjectCap(deps, {
+        projectId: PROJECT,
+        actor: 'admin@example.com',
+        release,
+      });
+    const pending = async () => ({
+      status: 'failed' as const,
+      actions: [],
+      retryAfterSeconds: 60,
+    });
+    const held = async () => (await caps())[0].heldUpTo;
+
+    async function underWay() {
+      await policy();
+      const app = setup({ lift: pending });
+      await runEnforcement(app.deps);
+      await ask(app.deps);
+      return app;
+    }
+
+    it('tells the provider who asks now, a person or the job', async () => {
+      const { deps, calls, at } = await underWay();
+      at(new Date(deps.now().getTime() + 3600_000));
+      await runEnforcement(deps);
+      expect(calls.lift.map(c => !!c.askedByPerson)).toEqual([true, false]);
+    });
+
+    it('widens what a lift covers when a person asks again, not the job, not a release', async () => {
+      const { deps, at } = await underWay();
+      expect(await held()).toBe(120);
+      await policy({ threshold: 110 });
+      at(new Date(deps.now().getTime() + 3600_000));
+      await runEnforcement(deps);
+      expect(await held()).toBe(120);
+      await ask(deps, true);
+      expect(await held()).toBe(120);
+    });
+
+    it('widens it for a person', async () => {
+      const { deps } = await underWay();
+      await policy({ threshold: 110 });
+      await ask(deps);
+      expect(await held()).toBe(132);
+    });
+
+    it('covers the cap as it is at a release nobody asked a lift before', async () => {
+      await policy();
+      const { deps } = setup();
+      await runEnforcement(deps);
+      await policy({ threshold: 110 });
+      await ask(deps, true);
+      expect(await held()).toBe(132);
+    });
+
+    it('widens nothing once the cap is not in force any more', async () => {
+      await policy();
+      const { deps } = setup();
+      await runEnforcement(deps);
+      await ask(deps);
+      await policy({ threshold: 110 });
+      await ask(deps);
+      expect(await held()).toBe(120);
+    });
   });
 
   describe('once a lift is asked', () => {

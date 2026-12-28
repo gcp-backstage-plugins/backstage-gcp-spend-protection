@@ -64,6 +64,11 @@ export interface LiftCapContext {
   preState?: PreCapState;
   /** Aborted at the deadline of the call. */
   signal: AbortSignal;
+  /**
+   * A person asks now, not the job asking again: what the provider would try later is worth trying at once. Absent
+   * otherwise.
+   */
+  askedByPerson?: boolean;
 }
 
 /** @public */
