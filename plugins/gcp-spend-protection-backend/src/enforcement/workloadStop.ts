@@ -595,7 +595,7 @@ export function createWorkloadStopProvider(
       return { status: 'enforced', actions, preState };
     },
 
-    async liftCap(projectId, _actor, { capId, signal }) {
+    async liftCap(projectId, _actor, { capId, signal, askedByPerson }) {
       // From now on no enforce of this cap stops anything.
       await records.askLift(capId, projectId, deps.now());
       const began = deps.now().getTime();
@@ -710,6 +710,7 @@ export function createWorkloadStopProvider(
           return save(current, { startRequestId: null });
         }
         if (
+          !askedByPerson &&
           current.startAfter &&
           current.startAfter.getTime() > deps.now().getTime()
         ) {
@@ -942,12 +943,19 @@ export function createWorkloadStopProvider(
         ...needs,
       ];
       if (!errors.length && !waiting.length && !off.length) {
+        // From the records: an earlier try may have started a machine and never been recorded, and what was said
+        // before ("could not be started") is replaced only by a report.
+        const running = after
+          .filter(r => r.state === 'restored')
+          .map(r => short(r.resource));
+        const report = [
+          ...(running.length ? [`running again: ${named(running)}`] : []),
+          ...left,
+        ];
         return {
           status: 'lifted',
           actions,
-          ...(restored.length || left.length
-            ? { report: actions.join('\n') }
-            : {}),
+          ...(report.length ? { report: report.join('\n') } : {}),
         };
       }
       const wait = () => {

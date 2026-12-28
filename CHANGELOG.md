@@ -72,6 +72,9 @@ Whatever the commit you come from:
 
 ### Fixed
 
+- **Ask to lift again** tries at once what waited for a later retry (`askedByPerson` in the context of `liftCap`);
+  a lift that ends names what runs again, also after a try that was never recorded; the card says beside **Release**
+  that a cap raised meanwhile can apply again (#156).
 - A lift names what an earlier try left as it is, and a second lift or an answer without a report takes nothing away
   (#149).
 - "The plugin cannot read or restore it" goes once a read succeeds, and a lift asked again by a person covers a cap

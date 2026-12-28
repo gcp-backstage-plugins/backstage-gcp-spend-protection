@@ -58,8 +58,15 @@ function setup(
       dryRun: false,
       signal,
     });
-  const lift = (signal = new AbortController().signal) =>
-    provider.liftCap(PROJECT, 'o@example.com', { capId: 'cap-1', signal });
+  const lift = (
+    signal = new AbortController().signal,
+    askedByPerson?: boolean,
+  ) =>
+    provider.liftCap(PROJECT, 'o@example.com', {
+      capId: 'cap-1',
+      signal,
+      askedByPerson,
+    });
   const running = () =>
     [...google.vms.values()].filter(v => v.status === 'RUNNING').length;
   return { google, rows, enforce, lift, running };
@@ -354,4 +361,69 @@ describe('what the reviewers found untested', () => {
     expect(result.actions.join(' ')).toContain('it no longer exists');
     expect([...rows.values()][0].state).toBe('left');
   });
+});
+
+describe('the remainders of the lift button (#156)', () => {
+  it('says running again what an earlier, unrecorded try had started', async () => {
+    const { google, enforce, lift } = setup();
+    google.addVm(PROJECT, 'web');
+    await enforce();
+    google.fail('instances.start', { code: 'FORBIDDEN' });
+    expect((await lift()).report).toContain('web could not be started');
+    // The backend stops after the machine is started and before the lift is recorded: the answer is lost.
+    await lift(undefined, true);
+    const asked = await lift();
+    expect(asked.status).toBe('lifted');
+    expect(asked.report).toContain('running again: web');
+    expect(asked.report).not.toContain('could not be started');
+  });
+
+  it('tries at once when a person asks, and waits otherwise', async () => {
+    const { google, enforce, lift, running } = setup();
+    google.addVm(PROJECT, 'web');
+    await enforce();
+    google.fail('instances.start', { code: 'FORBIDDEN' });
+    await lift();
+    await lift();
+    expect(running()).toBe(0);
+    expect((await lift(undefined, true)).status).toBe('lifted');
+    expect(running()).toBe(1);
+  });
+
+  it.each(['vm', 'service'] as const)(
+    'keeps naming a %s left as it is that was recreated',
+    async kind => {
+      const { google, rows, enforce, lift } = setup({ regions: true });
+      if (kind === 'vm') google.addVm(PROJECT, 'web');
+      else google.addService(PROJECT, 'api');
+      await enforce();
+      const [name, row] = [...rows][0];
+      rows.set(name, { ...row, state: 'left', restoreError: 'FORBIDDEN' });
+      if (kind === 'vm') {
+        const vm = [...google.vms.values()][0];
+        vm.id = 'another';
+        vm.status = 'RUNNING';
+      } else {
+        const service = [...google.services.values()][0];
+        service.uid = 'another';
+        service.scaling = { scalingMode: 'AUTOMATIC' };
+      }
+      await lift();
+      expect([...rows.values()][0].state).toBe('left');
+    },
+  );
+
+  it.each(['vm', 'service'] as const)(
+    'keeps naming a %s left as it is that still does not run',
+    async kind => {
+      const { google, rows, enforce, lift } = setup({ regions: true });
+      if (kind === 'vm') google.addVm(PROJECT, 'web');
+      else google.addService(PROJECT, 'api');
+      await enforce();
+      const [name, row] = [...rows][0];
+      rows.set(name, { ...row, state: 'left', restoreError: 'FORBIDDEN' });
+      await lift();
+      expect([...rows.values()][0].state).toBe('left');
+    },
+  );
 });

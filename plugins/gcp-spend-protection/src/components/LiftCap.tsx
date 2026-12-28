@@ -292,7 +292,9 @@ export function LiftCap(props: {
             {underWay && settings.canManage && (
               <Text as="p" variant="body-small">
                 Release only once the project is restored by hand: it records
-                the cap as lifted without calling the provider.
+                the cap as lifted without calling the provider. A cap raised
+                since the lift was asked can apply again at the next run: ask to
+                lift again first.
               </Text>
             )}
           </>
