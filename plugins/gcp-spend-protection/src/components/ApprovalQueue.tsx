@@ -35,6 +35,8 @@ import {
   safeHref,
   statusLabel,
 } from './view';
+import { unknownOutcome } from './outcome';
+import { RetryAlert } from './RetryAlert';
 
 const STOPPED = {
   stopping: 'A hard cap is stopping the project.',
@@ -64,7 +66,20 @@ const CONFIRM = {
 const STALE = ['ALREADY_DECIDED', 'REQUEST_CHANGED', 'NOT_FOUND'];
 
 const messageOf = (e: unknown) =>
-  e instanceof GcpSpendApiError ? e.message : 'the request did not go through';
+  e instanceof GcpSpendApiError ? e.message : 'no answer came';
+
+const NOT_KNOWN = 'No answer came: the outcome is not known.';
+
+/** Where the read that follows a call without an answer stands; `waits`: the request is still in the queue. */
+type Found = 'reading' | 'waits' | 'failed';
+
+function lostText(found: Found): string {
+  if (found === 'reading') return `${NOT_KNOWN} It is being read again.`;
+  if (found === 'failed') {
+    return `${NOT_KNOWN} It could not be read again: read again before you confirm.`;
+  }
+  return `${NOT_KNOWN} Read again: the request still waits. It can still arrive; a request is decided only once, so confirming again cannot apply it twice.`;
+}
 
 const Icon = (props: { children: string }) => (
   <span aria-hidden="true">{props.children}</span>
@@ -73,6 +88,8 @@ const Icon = (props: { children: string }) => (
 export function ApprovalQueue(props: {
   onDecided: () => void;
   shadowMode?: boolean;
+  /** Read again each time it changes. */
+  read?: number;
 }) {
   const api = useApi(gcpSpendApiRef);
   const [requests, setRequests] = useState<ExceptionRequest[]>();
@@ -86,17 +103,24 @@ export function ApprovalQueue(props: {
     if (settled) heading.current?.focus();
   }, [settled]);
 
+  const [retrying, setRetrying] = useState(false);
+  /** Resolves to the queue, if it was read. A read that fails leaves the last one, said to be old. */
   const load = useCallback(async () => {
     try {
-      setRequests(await api.listExceptions());
+      const now = await api.listExceptions();
+      setRequests(now);
       setFailed(undefined);
+      return now;
     } catch (e) {
       setFailed(messageOf(e));
+      return undefined;
+    } finally {
+      setRetrying(false);
     }
   }, [api]);
   useEffect(() => {
     load();
-  }, [load]);
+  }, [load, props.read]);
 
   const done = (ok: boolean, text: string) => {
     setDeciding(undefined);
@@ -121,22 +145,21 @@ export function ApprovalQueue(props: {
         />
       )}
       {failed && (
-        <Alert
-          role="alert"
-          status="danger"
-          icon
-          title={`The requests could not be read: ${failed}`}
-          customActions={
-            <Button variant="secondary" onPress={() => load()}>
-              Retry
-            </Button>
-          }
+        <RetryAlert
+          title={`The requests could not be read: ${failed}.${
+            requests?.length ? ' What is shown below was read earlier.' : ''
+          }`}
+          retrying={retrying}
+          onRetry={() => {
+            setRetrying(true);
+            load();
+          }}
         />
       )}
       {!failed && requests?.length === 0 && (
         <Text as="p">No request is waiting.</Text>
       )}
-      {!failed && !!requests?.length && (
+      {!!requests?.length && (
         <Flex
           direction="column"
           gap="3"
@@ -299,7 +322,7 @@ function Item(props: {
 function Decision(
   props: Deciding & {
     shadowMode?: boolean;
-    reload: () => Promise<void>;
+    reload: () => Promise<ExceptionRequest[] | undefined>;
     onClose: () => void;
     onDone: (ok: boolean, text: string) => void;
   },
@@ -313,6 +336,11 @@ function Decision(
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<{ text: string; n: number }>();
+  const [lost, setLost] = useState<Found>();
+  const lostRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (lost && lost !== 'reading') lostRef.current?.focus();
+  }, [lost]);
   const afterRefusal = useRef<HTMLDivElement>(null);
   const approve = as === 'approve';
   const read = readAmount(amount);
@@ -361,8 +389,29 @@ function Decision(
     (choice ?? afterRefusal.current)?.focus();
   }, [refused]);
 
+  const gone = () =>
+    props.onDone(
+      false,
+      `No answer came for ${r.projectId}. Read again: the request no longer waits, so it has been decided or closed. Do not decide it again.`,
+    );
+  /** No answer came: the queue says whether the request still waits. */
+  const findOut = async () => {
+    setLost('reading');
+    const now = await props.reload();
+    if (!now) setLost('failed');
+    else if (now.some(x => x.id === r.id)) setLost('waits');
+    else gone();
+  };
+  const close = () => {
+    if (lost) {
+      props.onDone(false, `${NOT_KNOWN} Check ${r.projectId} below.`);
+    } else props.onClose();
+  };
+
   const send = async () => {
     setBusy(true);
+    setRefused(undefined);
+    setLost(undefined);
     try {
       if (approve) {
         const { waitsForMerge } = await api.approveException(r.id, {
@@ -401,6 +450,11 @@ function Decision(
         props.onDone(false, messageOf(e));
         return;
       }
+      if (unknownOutcome(e)) {
+        await findOut();
+        setBusy(false);
+        return;
+      }
       await props.reload();
       setBusy(false);
       setRefused(before => ({ text: messageOf(e), n: (before?.n ?? 0) + 1 }));
@@ -412,7 +466,7 @@ function Decision(
       isOpen
       isDismissable={false}
       onOpenChange={open => {
-        if (!open) props.onClose();
+        if (!open) close();
       }}
       width={420}
       style={{ maxWidth: '100vw' }}
@@ -525,6 +579,23 @@ function Decision(
           {refused && (
             <Alert role="alert" status="danger" icon title={refused.text} />
           )}
+          {lost && (
+            <div ref={lostRef} tabIndex={-1}>
+              <Alert
+                role="alert"
+                status="warning"
+                icon
+                title={lostText(lost)}
+                customActions={
+                  lost === 'failed' ? (
+                    <Button variant="secondary" onPress={findOut}>
+                      Read again
+                    </Button>
+                  ) : undefined
+                }
+              />
+            </div>
+          )}
           <div ref={afterRefusal} tabIndex={-1}>
             {approve && r.changedSince && (
               <Checkbox isSelected={over} onChange={setOver}>
@@ -535,10 +606,14 @@ function Decision(
         </Flex>
       </DialogBody>
       <DialogFooter>
-        <Button variant="secondary" onPress={props.onClose}>
+        <Button variant="secondary" onPress={close}>
           Cancel
         </Button>
-        <Button isDisabled={!valid} isPending={busy} onPress={() => send()}>
+        <Button
+          isDisabled={!valid || lost === 'failed'}
+          isPending={busy || lost === 'reading'}
+          onPress={() => send()}
+        >
           {CONFIRM[as]}
         </Button>
       </DialogFooter>

@@ -2,8 +2,8 @@
  * Self-service page `/gcp-spend` (issue #13, spec §5.1): the caller's projects with their month-to-date spend, the
  * threshold (marked when it is the environment default), a % bar, the pacing indicator, the cap badge, a 30-day
  * sparkline and the top 3 services; filters by environment, pacing and alert level; the budget sync state; the
- * caller's exception requests (issue #17). A 403 is explained; any other failure shows the error and a retry, never
- * stale rows (an empty or old list would be presented as the truth).
+ * caller's exception requests (issue #17). A 403 is explained; a first read that fails shows the error and a retry. A
+ * later one keeps what was read, with what was open and typed, and says that it was read earlier (#164).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApi } from '@backstage/frontend-plugin-api';
@@ -31,6 +31,7 @@ import { gcpSpendApiRef, GcpSpendApiError } from '../api/GcpSpendClient';
 import type { MyRequest, ProjectSpend, SpendSettings } from '../api/types';
 import { ApprovalQueue } from './ApprovalQueue';
 import { LiftCap } from './LiftCap';
+import { RetryAlert } from './RetryAlert';
 import { PolicyDrawer } from './PolicyDrawer';
 import { Sparkline } from './Sparkline';
 import {
@@ -119,8 +120,9 @@ export function ProjectSpendPage() {
   const [editing, setEditing] = useState<string>();
   const [loads, setLoads] = useState(0);
 
-  /** A read that followed a lift failed: what is on screen stays, and is said to be old. */
+  /** A later read failed: what is on screen stays, and is said to be old. */
   const [stale, setStale] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   // The projects whose lift waits for an answer, and a count of the reads made for them.
   const [watched, setWatched] = useState<ReadonlySet<string>>(new Set());
   const [reads, setReads] = useState(0);
@@ -133,35 +135,34 @@ export function ProjectSpendPage() {
   const stopped = useRef(new Set<string>());
 
   /**
-   * `quiet`: keep the current rows on screen while reloading (after a save); a failure still replaces them. `keep`: as
-   * `quiet`, and a failure leaves them too, marked as old.
+   * `quiet`: keep what is on screen while reading, and leave it, marked as old, if the read fails. `retry`: as after a
+   * first read that failed, without taking its error away before an answer. Resolves to what was read, if it was.
    */
   // Only the latest load may set the state: an older one answering last would show stale rows.
   const latest = useRef(0);
   const load = useCallback(
-    async (mode: 'first' | 'quiet' | 'keep' = 'first') => {
+    async (mode: 'first' | 'quiet' | 'retry' = 'first') => {
       const seq = ++latest.current;
-      if (mode === 'first') {
-        setState({ kind: 'loading' });
-        setLoads(n => n + 1);
-      }
+      if (mode !== 'quiet') setLoads(n => n + 1);
+      if (mode === 'first') setState({ kind: 'loading' });
       try {
         const [settings, list, requests] = await Promise.all([
           api.getSettings(),
           api.listProjects(),
           api.listMyRequests(),
         ]);
-        if (seq !== latest.current) return;
+        const data = { settings, projects: list.projects, requests };
+        if (seq !== latest.current) return data;
+        setRetrying(false);
         setStale(false);
-        setState({
-          kind: 'ready',
-          data: { settings, projects: list.projects, requests },
-        });
+        setState({ kind: 'ready', data });
+        return data;
       } catch (e) {
-        if (seq !== latest.current) return;
+        if (seq !== latest.current) return undefined;
+        setRetrying(false);
         if (e instanceof GcpSpendApiError && e.status === 403) {
           setState({ kind: 'forbidden', message: e.message });
-        } else if (mode === 'keep') {
+        } else if (mode === 'quiet') {
           setStale(true);
         } else {
           setState({
@@ -172,16 +173,23 @@ export function ProjectSpendPage() {
                 : 'The spend data could not be loaded.',
           });
         }
+        return undefined;
       }
     },
     [api],
   );
+  const retry = (mode: 'quiet' | 'retry') => {
+    setRetrying(true);
+    load(mode);
+  };
 
   useEffect(() => {
     load();
   }, [load]);
 
-  const follow = useCallback(() => load('keep'), [load]);
+  const follow = useCallback(async () => {
+    await load('quiet');
+  }, [load]);
   const watching =
     watched.size > 0 ||
     (state.kind === 'ready' &&
@@ -264,16 +272,10 @@ export function ProjectSpendPage() {
   if (state.kind === 'error') {
     return (
       <Box p="3">
-        <Alert
-          role="alert"
-          status="danger"
-          icon
+        <RetryAlert
           title={`Spend data is unavailable right now. ${state.message}`}
-          customActions={
-            <Button variant="secondary" onPress={() => load()}>
-              Retry
-            </Button>
-          }
+          retrying={retrying}
+          onRetry={() => retry('retry')}
         />
       </Box>
     );
@@ -335,11 +337,11 @@ export function ProjectSpendPage() {
           </Button>
         </Flex>
         {stale && (
-          <Alert
-            role="alert"
+          <RetryAlert
             status="warning"
-            icon
-            title="The state could not be read again: what is shown may be old."
+            title="The state could not be read again: what is shown below was read earlier and may be old."
+            retrying={retrying}
+            onRetry={() => retry('quiet')}
           />
         )}
         {!!liftCards.length && (
@@ -461,8 +463,8 @@ export function ProjectSpendPage() {
         )}
         {settings.canManage && (
           <ApprovalQueue
-            // Read again with the page.
-            key={loads}
+            // Read again with the page, keeping what it shows.
+            read={loads}
             shadowMode={settings.shadowMode}
             onDecided={() => load('quiet')}
           />
@@ -519,10 +521,18 @@ export function ProjectSpendPage() {
           project={editingProject}
           settings={settings}
           onClose={() => setEditing(undefined)}
-          onSaved={() => {
+          onSaved={async () => {
             // A saved policy changes what the queue says of a request.
             setLoads(n => n + 1);
-            load('quiet');
+            await load('quiet');
+          }}
+          readProject={async () => {
+            const read = await load('quiet');
+            if (!read) throw new Error('the project could not be read');
+            setLoads(n => n + 1);
+            return read.projects.find(
+              p => p.projectId === editingProject.projectId,
+            );
           }}
         />
       )}

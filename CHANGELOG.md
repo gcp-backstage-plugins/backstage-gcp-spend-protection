@@ -77,6 +77,14 @@ Whatever the commit you come from:
 5. Start the older version. To go back to a version that counted days in UTC, see also the statement in
    [the playbook](HOW_TO_INTEGRATE.md#phase-6-verify-in-shadow-mode).
 
+## 2026-12-29
+
+### Fixed
+
+- A page that cannot be read again keeps what it showed, told as read earlier, with the open drawer or dialog and what
+  was typed. When a save, a decision, a closing, a lift or a release gets no answer, the page says that the outcome is
+  not known and reads again to find out, and does not send it again meanwhile (#164).
+
 ## 2026-12-28
 
 ### Added

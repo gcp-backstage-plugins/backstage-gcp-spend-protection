@@ -8,6 +8,7 @@ import { useApi } from '@backstage/frontend-plugin-api';
 import { Alert, Button, Flex, Text, TextAreaField } from '@backstage/ui';
 import { gcpSpendApiRef, GcpSpendApiError } from '../api/GcpSpendClient';
 import type { ProjectSpend, SpendSettings } from '../api/types';
+import { unknownOutcome } from './outcome';
 
 type Cap = NonNullable<ProjectSpend['cap']>;
 
@@ -28,12 +29,10 @@ type Answer = {
  * error of a proxy or of the server is not: the lift may have been made.
  */
 function kindOf(e: unknown): Answer['kind'] {
-  if (!(e instanceof GcpSpendApiError)) return 'unknown';
-  if (e.code === 'UPSTREAM_ERROR') return 'unconfirmed';
-  if (e.code === 'PROVIDER_UNAVAILABLE' || e.code === 'UPSTREAM_UNAVAILABLE') {
-    return 'refused';
+  if (e instanceof GcpSpendApiError && e.code === 'UPSTREAM_ERROR') {
+    return 'unconfirmed';
   }
-  return e.status >= 500 || e.status === 408 ? 'unknown' : 'refused';
+  return unknownOutcome(e) ? 'unknown' : 'refused';
 }
 
 function whatLiftingDoes(provider: string, cap: Cap | undefined): string {
@@ -107,6 +106,11 @@ export function LiftCap(props: {
     !!answer &&
     !['refused', 'unconfirmed'].includes(answer.kind);
   useEffect(() => onWatch(watching), [watching, onWatch]);
+  // Not asked a second time while what the first did is looked for.
+  const unanswered = held && answer?.kind === 'unknown';
+  // A release is recorded at once or not at all: the next read that succeeds tells which.
+  const releasing = unanswered && !!answer?.release;
+  const checking = releasing ? !!props.stale : unanswered && !underWay && !lost;
 
   // The controls that had the focus go away with the cap: the focus goes to what is said instead.
   const root = useRef<HTMLDivElement>(null);
@@ -182,14 +186,18 @@ export function LiftCap(props: {
     };
   } else if (held && answer) {
     let text = 'The cap is lifted.';
-    if (underWay || answer.kind === 'under_way') {
+    if (releasing) {
+      text = props.stale
+        ? 'No answer came: it is not known whether the cap was released. Nothing more is sent until the state is read again.'
+        : 'No answer came to the release. Read again: the cap still holds. Releasing again records it only once.';
+    } else if (underWay || answer.kind === 'under_way') {
       text = 'Lift under way: it is followed every minute.';
     } else if (lost) {
       text =
         'The cap still reads as in force, with no lift asked: the request may never have arrived. Ask again.';
     } else if (answer.kind === 'unknown') {
       text =
-        'Being checked: no answer came, so it is not known whether the lift was made. It is read again by itself.';
+        'Being checked: no answer came, so it is not known whether the lift was made. It is read again by itself; nothing more is sent meanwhile.';
     }
     said = { alert: false, text };
   }
@@ -274,7 +282,7 @@ export function LiftCap(props: {
             <Flex gap="2" style={{ flexWrap: 'wrap' }}>
               <Button
                 variant="primary"
-                isPending={busy}
+                isPending={busy || checking}
                 onPress={() => ask(false)}
               >
                 {underWay ? 'Ask to lift again' : 'Lift the cap'}
@@ -282,7 +290,7 @@ export function LiftCap(props: {
               {underWay && settings.canManage && (
                 <Button
                   variant="secondary"
-                  isPending={busy}
+                  isPending={busy || checking}
                   onPress={() => ask(true)}
                 >
                   Release: restored by hand
