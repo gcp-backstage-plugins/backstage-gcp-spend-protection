@@ -7,7 +7,7 @@ the date they reached `master` (UTC). The plugin has not been tried on a real bi
 
 Whatever the commit you come from:
 
-- **Move the `gcp-core` lines** of your `resolutions` with the plugin's (`a09edd3`), `gcp-core-backend` included
+- **Move the `gcp-core` lines** of your `resolutions` with the plugin's (`ccdc6f6`), `gcp-core-backend` included
   ([Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github)).
 - **Upgrade every backend instance together.** An older instance next to a newer one writes days in UTC, rewrites a
   whole budget or a whole notification rule.
