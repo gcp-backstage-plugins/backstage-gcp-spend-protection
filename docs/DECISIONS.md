@@ -17,7 +17,7 @@ bind this repository are recorded here.
 
 | Date | Scope key | Decision | Source | Status |
 |---|---|---|---|---|
-| 2026-12-30 | `deps.age-gate` | The age gate goes down to 3 days for the less severe and 24 hours for the most severe advisories; and as long as no live version has been delivered to the first adopter, no delay is applied. | Operator, 2026-12-30 (orchestrator relay) | in force |
+| 2026-12-30 | `deps.age-gate` | The age gate goes down to 3 days for the less severe and 24 hours for the most severe advisories; and as long as no live version has been delivered to the first adopter, no delay is applied. How it is applied (the agents' way, not the owner's words): until the first live version, no waiting; a version that is needed is let through at once by its exact number in `npmPreapprovedPackages`, and the gate stays in `.yarnrc.yml` because the security check requires it. | Operator, 2026-12-30 (orchestrator relay) | in force |
 | 2026-12-26 | `budget-file.cap-enforcement` | Does the budget file say which mode enforces the cap (#96)? Owner's answer: "Yes: a third field (Google, webhook or nobody)." | Owner, 2026-12-26 (decision sheet) | in force |
 | 2026-12-26 | `budget-file.cap-merge` | Is the plugin the only one to write this file, with a cap that applies as soon as it is saved in Backstage (#96)? Owner's answer: "No: the cap waits for the merge in Git. #141 changes accordingly before its merge." Replaces the proposed `budget-file.writer`. | Owner, 2026-12-26 (decision sheet) | in force |
 | 2026-12-26 | `enforcement.native-arm-ahead` | Arm Google's cap ahead of the crossing (#25)? Owner's answer: "Yes, with the warning shown before the save." | Owner, 2026-12-26 (decision sheet) | in force |
