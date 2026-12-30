@@ -237,6 +237,10 @@ export interface SpendStore {
     now: Date,
   ): Promise<{ daily: number; hourly: number; topSkus: number }>;
   startJobRun(jobName: string, now: Date): Promise<number>;
+  /** Of the finished runs of a job: how the last one ended, and when one last succeeded. */
+  jobHistory(
+    jobName: string,
+  ): Promise<{ lastStatus?: string; succeededAt?: Date }>;
   finishJobRun(
     id: number,
     status: 'succeeded' | 'failed' | 'skipped',
@@ -846,6 +850,22 @@ export function createSpendStore(knex: Knex): SpendStore {
         .insert({ job_name: jobName, started_at: now, status: 'running' })
         .returning('id');
       return Number(row.id ?? row);
+    },
+    async jobHistory(jobName) {
+      const finished = () =>
+        knex('spend_job_runs')
+          .where({ job_name: jobName })
+          .whereNotNull('finished_at')
+          .orderBy('finished_at', 'desc')
+          .orderBy('id', 'desc');
+      const last = await finished().first('status');
+      const good = await finished()
+        .where({ status: 'succeeded' })
+        .first('finished_at');
+      return {
+        ...(last ? { lastStatus: last.status } : {}),
+        ...(good ? { succeededAt: new Date(good.finished_at) } : {}),
+      };
     },
     async finishJobRun(id, status, now, details) {
       await knex('spend_job_runs')

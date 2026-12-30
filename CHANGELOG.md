@@ -89,7 +89,8 @@ Whatever the commit you come from:
 ### Fixed
 
 - In shadow mode, `GET /v1/projects` says what the first live runs would stop: `whenLive` (`stops`,
-  `stops_once_merged`).
+  `stops_once_merged`, or `unknown` with its reason), and for FinOps a `live` summary that says "nothing would be
+  stopped" only when nothing is unknown.
 - A mail held in shadow mode, or by a provider that failed, says what holds when it leaves: the shadow mode of that
   moment, and, where the policy was saved again since, the policy of the day instead of the old amounts.
 

@@ -375,9 +375,21 @@ describeWithPostgres('hard caps of the started plugin', () => {
         net_cost: netCost,
       });
     };
-    const listed = async (server: any) =>
-      (await request(server).get(`${BASE}/projects`).set(AUTH)).body
-        .projects[0];
+    const answer = async (server: any) =>
+      (await request(server).get(`${BASE}/projects`).set(AUTH)).body;
+    const listed = async (server: any) => (await answer(server)).projects[0];
+    const jobRun = (name: string, status = 'succeeded', at = new Date()) =>
+      knex('spend_job_runs').insert({
+        job_name: name,
+        started_at: at,
+        finished_at: at,
+        status,
+      });
+    const ADMIN = [
+      'gcp.spend.project.read',
+      'gcp.spend.project.configure',
+      'gcp.spend.admin.manage',
+    ];
     const put = (server: any, policy: object) =>
       request(server)
         .put(`${BASE}/projects/${PROJECT}/policy`)
@@ -389,6 +401,8 @@ describeWithPostgres('hard caps of the started plugin', () => {
       const shadow = await start({ ...opts, core: { shadowMode: true } });
       expect((await save(shadow.server)).status).toBe(200);
       await spend(700);
+      await knex('spend_job_runs').del();
+      await jobRun('spend-scan');
       await shadow.tasks.get('enforce-caps')!();
       return shadow;
     }
@@ -445,6 +459,86 @@ describeWithPostgres('hard caps of the started plugin', () => {
         devModes: 'soft_only',
       });
       expect(await listed(shadow.server)).not.toHaveProperty('whenLive');
+    });
+
+    it('sums up every project for FinOps, with when the two jobs last succeeded', async () => {
+      await passed();
+      const finops = await start({
+        core: { shadowMode: true },
+        permissions: ADMIN,
+      });
+      const { live } = await answer(finops.server);
+      expect(live).toMatchObject({
+        stops: 1,
+        stopsOnceMerged: 0,
+        unknown: 0,
+        nothingWouldBeStopped: false,
+      });
+      expect(Date.parse(live.spendScanSucceededAt)).toBeGreaterThan(0);
+      expect(Date.parse(live.enforceCapsSucceededAt)).toBeGreaterThan(0);
+      await spend(1);
+      expect((await answer(finops.server)).live).toMatchObject({
+        stops: 0,
+        nothingWouldBeStopped: true,
+      });
+      const owner = await start({ core: { shadowMode: true } });
+      expect(await answer(owner.server)).not.toHaveProperty('live');
+      const running = await start({ permissions: ADMIN });
+      expect(await answer(running.server)).not.toHaveProperty('live');
+    });
+
+    it.each([
+      [
+        'spend_scan_never_ran',
+        () => knex('spend_job_runs').where({ job_name: 'spend-scan' }).del(),
+      ],
+      ['spend_scan_failed', () => jobRun('spend-scan', 'failed')],
+      ['enforce_caps_failed', () => jobRun('enforce-caps', 'failed')],
+    ])(
+      'does not promise that nothing stops where it cannot know: %s',
+      async (reason, breaks) => {
+        await passed();
+        await spend(1);
+        await breaks();
+        const finops = await start({
+          core: { shadowMode: true },
+          permissions: ADMIN,
+        });
+        const body = await answer(finops.server);
+        expect(body.projects[0]).toMatchObject({
+          whenLive: 'unknown',
+          whenLiveReason: reason,
+        });
+        expect(body.live).toMatchObject({
+          unknown: 1,
+          nothingWouldBeStopped: false,
+        });
+      },
+    );
+
+    it('compares a lowered cap that waits for its merge too', async () => {
+      const shadow = await passed({ writeHardCap: true });
+      await knex('spend_cap_gate').del();
+      await createCapGateStore(knex).put(
+        PROJECT,
+        {
+          inForce: {
+            capMode: 'HARD',
+            monthlyThreshold: 1000,
+            hardCapMarginPct: 20,
+            currency: 'EUR',
+            savedByAdmin: false,
+            environment: 'dev',
+          },
+          requests: [],
+          problem: null,
+        },
+        new Date(),
+      );
+      // 700: under the 1200 in force, over the 600 saved.
+      expect(await listed(shadow.server)).toMatchObject({
+        whenLive: 'stops_once_merged',
+      });
     });
 
     it('says which cap acts only once its change request is merged', async () => {

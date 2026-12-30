@@ -177,10 +177,11 @@ export interface ProjectSummary {
   thresholdIsDefault: boolean;
   hardCapMarginPct: number | null;
   /**
-   * In shadow mode only: what the first live runs would do to the project, its spend being at or over the cap. Absent
-   * where they would stop nothing. Google spend caps are not told: Google compares.
+   * In shadow mode only: what the first live runs would do to the project. Absent where it is known that they would
+   * stop nothing; `unknown` says why it cannot be known.
    */
-  whenLive?: 'stops' | 'stops_once_merged';
+  whenLive?: 'stops' | 'stops_once_merged' | 'unknown';
+  whenLiveReason?: string;
   /** The last 30 complete billing days (US Pacific time), zero-filled, oldest first. */
   dailySpend: Array<{ date: string; netCost: number }>;
   topServices: Array<{
@@ -362,21 +363,6 @@ interface Recipients {
   disableDefaults: boolean;
 }
 
-/** What the page is told of a project's caps, without the amount `whenLive` is read from. */
-const withoutLiveStop = (view: ProjectCapView | undefined) => {
-  if (!view) return view;
-  const { liveStop: _, ...shown } = view;
-  return shown;
-};
-
-const whenLive = (
-  stop: ProjectCapView['liveStop'],
-  monthToDateNetCost: number,
-): Pick<ProjectSummary, 'whenLive'> => {
-  if (!stop || monthToDateNetCost < stop.capAmount) return {};
-  return { whenLive: stop.once === 'live' ? 'stops' : 'stops_once_merged' };
-};
-
 /**
  * The recipients a policy body asks for, checked before anything is written. Whoever may set the project may also
  * disable its default recipients (question 8). Removing the last contact or channel brings them back.
@@ -502,6 +488,21 @@ const sendError = (
 
 class ResolverUnavailable extends Error {}
 
+/** What the first live runs would do, over every project; nothing is promised while one is unknown. */
+const liveCounts = (summaries: ProjectSummary[]) => {
+  const count = (value: ProjectSummary['whenLive']) =>
+    summaries.filter(s => s.whenLive === value).length;
+  const stops = count('stops');
+  const stopsOnceMerged = count('stops_once_merged');
+  const unknown = count('unknown');
+  return {
+    stops,
+    stopsOnceMerged,
+    unknown,
+    nothingWouldBeStopped: stops + stopsOnceMerged + unknown === 0,
+  };
+};
+
 export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
   const router = Router();
   router.use(express.json({ limit: '64kb' }));
@@ -621,12 +622,32 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         lift: { allowed, ...(ownerMay ? {} : { finopsOnly: true as const }) },
       };
     };
+    const costsOf = new Map<
+      string,
+      Awaited<ReturnType<typeof deps.store.dailyCosts>>
+    >();
+    const monthToDate = new Map<string, number>();
+    for (const p of list) {
+      const costs = await deps.store.dailyCosts(
+        p.projectId,
+        sparkFrom < from ? sparkFrom : from,
+        to,
+      );
+      costsOf.set(p.projectId, costs);
+      monthToDate.set(
+        p.projectId,
+        costs
+          .filter(d => d.usageDate >= from && d.usageDate <= to)
+          .reduce((s, d) => s + d.netCost, 0),
+      );
+    }
     const capViews = await deps.enforcement?.projects(
       [...policies.values()],
       list.map(p => ({
         projectId: p.projectId,
         environment:
           p.environment ?? policies.get(p.projectId)?.environment ?? null,
+        spend: monthToDate.get(p.projectId)!,
       })),
     );
     const summaries: ProjectSummary[] = [];
@@ -634,14 +655,8 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
       a.projectId.localeCompare(b.projectId),
     )) {
       const policy = policies.get(p.projectId);
-      const costs = await deps.store.dailyCosts(
-        p.projectId,
-        sparkFrom < from ? sparkFrom : from,
-        to,
-      );
-      const mtd = costs
-        .filter(d => d.usageDate >= from && d.usageDate <= to)
-        .reduce((s, d) => s + d.netCost, 0);
+      const costs = costsOf.get(p.projectId)!;
+      const mtd = monthToDate.get(p.projectId)!;
       const byDate = new Map<string, number>();
       for (const d of costs) {
         byDate.set(d.usageDate, (byDate.get(d.usageDate) ?? 0) + d.netCost);
@@ -708,9 +723,8 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         hardCapMarginPct: policy?.hardCapMarginPct ?? null,
         dailySpend,
         topServices: top[p.projectId] ?? [],
-        ...withoutLiveStop(capViews?.get(p.projectId)),
+        ...capViews?.get(p.projectId),
         ...(await liftOffer(p, capViews?.get(p.projectId))),
-        ...whenLive(capViews?.get(p.projectId)?.liveStop, mtd),
         ...(policy?.googleAmount && !policy.amountToWrite
           ? {
               budgetDifference: {
@@ -791,7 +805,13 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         await addressReader(req, isAdmin),
         isAdmin,
       );
-      res.json({ periodKey, projects: summaries });
+      // FinOps sees every project: only they are told what the whole installation would do once live.
+      const jobs = isAdmin ? await deps.enforcement?.liveJobs() : undefined;
+      res.json({
+        periodKey,
+        projects: summaries,
+        ...(jobs ? { live: { ...liveCounts(summaries), ...jobs } } : {}),
+      });
     }),
   );
 
