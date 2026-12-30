@@ -176,6 +176,11 @@ export interface ProjectSummary {
   effectiveThreshold: number | null;
   thresholdIsDefault: boolean;
   hardCapMarginPct: number | null;
+  /**
+   * In shadow mode only: what the first live runs would do to the project, its spend being at or over the cap. Absent
+   * where they would stop nothing. Google spend caps are not told: Google compares.
+   */
+  whenLive?: 'stops' | 'stops_once_merged';
   /** The last 30 complete billing days (US Pacific time), zero-filled, oldest first. */
   dailySpend: Array<{ date: string; netCost: number }>;
   topServices: Array<{
@@ -356,6 +361,21 @@ interface Recipients {
   channelRefs: string[];
   disableDefaults: boolean;
 }
+
+/** What the page is told of a project's caps, without the amount `whenLive` is read from. */
+const withoutLiveStop = (view: ProjectCapView | undefined) => {
+  if (!view) return view;
+  const { liveStop: _, ...shown } = view;
+  return shown;
+};
+
+const whenLive = (
+  stop: ProjectCapView['liveStop'],
+  monthToDateNetCost: number,
+): Pick<ProjectSummary, 'whenLive'> => {
+  if (!stop || monthToDateNetCost < stop.capAmount) return {};
+  return { whenLive: stop.once === 'live' ? 'stops' : 'stops_once_merged' };
+};
 
 /**
  * The recipients a policy body asks for, checked before anything is written. Whoever may set the project may also
@@ -688,8 +708,9 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
         hardCapMarginPct: policy?.hardCapMarginPct ?? null,
         dailySpend,
         topServices: top[p.projectId] ?? [],
-        ...capViews?.get(p.projectId),
+        ...withoutLiveStop(capViews?.get(p.projectId)),
         ...(await liftOffer(p, capViews?.get(p.projectId))),
+        ...whenLive(capViews?.get(p.projectId)?.liveStop, mtd),
         ...(policy?.googleAmount && !policy.amountToWrite
           ? {
               budgetDifference: {

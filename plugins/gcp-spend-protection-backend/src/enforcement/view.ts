@@ -146,6 +146,11 @@ export interface ProjectCapView {
   hardCap?: HardCapStatus;
   /** The record in force, else this month's latest; null when there is none. */
   cap: CapView | null;
+  /**
+   * In shadow mode only: the amount at which the first live runs would stop the project, at once or once the change
+   * request of its cap is merged. Absent where nothing would stop it.
+   */
+  liveStop?: { capAmount: number; once: 'merged' | 'live' };
   /** A saved hard cap that is not the one in force, or a budget file that differs (#96). */
   capChange?: CapChangeView;
   /**
@@ -501,6 +506,38 @@ export function createEnforcementView(deps: {
           ),
         ),
       );
+      // What the first live runs would do, asked of the same rules with shadow mode off.
+      const liveStops = new Map<string, ProjectCapView['liveStop']>();
+      if (deps.shadowMode && !isNative) {
+        const savedPolicies = new Map(saved.map(p => [p.projectId, p]));
+        for (const id of projectIds) {
+          const records = all.filter(c => c.projectId === id);
+          const policy = savedPolicies.get(id);
+          if (!policy || capInForce(records)) continue;
+          const stopsFrom = async (live: ProjectPolicy) => {
+            const capAmount = capAmountOf(live);
+            if (capAmount === null) return undefined;
+            const status = hardCapStatus({
+              ...of(defaultProvider),
+              shadowMode: false,
+              environmentGap: await environmentGapNow(reader, config, live),
+              ...(scopes.get(id) ? { scopeGap: scopes.get(id) } : {}),
+              currencyMismatch: !!check?.currencyMismatch.includes(id),
+              crossing: { records, periodKey, capAmount },
+            });
+            return status.enforced ? capAmount : undefined;
+          };
+          const atOnce = await stopsFrom(
+            capInForceOn(policy, gate.get(id)?.inForce),
+          );
+          const afterMerge = await stopsFrom(policy);
+          if (atOnce !== undefined) {
+            liveStops.set(id, { capAmount: atOnce, once: 'live' });
+          } else if (afterMerge !== undefined) {
+            liveStops.set(id, { capAmount: afterMerge, once: 'merged' });
+          }
+        }
+      }
       return new Map(
         projectIds.map(id => {
           const records = all.filter(c => c.projectId === id);
@@ -571,6 +608,7 @@ export function createEnforcementView(deps: {
                   }
                 : {}),
               ...(change ? { capChange: change } : {}),
+              ...(liveStops.get(id) ? { liveStop: liveStops.get(id) } : {}),
               ...(blockers.get(id) ? { hardCapBlocker: blockers.get(id) } : {}),
               cap: shown
                 ? {

@@ -23,6 +23,7 @@ import type {
   RequestDecisions,
 } from '../store/RequestDecisions';
 import { savePolicy } from '../store/savePolicy';
+import type { CapGateStore } from '../store/CapGateStore';
 import type {
   ProjectPolicy,
   SpendStore,
@@ -487,7 +488,9 @@ async function remind(
  * failed): what was decided, and what holds now. None of the old amounts is repeated as current.
  */
 export async function rewritten(
-  deps: Pick<ExpiryDeps, 'store' | 'decisions' | 'now'>,
+  deps: Pick<ExpiryDeps, 'store' | 'decisions' | 'now' | 'capAppliesOn'> & {
+    capGate: Pick<CapGateStore, 'get'>;
+  },
   d: Decision,
   request: ThresholdRequest,
   current: ProjectPolicy,
@@ -498,25 +501,74 @@ export async function rewritten(
   const decided = request.status === 'SETTLED' ? 'closed' : 'approved';
   const whose = by === request.requesterEmail ? 'their own' : 'your';
   const amount = money(request.requestedThreshold, current?.currency ?? null);
+  // What was approved, which may not be what was asked, and until when.
+  const approved =
+    request.status === 'APPROVED' && d.approvedThreshold !== null
+      ? `${
+          d.approvedThreshold === request.requestedThreshold
+            ? ''
+            : `, for ${money(d.approvedThreshold, current.currency)}`
+        }${
+          d.expiresOn
+            ? `${
+                d.approvedThreshold === request.requestedThreshold ? ',' : ''
+              } until ${d.expiresOn}${
+                d.expiresOn < billingDay(now) ? '' : ' included'
+              }`
+            : ''
+        }`
+      : '';
   const lines = [
     `${by} ${decided} ${whose} request of ${amount} on ${projectId} on ${billingDay(
       request.decidedAt!,
-    )}.`,
+    )}${approved}.`,
   ];
+  const row = await deps.capGate.get(projectId);
+  const held = row?.inForce;
   const stop = stopsAt(current);
-  lines.push(
-    `This message was not sent then, and the policy has been saved since: the monthly threshold is now ${money(
-      current.monthlyThreshold,
-      current.currency,
-    )}${
+  const stopping = held ? stopsAt(held) : null;
+  const saidNow = `This message was not sent then, and the policy has been saved since: the monthly threshold is now ${money(
+    current.monthlyThreshold,
+    current.currency,
+  )}`;
+  // A saved cap that waits for the merge of its budget file is not the one that stops.
+  if (held && stopping !== stop) {
+    const until =
+      stopping === null
+        ? 'Until then no hard cap is in force.'
+        : `Until then the hard cap in force stops the project at ${money(
+            stopping,
+            current.currency,
+          )}.`;
+    const refused = row!.problem?.kind === 'closed';
+    const saved =
       stop === null
-        ? '.'
-        : `, with a hard cap that stops the project at ${money(
+        ? 'The hard cap was turned off'
+        : `It was saved with a hard cap that would stop the project at ${money(
             stop,
             current.currency,
-          )}.`
-    }`,
-  );
+          )}`;
+    lines.push(
+      `${saidNow}.`,
+      refused
+        ? `${saved}; the change request was closed without a merge, so it does not apply. ${until.replace(
+            'Until then ',
+            '',
+          )}`
+        : `${saved}, which waits for the merge of its change request. ${until}`,
+    );
+  } else {
+    lines.push(
+      `${saidNow}${
+        stop === null
+          ? '.'
+          : `, with a hard cap that stops the project at ${money(
+              stop,
+              current.currency,
+            )}.`
+      }`,
+    );
+  }
   const { running, base } = inForce(
     await deps.decisions.active(projectId),
     current,
@@ -529,6 +581,11 @@ export async function rewritten(
       billingDay(now),
     )) {
       lines.push(returning(r.day, r.values, spent, current.currency));
+      if (deps.capAppliesOn === 'merge') {
+        lines.push(
+          'A hard cap that comes back applies once its change request is merged.',
+        );
+      }
     }
   }
   return {

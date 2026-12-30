@@ -53,6 +53,13 @@ decision that is hard to reverse is an ADR ([docs/adr/README.md](docs/adr/README
 from the spec also gets a `proposed` entry in [docs/DECISIONS.md](docs/DECISIONS.md) and a `status: needs-decision`
 issue.
 
+## Database migrations
+
+A file of `plugins/gcp-spend-protection-backend/migrations` is named `YYYYMMDD000000_what_it_does.js`, and the number
+only orders them: it is not today's date. A new one takes **the day after the newest number on `master`**. Never edit or
+renumber a released one. When a merge of `master` brings a number equal to or later than yours, rename yours after it
+before your pull request merges, and give it its row in the "To go back" table of the changelog.
+
 ## What a PR must keep true
 
 - The tests pass, and each new test fails without the change. Engines keep coverage ≥ 80 %.

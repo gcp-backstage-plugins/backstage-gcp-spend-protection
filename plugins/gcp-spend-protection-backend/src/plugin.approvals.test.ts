@@ -1863,6 +1863,88 @@ describeWithPostgres('exception requests decided by FinOps', () => {
       expect(ended.text).not.toContain('900 EUR');
     });
 
+    it('says what was approved and until when, not what was asked', async () => {
+      const shadow = await approvedInShadow(
+        {},
+        { monthlyThreshold: 700, expiresOn: today(60) },
+      );
+      const until = today(60);
+      await saved(shadow, 450);
+      const finops = await live();
+      expect(finops.mails[0].text).toContain(
+        `${FINOPS} approved your request of 900 EUR on ${PROJECT} on 2026-06-14, for 700 EUR until ${until} included.`,
+      );
+    });
+
+    it('says of an exception whose last day is past that it was given until then', async () => {
+      const shadow = await approvedInShadow({}, { expiresOn: today(2) });
+      const until = today(2);
+      for (let i = 0; i < 3; i++) await nextDay(shadow);
+      await saved(shadow, 250);
+      const finops = await live();
+      expect(finops.mails[0].text).toContain(`, until ${until}.`);
+      expect(finops.mails[0].text).not.toContain('included');
+    });
+
+    it.each([
+      ['none before', {}, 'Until then no hard cap is in force.'],
+      [
+        'one before',
+        { capMode: 'HARD', hardCapMarginPct: 20, hardCapConfirmed: true },
+        'Until then the hard cap in force stops the project at 480 EUR.',
+      ],
+    ])(
+      'does not say a cap stops the project while it waits for its merge: %s',
+      async (_n, before, until) => {
+        const owner = await start(REQUESTER, {
+          admin: false,
+          writeHardCap: true,
+        });
+        expect((await owner.save(400, before)).status).toBe(200);
+        await knex('spend_cap_gate').del();
+        await owner.save(900, { justification: 'x' });
+        const shadow = await start(FINOPS, {
+          mode: 'shadow',
+          writeHardCap: true,
+        });
+        shadow.down.skip = 'shadow';
+        await approve(shadow, (await shadow.queue())[0]);
+        await knex('spend_cap_gate').del();
+        if (before.hasOwnProperty('capMode')) {
+          await saved(shadow, 400, before);
+          await knex('spend_cap_gate').del();
+        }
+        await saved(shadow, 900, {
+          capMode: 'HARD',
+          hardCapMarginPct: 20,
+          hardCapConfirmed: true,
+        });
+        jest.setSystemTime(Date.now() + 86_400_000);
+        const finops = await start(FINOPS, { writeHardCap: true });
+        await finops.expire();
+        const [mail] = finops.mails;
+        expect(mail.text).toContain('the monthly threshold is now 900 EUR.');
+        expect(mail.text).toContain(
+          `It was saved with a hard cap that would stop the project at 1080 EUR, which waits for the merge of its change request. ${until}`,
+        );
+      },
+    );
+
+    it('dates the mail of an earlier version by its decision, not by what a later exception saved', async () => {
+      await approvedInShadow({}, { expiresOn: today(20) });
+      const [row] = await knex('spend_request_decisions');
+      jest.setSystemTime(Date.now() + 86_400_000);
+      const shadow = await inShadow();
+      await saved(shadow, 300);
+      // As a later exception left it in an earlier version: the row's date moved to that save.
+      const [policy] = await knex('spend_project_policies');
+      await knex('spend_request_decisions')
+        .where({ request_id: row.request_id })
+        .update({ saved_at: policy.updated_at, mail_written_at: null });
+      const finops = await live(5);
+      expect(finops.mails[0].text).toContain('threshold is now 300 EUR');
+    });
+
     it('tells the earlier exception what applies when it takes over before its mail left', async () => {
       const owner = await start(REQUESTER, { admin: false });
       expect((await owner.save(400, HARD)).status).toBe(200);

@@ -1168,30 +1168,37 @@ for it. gcp-core also refuses ambiguous user resolution: an e-mail carried by mo
 
 ### The day you leave shadow mode
 
-Shadow mode records what would be done; the first live runs do it. **Switch both together**
+Shadow mode records what would be done; the first live runs do it. **Upgrade to this version first, still in shadow
+mode** (mails held by an earlier version are only corrected by this one), then **switch both together**
 (`gcpSpendProtection.mode: active` and `gcpCore.shadowMode: false`): with either one in shadow, no budget is written and
-nothing is capped. Before you do:
+nothing is capped. Before the switch:
 
-1. **List the projects the first run will stop.** Every project saved with a hard cap whose spend of the month is at or
-   over its cap is **really stopped** by the first live `enforce-caps` run (at most `enforcement.maxCapsPerRun` a run,
-   default 5; the others at the next runs, every 2 hours by default). Their owners saved these caps while the page said
-   that nothing was enforced, and the first mail they get comes after the stop. The page does not mark these projects;
-   `GET /api/gcp-spend-protection/v1/projects`, called with `gcp.spend.admin.manage` (all projects), gives them: those
-   whose `cap.status` is `dry_run` and `cap.periodKey` is the current billing month, with `cap.capAmount` and
-   `monthToDateNetCost`. The list holds what `enforce-caps` has seen: it needs the billing export, and a run since the
-   spend passed the cap.
-2. **Tell their owners**, and settle each one before the switch if it must not stop: make its cap soft, or raise its
-   threshold (above the self-service ceiling, FinOps saves it). The first live run reads the spend and the policy again,
-   and calls no provider for a project that is back under its cap, that is soft, or whose environment refuses the cap.
-   A project stopped anyway is restarted by **Lift the cap**.
+1. **List the projects the first runs will stop.** `GET /api/gcp-spend-protection/v1/projects`, called with
+   `gcp.spend.admin.manage` (all projects), says it in shadow mode: **`whenLive`**.
+   - `stops`: a hard cap whose spend of the month is at or over it. The first live `enforce-caps` run **really stops**
+     the project (at most `enforcement.maxCapsPerRun` a run, default 5; the others at the next runs, every 2 hours by
+     default).
+   - `stops_once_merged` (`gitops.writeHardCap`): the first live run opens a change request for the cap, and it stops
+     the project once that is merged. **Tell the owner before the merge.**
+
+   Do not read `cap.status: dry_run` for this: it stays on a project settled since (cap made soft, threshold raised).
+   `whenLive` asks the same rules as the live run (cap saved, spend, environment, the provider's allow-list and labels,
+   a lift that holds) on what Backstage has read: it needs the billing export and a run of `enforce-caps` in shadow
+   mode. The page does not mark these projects, and their owners saved those caps while it said nothing was enforced:
+   the first mail they get comes after the stop.
+2. **Tell their owners**, and settle each one that must not stop: make its cap soft, or raise its threshold (above the
+   self-service ceiling, FinOps saves it). It then leaves the list. A project stopped anyway is restarted by **Lift the
+   cap**.
 3. **Google spend caps** (`gcp-native-spend-cap`) are not in that list: their budgets are created by the first live run
    without comparing the month's cost, and **Google pauses a service at once** where its gross cost of the month is
    already at the amount. Check it in Cloud Billing › Reports for the projects with a hard cap and the services of
    `nativeSpendCap.services`.
 4. **Budgets are written**: every threshold saved in shadow mode goes to Cloud Billing (50 per run; in `gitops`, one
    change request per project). Read the sync states first (phase 6, "Before going live").
-5. **Mails held in shadow mode leave** (decisions on exception requests). One whose policy was saved again since it was
-   written is written again with the policy of the day, and none says shadow mode once the plugin is live.
+5. **Mails leave.** Every exception request still pending is mailed to `notifications.finopsRecipients`, and with
+   `notifications.itsm` a ticket is created for it: settle or decide them first if that is too many. Decisions held in
+   shadow mode are mailed too: one whose policy was saved again since it was written is written again with the policy of
+   the day, and none says shadow mode once the plugin is live.
 
 ## Phase 7. Report upstream
 

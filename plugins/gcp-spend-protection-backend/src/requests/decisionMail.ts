@@ -6,6 +6,7 @@
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import type { NotificationProvider } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import type { Decision, RequestDecisions } from '../store/RequestDecisions';
+import type { CapGateStore } from '../store/CapGateStore';
 import type { SpendStore, ThresholdRequest } from '../store/SpendStore';
 import { errorSummary } from '../util/errorSummary';
 import { asSent, rewritten } from './exceptions';
@@ -13,6 +14,9 @@ import { asSent, rewritten } from './exceptions';
 export interface DecisionMailDeps {
   store: Pick<SpendStore, 'getPolicy' | 'listThresholdRequests' | 'dailyCosts'>;
   decisions: RequestDecisions;
+  /** Where a saved cap may wait for the merge of its budget file (#96). */
+  capGate: Pick<CapGateStore, 'get'>;
+  capAppliesOn: 'save' | 'merge';
   notifications: NotificationProvider;
   shadow: boolean;
   logger: LoggerService;
@@ -30,8 +34,8 @@ async function current(deps: DecisionMailDeps, d: Decision) {
   );
   if (!request || !saysThePolicy(request)) return d.mail;
   const policy = await deps.store.getPolicy(d.projectId);
-  // A row of an earlier version: its approval dates it, else the decision.
-  const written = d.mailWrittenAt ?? d.savedAt ?? request.decidedAt!;
+  // A row of an earlier version is dated by the decision: a later exception moves the date of its save.
+  const written = d.mailWrittenAt ?? request.decidedAt!;
   return policy && policy.updatedAt > written
     ? rewritten(deps, d, request, policy)
     : d.mail;

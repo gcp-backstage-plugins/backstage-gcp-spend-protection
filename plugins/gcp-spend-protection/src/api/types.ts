@@ -18,6 +18,8 @@ export type ChannelState =
 
 /** @public */
 export interface ProjectSpend {
+  /** In shadow mode only: the first live runs would stop the project (`stops_once_merged`: once its cap is merged). */
+  whenLive?: 'stops' | 'stops_once_merged';
   projectId: string;
   displayName: string;
   environment: string | null;
