@@ -55,7 +55,8 @@
     "websocket-driver": "^0.8.3",
     "minimatch@npm:^11.0.1": "^11.0.10",
     "minimatch@npm:^11.0.5": "^11.0.10",
-    "prismjs": "^1.30.0"
+    "prismjs": "^1.30.0",
+    "node-forge": "^1.4.5"
   },
   "prettier": "@backstage/cli/config/prettier",
   "packageManager": "yarn@4.13.0"
