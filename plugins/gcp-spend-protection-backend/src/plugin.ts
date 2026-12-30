@@ -674,6 +674,8 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
         const decisions = createRequestDecisions(knex);
         const decisionMails = () =>
           sendDecisionMails({
+            store,
+            shadow: config?.mode !== 'active',
             decisions,
             notifications: mails,
             logger,

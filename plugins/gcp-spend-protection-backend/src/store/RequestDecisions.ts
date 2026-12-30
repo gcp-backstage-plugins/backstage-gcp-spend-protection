@@ -35,6 +35,8 @@ export interface Decision {
   /** `updatedAt` of the policy the approval saved: another save since then ends the expiry. */
   savedAt: Date | null;
   remindedAt?: Date | null;
+  /** When the owed mail was written; absent from a row of an earlier version. */
+  mailWrittenAt?: Date | null;
   mail: DecisionMail;
 }
 
@@ -49,6 +51,7 @@ export function createRequestDecisions(knex: Knex) {
       r.approved_margin_pct === null ? null : Number(r.approved_margin_pct),
     expiresOn: r.expires_on,
     remindedAt: r.reminded_at ? new Date(r.reminded_at) : null,
+    mailWrittenAt: r.mail_written_at ? new Date(r.mail_written_at) : null,
     previous: r.previous_json ? JSON.parse(r.previous_json) : null,
     savedAt: r.saved_at ? new Date(r.saved_at) : null,
     mail: {
@@ -90,6 +93,7 @@ export function createRequestDecisions(knex: Knex) {
         approved_cap_mode: d.approvedCapMode,
         approved_margin_pct: d.approvedMarginPct,
         reminded_at: d.remindedAt ?? null,
+        mail_written_at: d.mailWrittenAt ?? null,
         expires_on: d.expiresOn,
         previous_json: d.previous ? JSON.stringify(d.previous) : null,
         saved_at: d.savedAt,
@@ -153,30 +157,41 @@ export function createRequestDecisions(knex: Knex) {
       return changed === 1;
     },
     /**
-     * Replaces the mail the requester is owed. One that has not left and that others were to get (the other approvers
-     * of a decision on one's own request, FinOps for a hard cap that comes back) is kept above the new one, for them
-     * too: they would never hear of it otherwise.
+     * Replaces the mail the requester is owed. Where one that others were to get has not left (the other approvers of
+     * a decision on one's own request, FinOps for a hard cap that comes back), they are told of the new one, with the
+     * decision in a line: not the amounts of the old one, which may not hold anymore.
      */
-    async owe(requestId: number, mail: DecisionMail): Promise<void> {
+    async owe(requestId: number, mail: DecisionMail, at: Date): Promise<void> {
       const held = await knex(DECISIONS)
         .where({ request_id: requestId })
         .whereNull('mailed_at')
         .whereNotNull('mail_cc')
         .forUpdate()
-        .first('mail_cc', 'mail_text');
+        .first('mail_cc');
+      const request = held
+        ? await knex(REQUESTS).where({ id: requestId }).first()
+        : undefined;
       const cc = [
         ...new Set([
           ...(held ? (JSON.parse(held.mail_cc) as string[]) : []),
           ...(mail.cc ?? []),
         ]),
       ];
+      const before = request
+        ? `Not sent earlier: ${request.decided_by} approved ${
+            request.decided_by === request.requester_email ? 'their own' : 'the'
+          } request of ${Number(request.requested_threshold)} on ${
+            request.project_id
+          }.\n\n`
+        : '';
       await knex(DECISIONS)
         .where({ request_id: requestId })
         .update({
           mail_to: mail.to,
           mail_cc: cc.length ? JSON.stringify(cc) : null,
           mail_subject: mail.subject,
-          mail_text: held ? `${held.mail_text}\n\n${mail.text}` : mail.text,
+          mail_text: `${before}${mail.text}`,
+          mail_written_at: at,
           mailed_at: null,
         });
     },

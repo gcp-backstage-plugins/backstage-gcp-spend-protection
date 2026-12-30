@@ -354,6 +354,22 @@ describeWithPostgres('hard caps of the started plugin', () => {
     });
   });
 
+  // HOW_TO_INTEGRATE.md › The day you leave shadow mode: the list an operator makes before switching.
+  it('lists in shadow what the first live run then stops', async () => {
+    await reset();
+    const shadow = await start({ core: { shadowMode: true } });
+    expect((await save(shadow.server)).status).toBe(200);
+    await shadow.tasks.get('enforce-caps')!();
+    const listed = (
+      await request(shadow.server).get(`${BASE}/projects`).set(AUTH)
+    ).body.projects.filter((p: any) => p.cap?.status === 'dry_run');
+    expect(listed.map((p: any) => p.projectId)).toEqual([PROJECT]);
+    expect(shadow.enforced).toEqual([]);
+    const live = await start();
+    await live.tasks.get('enforce-caps')!();
+    expect(live.enforced).toHaveLength(1);
+  });
+
   describe('the lift from the page (#149)', () => {
     // The other tests of this file leave their caps: a lifted one would hold this month.
     beforeEach(async () => {

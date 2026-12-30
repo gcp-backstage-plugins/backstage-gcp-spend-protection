@@ -474,6 +474,7 @@ export function createExceptionsRouter(
           expiresOn: null,
           previous: null,
           savedAt: null,
+          mailWrittenAt: now,
           mail: {
             to: request.requesterEmail,
             cc: others,
@@ -482,10 +483,6 @@ export function createExceptionsRouter(
               reason === null
                 ? `${closed}: the policy in force already gives it.`
                 : `${closed} without approving it.\nReason: ${reason}`
-            }${
-              deps.settings.shadow
-                ? '\nThe plugin runs in shadow mode: nothing is written outside Backstage.'
-                : ''
             }`,
           },
         });
@@ -539,17 +536,12 @@ export function createExceptionsRouter(
           expiresOn: null,
           previous: null,
           savedAt: null,
+          mailWrittenAt: now,
           mail: {
             to: request.requesterEmail,
             cc: others,
             subject: `Budget exception refused for ${request.projectId}`,
-            text: `${who.email} refused ${their} request of ${
-              request.requestedThreshold
-            } on ${request.projectId}.\nReason: ${reason}${
-              deps.settings.shadow
-                ? '\nThe plugin runs in shadow mode: nothing is written outside Backstage.'
-                : ''
-            }`,
+            text: `${who.email} refused ${their} request of ${request.requestedThreshold} on ${request.projectId}.\nReason: ${reason}`,
           },
         });
         await tx.audit.append({
