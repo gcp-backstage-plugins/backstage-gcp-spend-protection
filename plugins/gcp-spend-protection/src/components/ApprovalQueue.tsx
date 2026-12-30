@@ -1,6 +1,6 @@
 /**
  * The exception requests FinOps has to decide (spec §5.2, #21): approve with an amount and an optional last day, or
- * reject with a reason. Nobody decides their own request. Shown to `gcp.spend.admin.manage` only.
+ * reject with a reason. One may decide their own request: it is recorded as such. Shown to `gcp.spend.admin.manage` only.
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useApi } from '@backstage/frontend-plugin-api';
@@ -255,42 +255,42 @@ function Item(props: {
             title="The policy was saved since this request."
           />
         )}
-        {r.ownRequest ? (
+        {r.ownRequest && (
           <Text as="p" variant="body-small">
-            Your own request: somebody else decides it.
+            Your own request: your decision is recorded as such in the audit
+            log.
           </Text>
-        ) : (
-          <Flex direction="column" gap="2">
-            {r.stoppedBy && (
-              <Alert status="warning" icon title={STOPPED[r.stoppedBy]} />
-            )}
-            {r.givenByPolicy && (
-              <Alert
-                status="info"
-                icon
-                title="The policy in force already gives what is asked: close it as already settled."
-              />
-            )}
-            <Flex gap="2" style={{ flexWrap: 'wrap' }}>
-              {r.givenByPolicy && settled}
-              <Button
-                variant={r.givenByPolicy ? 'secondary' : 'primary'}
-                aria-label={`Approve the request of ${r.projectId}`}
-                onPress={() => props.decide('approve')}
-              >
-                <Icon>✓</Icon> Approve
-              </Button>
-              <Button
-                variant="secondary"
-                aria-label={`Reject the request of ${r.projectId}`}
-                onPress={() => props.decide('reject')}
-              >
-                <Icon>✕</Icon> Reject
-              </Button>
-              {!r.givenByPolicy && settled}
-            </Flex>
-          </Flex>
         )}
+        <Flex direction="column" gap="2">
+          {r.stoppedBy && (
+            <Alert status="warning" icon title={STOPPED[r.stoppedBy]} />
+          )}
+          {r.givenByPolicy && (
+            <Alert
+              status="info"
+              icon
+              title="The policy in force already gives what is asked: close it as already settled."
+            />
+          )}
+          <Flex gap="2" style={{ flexWrap: 'wrap' }}>
+            {r.givenByPolicy && settled}
+            <Button
+              variant={r.givenByPolicy ? 'secondary' : 'primary'}
+              aria-label={`Approve the request of ${r.projectId}`}
+              onPress={() => props.decide('approve')}
+            >
+              <Icon>✓</Icon> Approve
+            </Button>
+            <Button
+              variant="secondary"
+              aria-label={`Reject the request of ${r.projectId}`}
+              onPress={() => props.decide('reject')}
+            >
+              <Icon>✕</Icon> Reject
+            </Button>
+            {!r.givenByPolicy && settled}
+          </Flex>
+        </Flex>
       </Flex>
     </Box>
   );
@@ -427,6 +427,13 @@ function Decision(
               status="info"
               icon
               title="Shadow mode: the decision is recorded in Backstage; nothing is written outside it and no cap acts."
+            />
+          )}
+          {r.ownRequest && (
+            <Alert
+              status="info"
+              icon
+              title="This is your own request: your decision is recorded as such in the audit log."
             />
           )}
           {approve && (

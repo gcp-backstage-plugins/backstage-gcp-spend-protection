@@ -121,12 +121,21 @@ describe('ApprovalQueue', () => {
     ).toBeInTheDocument();
   });
 
-  it('offers no decision on your own request, and says why', async () => {
-    show(fakeApi(listing(request({ ownRequest: true }))));
+  it('lets you decide your own request, and says it is recorded as such', async () => {
+    const api = fakeApi(listing(request({ ownRequest: true })));
+    const onDecided = show(api);
     const item = await screen.findByRole('listitem');
-    expect(item).toHaveTextContent('somebody else decides it');
-    expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: /Reject/ })).toBeNull();
+    expect(item).toHaveTextContent(
+      'Your own request: your decision is recorded as such in the audit log.',
+    );
+    expect(screen.getByRole('button', { name: /Reject/ })).toBeInTheDocument();
+    await press(/Approve/);
+    expect(screen.getByRole('dialog')).toHaveTextContent(
+      'This is your own request',
+    );
+    expect(api.approveException).not.toHaveBeenCalled();
+    await press(/Confirm approval/);
+    await waitFor(() => expect(onDecided).toHaveBeenCalled());
   });
 
   it('approves what was asked, with an end date', async () => {
@@ -481,10 +490,12 @@ describe('ApprovalQueue', () => {
       expect(screen.getByRole('dialog')).toHaveTextContent(words);
     });
 
-    it('offers nothing on your own request', async () => {
+    it('is offered on your own request too', async () => {
       show(settleApi({ ownRequest: true, givenByPolicy: true }));
-      await screen.findByRole('listitem');
-      expect(screen.queryByRole('button', { name: /settled/ })).toBeNull();
+      await press(/as already settled/);
+      expect(screen.getByRole('dialog')).toHaveTextContent(
+        'This is your own request',
+      );
     });
   });
 });

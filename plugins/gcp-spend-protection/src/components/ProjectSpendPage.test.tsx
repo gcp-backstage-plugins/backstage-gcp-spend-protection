@@ -385,6 +385,31 @@ describe('ProjectSpendPage', () => {
     },
   );
 
+  it('says in my requests that I decided my own', async () => {
+    const mine = (id: number, ownDecision: boolean) => ({
+      id,
+      projectId: 'demo-project-001',
+      requestedThreshold: 900,
+      requestedCapMode: 'SOFT',
+      requestedMarginPct: null,
+      justification: 'launch',
+      status: 'REJECTED' as const,
+      decisionReason: `reason ${id}`,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      decidedAt: '2026-12-02T00:00:00.000Z',
+      ownDecision,
+    });
+    renderPage(
+      fakeApi({
+        listMyRequests: jest.fn(async () => [mine(1, true), mine(2, false)]),
+      }),
+    );
+    const table = await screen.findByRole('grid', { name: 'My requests' });
+    const cell = (reason: RegExp) => within(table).getByText(reason);
+    expect(cell(/reason 1/)).toHaveTextContent('reason 1 Your own decision.');
+    expect(cell(/reason 2/)).not.toHaveTextContent('Your own decision.');
+  });
+
   it('lists my exception requests with their status and decision reason', async () => {
     renderPage(
       fakeApi({

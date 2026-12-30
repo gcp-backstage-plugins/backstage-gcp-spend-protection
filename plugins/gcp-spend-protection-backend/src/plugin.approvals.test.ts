@@ -90,6 +90,7 @@ describeWithPostgres('exception requests decided by FinOps', () => {
     writeHardCap?: boolean;
     mode?: 'shadow' | 'active';
     exceptions?: object;
+    recipients?: string[];
   }
 
   async function start(email: string, options: Options = {}) {
@@ -188,7 +189,9 @@ describeWithPostgres('exception requests decided by FinOps', () => {
               mutationMode: 'gitops',
               currency: 'EUR',
               mode: options.mode ?? 'active',
-              notifications: { finopsRecipients: [FINOPS] },
+              notifications: {
+                finopsRecipients: options.recipients ?? [FINOPS],
+              },
               exceptions: options.exceptions ?? {},
               gitops: {
                 repository: 'platform/budgets',
@@ -356,22 +359,155 @@ describeWithPostgres('exception requests decided by FinOps', () => {
     expect(finops.mails[0].text).toMatch(/700 EUR.*900 EUR/s);
   });
 
-  it('never lets somebody decide their own request', async () => {
-    await pending();
-    const self = await start(REQUESTER);
-    const [q] = await self.queue();
-    expect(q.ownRequest).toBe(true);
-    const res = await approve(self, q);
-    expect([res.status, res.body.error.code]).toEqual([403, 'OWN_REQUEST']);
-    expect(
-      (
-        await self.post(`/admin/exceptions/${q.id}/reject`, {
-          version: q.version,
-          reason: 'no',
-        })
-      ).status,
-    ).toBe(403);
-    expect(await self.policy()).toMatchObject({ monthlyThreshold: 400 });
+  describe('a decision on your own request (owner, 2026-12-28)', () => {
+    const OTHER_APPROVER = 'finops-2@example.com';
+    const own = async (options: Options = {}) => {
+      await pending();
+      const self = await start(REQUESTER, {
+        recipients: [FINOPS, REQUESTER, OTHER_APPROVER],
+        ...options,
+      });
+      const [q] = await self.queue();
+      expect(q.ownRequest).toBe(true);
+      return { self, q };
+    };
+    const audited = async (action: string) => {
+      const [row] = await knex('spend_audit_log').where({ action });
+      return { actor: row.actor, details: row.details_json };
+    };
+
+    it('is taken as any other, recorded as such and told to the other approvers', async () => {
+      const { self, q } = await own();
+      expect((await approve(self, q)).status).toBe(200);
+      expect(await self.policy()).toMatchObject({ monthlyThreshold: 900 });
+      const row = await audited('threshold_request.approve');
+      expect(row.actor).toBe(REQUESTER);
+      expect(row.details).toMatchObject({ ownRequest: true });
+      expect(self.mails).toEqual([
+        expect.objectContaining({
+          to: [REQUESTER, FINOPS, OTHER_APPROVER],
+          subject: `Budget exception approved for ${PROJECT}`,
+          text: `${REQUESTER} approved their own request on ${PROJECT}: the monthly threshold is 900 EUR.`,
+        }),
+      ]);
+      expect((await self.get('/requests')).body.requests[0]).toMatchObject({
+        ownDecision: true,
+      });
+    });
+
+    it('still needs a reason to be refused', async () => {
+      const { self, q } = await own();
+      const url = `/admin/exceptions/${q.id}/reject`;
+      expect((await self.post(url, { version: q.version })).status).toBe(400);
+      expect(
+        (await self.post(url, { version: q.version, reason: 'not needed' }))
+          .status,
+      ).toBe(200);
+      expect((await audited('threshold_request.reject')).details).toMatchObject(
+        {
+          ownRequest: true,
+        },
+      );
+      expect(self.mails[0].to).toEqual([REQUESTER, FINOPS, OTHER_APPROVER]);
+      expect(self.mails[0].text).toBe(
+        `${REQUESTER} refused their own request of 900 on ${PROJECT}.\nReason: not needed`,
+      );
+    });
+
+    it('can be closed as settled, on the same terms', async () => {
+      const { self, q } = await own();
+      const url = `/admin/exceptions/${q.id}/settle`;
+      expect(
+        (await self.post(url, { version: q.version, given: false })).status,
+      ).toBe(400);
+      expect(
+        (await self.post(url, { version: q.version, reason: 'dropped' }))
+          .status,
+      ).toBe(200);
+      expect((await audited('threshold_request.settle')).details).toMatchObject(
+        {
+          ownRequest: true,
+        },
+      );
+      expect(self.mails[0].to).toEqual([REQUESTER, FINOPS, OTHER_APPROVER]);
+      expect(self.mails[0].text).toContain(
+        `${REQUESTER} closed their own request of 900 EUR on ${PROJECT}`,
+      );
+    });
+
+    it('tells nobody else where there is no other approver', async () => {
+      const { self, q } = await own({ recipients: [REQUESTER] });
+      await approve(self, q);
+      expect(self.mails[0].to).toEqual([REQUESTER]);
+    });
+
+    it('tells each approver once when a hard cap also comes back', async () => {
+      const owner = await start(REQUESTER, { admin: false });
+      const hardCap = {
+        capMode: 'HARD',
+        hardCapMarginPct: 20,
+        hardCapConfirmed: true,
+      };
+      expect((await owner.save(400, hardCap)).status).toBe(200);
+      await owner.save(900, { justification: 'x' });
+      const self = await start(REQUESTER);
+      const [q] = await self.queue();
+      await approve(self, q, { expiresOn: today(10) });
+      expect(self.mails[0].to).toEqual([REQUESTER, FINOPS]);
+      expect(self.mails[0].text).toContain('their own request');
+      expect(self.mails[0].text).toContain('the hard cap comes back');
+    });
+
+    it('says what they asked for when they approve another amount', async () => {
+      const { self, q } = await own();
+      await approve(self, q, { monthlyThreshold: 700 });
+      expect(self.mails[0].text).toMatch(
+        /approved their own request.*700 EUR.*They asked for 900 EUR\./s,
+      );
+    });
+
+    it('writes to a requester who is also an approver once', async () => {
+      const owner = await start(REQUESTER, { admin: false });
+      const hardCap = {
+        capMode: 'HARD',
+        hardCapMarginPct: 20,
+        hardCapConfirmed: true,
+      };
+      expect((await owner.save(400, hardCap)).status).toBe(200);
+      await owner.save(900, { justification: 'x' });
+      const finops = await start(FINOPS, {
+        recipients: [FINOPS, REQUESTER],
+      });
+      await approve(finops, (await finops.queue())[0], {
+        expiresOn: today(10),
+      });
+      expect(finops.mails[0].to).toEqual([REQUESTER, FINOPS]);
+    });
+
+    it('is not for somebody without the permission', async () => {
+      await pending();
+      const owner = await start(REQUESTER, { admin: false });
+      const [row] = await knex('spend_threshold_requests');
+      const res = await owner.post(`/admin/exceptions/${row.id}/approve`, {
+        version: row.created_at.toISOString(),
+      });
+      expect([res.status, res.body.error.code]).toEqual([403, 'FORBIDDEN']);
+    });
+
+    it('says of somebody else’s request that it was not their own', async () => {
+      await pending();
+      const finops = await start(FINOPS);
+      await approve(finops, (await finops.queue())[0]);
+      expect(
+        (await audited('threshold_request.approve')).details,
+      ).toMatchObject({ ownRequest: false });
+      expect(finops.mails[0].to).toEqual([REQUESTER]);
+      expect(finops.mails[0].text).toContain('approved your request');
+      const owner = await start(REQUESTER, { admin: false });
+      expect((await owner.get('/requests')).body.requests[0]).toMatchObject({
+        ownDecision: false,
+      });
+    });
   });
 
   it('rejects only with a reason, which the requester gets', async () => {
@@ -1387,8 +1523,6 @@ describeWithPostgres('exception requests decided by FinOps', () => {
       const { owner, finops, q } = await savedByHand(900);
       const read = { given: true };
       expect((await settle(owner, q, read)).status).toBe(403);
-      const self = await start(REQUESTER);
-      expect((await settle(self, q, read)).body.error.code).toBe('OWN_REQUEST');
       expect(
         (await settle(finops, { ...q, version: 'old' }, read)).body.error.code,
       ).toBe('REQUEST_CHANGED');

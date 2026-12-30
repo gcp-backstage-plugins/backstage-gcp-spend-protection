@@ -77,6 +77,18 @@ Whatever the commit you come from:
 5. Start the older version. To go back to a version that counted days in UTC, see also the statement in
    [the playbook](HOW_TO_INTEGRATE.md#phase-6-verify-in-shadow-mode).
 
+## Next
+
+### Changed
+
+- **One may decide their own exception request** (approve, reject or close it as settled), with
+  `gcp.spend.admin.manage` and the same explicit decision. The audit row says `ownRequest`, "My requests" says "Your own
+  decision.", and the other `notifications.finopsRecipients` are mailed. The refusal `403 OWN_REQUEST` is gone (#21).
+
+### To do when you upgrade
+
+- **Check who holds `gcp.spend.admin.manage`**: its holders can now raise their own budget without a second person (#21).
+
 ## 2026-12-28
 
 ### Added

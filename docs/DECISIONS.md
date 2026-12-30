@@ -17,6 +17,9 @@ bind this repository are recorded here.
 
 | Date | Scope key | Decision | Source | Status |
 |---|---|---|---|---|
+| 2026-12-28 | `approvals.self-approval` | May somebody approve their own request? Owner's answer: "Yes, everywhere": allowed, and recorded in the audit log, as in GCA. It replaces the refusal built in #155. | Owner, decision sheet of 2026-12-28, read 2026-12-30 (comment on #21) | in force |
+| 2026-12-28 | `requests.exception-end` | What comes back when an exception ends (#21)? Accepted as built: what applied before the first exception; without an earlier policy, the environment's ceiling as a soft cap; FinOps and the requester are told 3 days before. | Owner, decision sheet of 2026-12-28, read 2026-12-30 (comment on #21) | in force |
+| 2026-12-28 | `enforcement.cap-rules` | All accepted as built (#24, #96): a cap cancelled in Backstage does not come back when its old request is merged; a cap refused in Git does not apply when that mode is left; a lift asked again covers a cap raised since; "Release" does not. | Owner, decision sheet of 2026-12-28, read 2026-12-30 (comment on #24) | in force |
 | 2026-12-26 | `budget-file.cap-enforcement` | Does the budget file say which mode enforces the cap (#96)? Owner's answer: "Yes: a third field (Google, webhook or nobody)." | Owner, 2026-12-26 (decision sheet) | in force |
 | 2026-12-26 | `budget-file.cap-merge` | Is the plugin the only one to write this file, with a cap that applies as soon as it is saved in Backstage (#96)? Owner's answer: "No: the cap waits for the merge in Git. #141 changes accordingly before its merge." Replaces the proposed `budget-file.writer`. | Owner, 2026-12-26 (decision sheet) | in force |
 | 2026-12-26 | `enforcement.native-arm-ahead` | Arm Google's cap ahead of the crossing (#25)? Owner's answer: "Yes, with the warning shown before the save." | Owner, 2026-12-26 (decision sheet) | in force |
@@ -138,7 +141,8 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   of #122, 2026-12-25. Status: proposed.
 - 2026-12-27 · `enforcement.lift-covers-raise` · A person who asks a lift again, while the cap is in force, covers the
   amount saved at that moment; the job's own retries never widen what a lift covers, and a release, which asks for no
-  lift, does not either (#154). Source: Agent proposal. Status: proposed.
+  lift, does not either (#154). Proposed for the job's retries only; the rest is answered: `enforcement.cap-rules`.
+  Source: Agent proposal. Status: proposed.
 - 2026-12-26 · `enforcement.lift-reason` · The page asks why before a lift and records it; the route takes the reason but
   does not require it, so that a script of today keeps working (#149). Source: Agent proposal. Status: proposed.
 - 2026-12-26 · `budget-file.cap-merge-details` · How the cap waits for the merge (`budget-file.cap-merge`): the whole cap
@@ -146,7 +150,8 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   still out, whose merge applies nothing; otherwise an older request applies what it carried at its merge; a closed
   request is read again and applies if merged; a merged request supersedes, for good, every one proposed before it; a file that differs is never applied;
   shadow mode tells the saved cap; with the wait off a cap that waited applies and one refused in Git does not until
-  the next save; a `capEnforcement` note carries no date (#96). Source: Agent proposal, 2026-12-26. Status: proposed.
+  the next save; a `capEnforcement` note carries no date (#96). Cancelled and refused requests are answered:
+  `enforcement.cap-rules`. Source: Agent proposal, 2026-12-26. Status: proposed.
 - 2026-12-25 · `budget-file.schema-version` · The budget file keeps `schemaVersion` 1 when an optional field is added
   (`alertContacts`): old files stay valid, and an adopter updates their copy of the schema before the field is used.
   Source: Agent proposal of #99, 2026-12-25. Status: proposed.
@@ -156,18 +161,17 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 - 2026-12-25 · `alerts.contacts-gitops-switch` · Alert contacts in `gitops` mode need their own key,
   `alerts.contacts.writeToGit`, off by default, because the effect is a permanent publication in Git and
   `allowedDomains` may already be set. Source: Agent proposal from the review of #123, 2026-12-25. Status: proposed.
-- `requests.decisions` (#21). Who may decide, and what an approval is. Proposed: `gcp.spend.admin.manage`, never on
-  one's own request (the GCA plugin allows it with an audit row, `approvals.self-approval` there; SUITE.md says
-  nothing: the stricter rule until the owner says); a rejection needs a reason; an approval may set another amount
-  and a last day, is saved like any change (a hard cap waits for its merge), and after the last day the previous
-  policy comes back, or the environment's ceiling as a soft cap where there was none, unless the policy was saved
-  since. Source: Agent proposal, 2026-12-27. Status: proposed.
+- `requests.decisions` (#21). Who may decide, and what an approval is. Proposed: `gcp.spend.admin.manage`; a
+  rejection needs a reason; an approval may set another amount and a last day, and is saved like any change (a hard cap
+  waits for its merge); a policy saved since the approval is left alone at its end. Deciding one's own request and what
+  comes back are answered: `approvals.self-approval`, `requests.exception-end`. Source: Agent proposal, 2026-12-27.
+  Status: proposed.
 - `requests.following-exceptions` (#21). An exception approved while another still runs: the last one given applies,
   and when the last that runs ends, what applied before the first comes back; an approval without a last day, or a
   save by a person, ends this. Proposed. Source: Agent proposal from the review of #155, 2026-12-27. Status: proposed.
 - `requests.cap-return-notice` (#21). A hard cap that comes back is told to FinOps and the requester in the approval
   mail and `exceptions.capReturnReminderDays` (3) days before; `exceptions.maxDays` (366) limits the last day.
-  Proposed. Source: Agent proposal from the review of #155, 2026-12-27. Status: proposed.
+  Proposed (the notice 3 days before is answered: `requests.exception-end`). Source: Agent proposal from the review of #155, 2026-12-27. Status: proposed.
 - `requests.settled` (#160). A request FinOps already settled is closed without approving or refusing it, and never
   in silence. The requester is mailed "closed: the policy in force already gives it" only when that is so (same cap
   mode, at least the threshold asked, a hard cap stopping no sooner, nothing that ends on a day, no cap stopping the
