@@ -672,16 +672,20 @@ export const gcpSpendProtectionPlugin = createBackendPlugin({
         );
 
         const decisions = createRequestDecisions(knex);
+        const capAppliesOn: 'merge' | 'save' = capsWaitForMerge
+          ? 'merge'
+          : 'save';
         const decisionMails = () =>
           sendDecisionMails({
+            store,
+            capGate,
+            capAppliesOn,
+            shadow: config?.mode !== 'active',
             decisions,
             notifications: mails,
             logger,
             now: () => new Date(),
           });
-        const capAppliesOn: 'merge' | 'save' = capsWaitForMerge
-          ? 'merge'
-          : 'save';
         const exceptionSettings = {
           capReturnReminderDays: config?.exceptions.capReturnReminderDays ?? 3,
           maxDays: config?.exceptions.maxDays ?? 366,

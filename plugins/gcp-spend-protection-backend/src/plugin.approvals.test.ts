@@ -1683,4 +1683,286 @@ describeWithPostgres('exception requests decided by FinOps', () => {
       expect(finops.mails).toEqual([]);
     });
   });
+
+  describe('the mails held in shadow mode, once live', () => {
+    const SHADOW = 'runs in shadow mode';
+    const HARD = {
+      capMode: 'HARD',
+      hardCapMarginPct: 20,
+      hardCapConfirmed: true,
+    };
+    /** The plugin in shadow mode, with a gcp-core that sends nothing yet. */
+    async function inShadow() {
+      const finops = await start(FINOPS, { mode: 'shadow' });
+      finops.down.skip = 'shadow';
+      return finops;
+    }
+    /** The same database, the plugin started live some days later. */
+    async function live(days = 40) {
+      jest.setSystemTime(Date.now() + days * 86_400_000);
+      const finops = await start(FINOPS);
+      await finops.expire();
+      return finops;
+    }
+    const about = (t: { mails: Array<{ subject: string }> }, word: string) =>
+      t.mails.filter(m => m.subject.includes(word)) as Array<{
+        to: string[];
+        subject: string;
+        text: string;
+      }>;
+    async function approvedInShadow(extra: object = {}, body: object = {}) {
+      await pending(extra);
+      const shadow = await inShadow();
+      const [q] = await shadow.queue();
+      expect((await approve(shadow, q, body)).status).toBe(200);
+      expect(shadow.mails).toEqual([]);
+      return shadow;
+    }
+
+    it('says nothing of shadow mode in a mail that leaves once live', async () => {
+      await approvedInShadow();
+      const finops = await live();
+      expect(finops.mails).toHaveLength(1);
+      expect(finops.mails[0].subject).toBe(
+        `Budget exception approved for ${PROJECT}`,
+      );
+      expect(finops.mails[0].text).toContain('900 EUR');
+      expect(finops.mails[0].text).not.toContain(SHADOW);
+    });
+
+    it('says shadow mode in a mail that leaves in shadow, whenever it was written', async () => {
+      await pending();
+      const first = await start(FINOPS);
+      first.down.mail = true;
+      await approve(first, (await first.queue())[0]);
+      const shadow = await start(FINOPS, { mode: 'shadow' });
+      await shadow.expire();
+      expect(shadow.mails[0].text).toContain(SHADOW);
+    });
+
+    it('takes out the sentence an earlier version wrote in the mail', async () => {
+      await approvedInShadow();
+      await knex('spend_request_decisions').update({
+        mail_text: knex.raw('mail_text || ?', [
+          '\nThe plugin runs in shadow mode: this is recorded in Backstage, nothing is written outside it and no cap acts.',
+        ]),
+        mail_written_at: null,
+      });
+      const finops = await live();
+      expect(finops.mails[0].text).not.toContain(SHADOW);
+    });
+
+    it.each([
+      ['written by this version', false],
+      ['written by an earlier one', true],
+    ])(
+      'rewrites a mail whose policy was saved again since: %s',
+      async (_n, earlier) => {
+        const shadow = await approvedInShadow(HARD);
+        await saved(shadow, 450);
+        if (earlier) {
+          await knex('spend_request_decisions').update({
+            mail_written_at: null,
+          });
+        }
+        const finops = await live();
+        const [mail] = finops.mails;
+        expect(finops.mails).toHaveLength(1);
+        expect(mail.to).toEqual([REQUESTER]);
+        expect(mail.subject).toBe(
+          `Your budget request on ${PROJECT}: the policy changed since`,
+        );
+        expect(mail.text).toContain(
+          `${FINOPS} approved your request of 900 EUR on ${PROJECT}`,
+        );
+        expect(mail.text).toContain('the monthly threshold is now 450 EUR');
+        expect(mail.text).not.toContain('threshold is 900');
+        expect(mail.text).not.toContain(SHADOW);
+      },
+    );
+
+    it('names the hard cap that applies in the rewritten mail', async () => {
+      const shadow = await approvedInShadow();
+      await saved(shadow, 450, HARD);
+      const finops = await live();
+      expect(finops.mails[0].text).toContain(
+        'the monthly threshold is now 450 EUR, with a hard cap that stops the project at 540 EUR.',
+      );
+    });
+
+    const settle = (t: any, q: { id: number; version: string }) =>
+      t.post(`/admin/exceptions/${q.id}/settle`, {
+        version: q.version,
+        given: true,
+      });
+
+    it.each([
+      ['written by this version', false],
+      ['written by an earlier one', true],
+    ])(
+      'does not say given what the policy no longer gives: %s',
+      async (_n, earlier) => {
+        await pending();
+        const shadow = await inShadow();
+        await saved(shadow, 900);
+        await settle(shadow, (await shadow.queue())[0]);
+        await saved(shadow, 300);
+        if (earlier) {
+          await knex('spend_request_decisions').update({
+            mail_written_at: null,
+          });
+        }
+        const finops = await live();
+        expect(finops.mails).toHaveLength(1);
+        expect(finops.mails[0].text).not.toContain('already gives it');
+        expect(finops.mails[0].text).toContain('threshold is now 300 EUR');
+      },
+    );
+    it('leaves a refusal as it was, whatever was saved since', async () => {
+      await pending();
+      const shadow = await inShadow();
+      const [q] = await shadow.queue();
+      await shadow.post(`/admin/exceptions/${q.id}/reject`, {
+        version: q.version,
+        reason: 'use the sandbox',
+      });
+      await saved(shadow, 300);
+      const finops = await live();
+      expect(finops.mails[0].text).toBe(
+        `${FINOPS} refused your request of 900 on ${PROJECT}.\nReason: use the sandbox`,
+      );
+    });
+
+    it('rewrites the end of an exception saved over since', async () => {
+      const shadow = await approvedInShadow({}, { expiresOn: today(2) });
+      for (let i = 0; i < 3; i++) await nextDay(shadow);
+      await saved(shadow, 250);
+      const finops = await live();
+      expect(finops.mails).toHaveLength(1);
+      expect(finops.mails[0].text).toContain('threshold is now 250 EUR');
+      expect(finops.mails[0].text).not.toContain('back to 400');
+    });
+
+    it('keeps no old amount above the news of the end', async () => {
+      await pending();
+      const shadow = await start(REQUESTER, {
+        mode: 'shadow',
+        recipients: [FINOPS, REQUESTER],
+      });
+      shadow.down.skip = 'shadow';
+      await approve(shadow, (await shadow.queue())[0], {
+        expiresOn: today(0),
+      });
+      await nextDay(shadow);
+      const finops = await live(1);
+      const [ended] = about(finops, 'has ended');
+      expect(ended.to).toEqual([REQUESTER, FINOPS]);
+      expect(ended.text).toContain(
+        `Not sent earlier: ${REQUESTER} approved their own request of 900 on ${PROJECT}.`,
+      );
+      expect(ended.text).not.toContain('900 EUR');
+    });
+
+    it('says what was approved and until when, not what was asked', async () => {
+      const shadow = await approvedInShadow(
+        {},
+        { monthlyThreshold: 700, expiresOn: today(60) },
+      );
+      const until = today(60);
+      await saved(shadow, 450);
+      const finops = await live();
+      expect(finops.mails[0].text).toContain(
+        `${FINOPS} approved your request of 900 EUR on ${PROJECT} on 2026-06-14, for 700 EUR until ${until} included.`,
+      );
+    });
+
+    it('says of an exception whose last day is past that it was given until then', async () => {
+      const shadow = await approvedInShadow({}, { expiresOn: today(2) });
+      const until = today(2);
+      for (let i = 0; i < 3; i++) await nextDay(shadow);
+      await saved(shadow, 250);
+      const finops = await live();
+      expect(finops.mails[0].text).toContain(`, until ${until}.`);
+      expect(finops.mails[0].text).not.toContain('included');
+    });
+
+    it.each([
+      ['none before', {}, 'Until then no hard cap is in force.'],
+      [
+        'one before',
+        { capMode: 'HARD', hardCapMarginPct: 20, hardCapConfirmed: true },
+        'Until then the hard cap in force stops the project at 480 EUR.',
+      ],
+    ])(
+      'does not say a cap stops the project while it waits for its merge: %s',
+      async (_n, before, until) => {
+        const owner = await start(REQUESTER, {
+          admin: false,
+          writeHardCap: true,
+        });
+        expect((await owner.save(400, before)).status).toBe(200);
+        await knex('spend_cap_gate').del();
+        await owner.save(900, { justification: 'x' });
+        const shadow = await start(FINOPS, {
+          mode: 'shadow',
+          writeHardCap: true,
+        });
+        shadow.down.skip = 'shadow';
+        await approve(shadow, (await shadow.queue())[0]);
+        await knex('spend_cap_gate').del();
+        if (before.hasOwnProperty('capMode')) {
+          await saved(shadow, 400, before);
+          await knex('spend_cap_gate').del();
+        }
+        await saved(shadow, 900, {
+          capMode: 'HARD',
+          hardCapMarginPct: 20,
+          hardCapConfirmed: true,
+        });
+        jest.setSystemTime(Date.now() + 86_400_000);
+        const finops = await start(FINOPS, { writeHardCap: true });
+        await finops.expire();
+        const [mail] = finops.mails;
+        expect(mail.text).toContain('the monthly threshold is now 900 EUR.');
+        expect(mail.text).toContain(
+          `It was saved with a hard cap that would stop the project at 1080 EUR, which waits for the merge of its change request. ${until}`,
+        );
+      },
+    );
+
+    it('dates the mail of an earlier version by its decision, not by what a later exception saved', async () => {
+      await approvedInShadow({}, { expiresOn: today(20) });
+      const [row] = await knex('spend_request_decisions');
+      jest.setSystemTime(Date.now() + 86_400_000);
+      const shadow = await inShadow();
+      await saved(shadow, 300);
+      // As a later exception left it in an earlier version: the row's date moved to that save.
+      const [policy] = await knex('spend_project_policies');
+      await knex('spend_request_decisions')
+        .where({ request_id: row.request_id })
+        .update({ saved_at: policy.updated_at, mail_written_at: null });
+      const finops = await live(5);
+      expect(finops.mails[0].text).toContain('threshold is now 300 EUR');
+    });
+
+    it('tells the earlier exception what applies when it takes over before its mail left', async () => {
+      const owner = await start(REQUESTER, { admin: false });
+      expect((await owner.save(400, HARD)).status).toBe(200);
+      await owner.save(900, { justification: 'a load test' });
+      const shadow = await inShadow();
+      await approve(shadow, (await shadow.queue())[0], {
+        expiresOn: today(20),
+      });
+      await owner.save(2000, { justification: 'more' });
+      await approve(shadow, (await shadow.queue())[0], {
+        expiresOn: today(2),
+        overChange: true,
+      });
+      for (let i = 0; i < 3; i++) await nextDay(shadow);
+      const finops = await live(1);
+      const [first] = about(finops, 'policy changed since');
+      expect(first.text).toContain('threshold is now 900 EUR');
+      expect(first.text).toMatch(/the hard cap comes back/);
+    });
+  });
 });

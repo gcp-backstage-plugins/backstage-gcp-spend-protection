@@ -26,6 +26,7 @@ import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
 import {
   capAmountOf,
   DEFAULT_MAX_EXPORT_AGE_HOURS,
+  ENFORCE_JOB,
   ENFORCEMENT_CHECK_KEY,
   environmentGapNow,
   EnforcementDeps,
@@ -44,6 +45,8 @@ import {
 import type { NativeCap, NativeCapStore } from '../store/NativeCapStore';
 import { RELEASED_NOTE } from './enforceJob';
 import { availableProvider, ProviderRegistry } from './providers';
+import { SPEND_SCAN_JOB } from '../billing/spendScan';
+import { whenLive, WhenLive, WhenLiveUnknown } from './whenLive';
 import { WORKLOAD_STOP_PROVIDER, workloadStopProblem } from './workloadStop';
 
 export interface CapView {
@@ -146,6 +149,9 @@ export interface ProjectCapView {
   hardCap?: HardCapStatus;
   /** The record in force, else this month's latest; null when there is none. */
   cap: CapView | null;
+  /** In shadow mode only (see `whenLive.ts`): absent where it is known that nothing would be stopped. */
+  whenLive?: WhenLive['whenLive'];
+  whenLiveReason?: WhenLiveUnknown;
   /** A saved hard cap that is not the one in force, or a budget file that differs (#96). */
   capChange?: CapChangeView;
   /**
@@ -179,9 +185,21 @@ export interface EnforcementView {
   installation(): Promise<HardCapStatus>;
   projects(
     policies: ProjectPolicy[],
-    /** With the environment a save of each would use. */
-    listed: Array<{ projectId: string; environment: string | null }>,
+    /** With the environment a save of each would use, and its month-to-date spend. */
+    listed: Array<{
+      projectId: string;
+      environment: string | null;
+      spend: number;
+    }>,
   ): Promise<Map<string, ProjectCapView>>;
+  /** In shadow mode: when the two jobs `whenLive` rests on last succeeded. Undefined once live. */
+  liveJobs(): Promise<
+    | {
+        spendScanSucceededAt: string | null;
+        enforceCapsSucceededAt: string | null;
+      }
+    | undefined
+  >;
   /** Key paths of `enforcement` that are wrong: no new cap meanwhile. */
   problems(): readonly string[];
   /** Whether someone who is not FinOps may lift: not where the environment is `hard_admin_only`, or not known. */
@@ -245,7 +263,7 @@ const keptRunning = (cap: Cap) => {
 };
 
 export function createEnforcementView(deps: {
-  store: Pick<SpendStore, 'getState' | 'getPolicy'>;
+  store: Pick<SpendStore, 'getState' | 'getPolicy' | 'jobHistory'>;
   /** A reader of projects for one request: the inventory is read at most once through it. */
   readProjects: () => (
     projectId: string,
@@ -437,6 +455,16 @@ export function createEnforcementView(deps: {
         !adminOnly(saved)
       );
     },
+    async liveJobs() {
+      // Without a configuration nothing is known of any project: nothing is summed up.
+      if (!deps.shadowMode || !config) return undefined;
+      const at = async (job: string) =>
+        (await deps.store.jobHistory(job)).succeededAt?.toISOString() ?? null;
+      return {
+        spendScanSucceededAt: await at(SPEND_SCAN_JOB),
+        enforceCapsSucceededAt: await at(ENFORCE_JOB),
+      };
+    },
     async installation() {
       return hardCapStatus({
         ...(await read()).of(defaultProvider),
@@ -501,6 +529,47 @@ export function createEnforcementView(deps: {
           ),
         ),
       );
+      // What the first live runs would do, asked of the same rules with shadow mode off.
+      const liveVerdicts = new Map<string, WhenLive>();
+      if (deps.shadowMode && config) {
+        const [enforceCaps, spendScan] = await Promise.all([
+          deps.store.jobHistory(ENFORCE_JOB),
+          deps.store.jobHistory(SPEND_SCAN_JOB),
+        ]);
+        const savedPolicies = new Map(saved.map(p => [p.projectId, p]));
+        for (const { projectId: id, spend } of listed) {
+          const policy = savedPolicies.get(id);
+          if (!policy) continue;
+          const liveCap = async (p: ProjectPolicy) => ({
+            values: p,
+            environmentGap: await environmentGapNow(reader, config, p),
+          });
+          const said = whenLive({
+            inForce: await liveCap(capInForceOn(policy, gate.get(id)?.inForce)),
+            saved: await liveCap(policy),
+            records: all.filter(c => c.projectId === id),
+            spend,
+            providerId: defaultProvider,
+            googleSpendCap: isNative,
+            providerReady: of(defaultProvider).provider.ready,
+            configurationProblem: !!config.enforcement.problems,
+            billingExport: !!config.billingExport.enabled,
+            simulatedSpend: deps.simulatedSpend,
+            outOfScope: !!scopes.get(id),
+            inventoryRead: await environmentOf(id).then(
+              () => true,
+              () => false,
+            ),
+            currencyMismatch: !!check?.currencyMismatch.includes(id),
+            exportRefused: check?.refused ?? null,
+            enforceCaps,
+            spendScan,
+            now,
+            maxAgeMs,
+          });
+          if (said) liveVerdicts.set(id, said);
+        }
+      }
       return new Map(
         projectIds.map(id => {
           const records = all.filter(c => c.projectId === id);
@@ -571,6 +640,7 @@ export function createEnforcementView(deps: {
                   }
                 : {}),
               ...(change ? { capChange: change } : {}),
+              ...liveVerdicts.get(id),
               ...(blockers.get(id) ? { hardCapBlocker: blockers.get(id) } : {}),
               cap: shown
                 ? {

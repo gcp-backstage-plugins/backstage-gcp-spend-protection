@@ -18,11 +18,17 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import type {
   Decision,
+  DecisionMail,
   PreviousPolicy,
   RequestDecisions,
 } from '../store/RequestDecisions';
 import { savePolicy } from '../store/savePolicy';
-import type { ProjectPolicy, SpendStore } from '../store/SpendStore';
+import type { CapGateStore } from '../store/CapGateStore';
+import type {
+  ProjectPolicy,
+  SpendStore,
+  ThresholdRequest,
+} from '../store/SpendStore';
 import type {
   TransactionalWrites,
   TransactionalWriteScope,
@@ -123,8 +129,18 @@ export const datedOf = (d: Decision): DatedException<Values> => ({
 const SHADOW =
   'The plugin runs in shadow mode: this is recorded in Backstage, nothing is written outside it and no cap acts.';
 
-const shadowed = (lines: string[], shadow: boolean) =>
-  [...lines, ...(shadow ? [SHADOW] : [])].join('\n');
+/** What earlier versions wrote in a held mail when they wrote it. */
+const WRITTEN_BEFORE = [
+  SHADOW,
+  'The plugin runs in shadow mode: nothing is written outside Backstage.',
+];
+
+/** The text as it leaves: whether it says shadow mode is what holds at that moment, not when it was written. */
+export const asSent = (text: string, shadow: boolean) =>
+  [
+    ...text.split('\n').filter(line => !WRITTEN_BEFORE.includes(line)),
+    ...(shadow ? [SHADOW] : []),
+  ].join('\n');
 
 /** The exceptions the saved policy comes from, and what applied before the first of them; null: no policy. */
 export function inForce(
@@ -230,35 +246,35 @@ export async function grantException(
     expiresOn,
     previous: base,
     savedAt: now,
+    mailWrittenAt: now,
     // Told in the approval mail: no second mail for an end that close.
     remindedAt: toldHere ? now : null,
     mail: {
       to: grant.requester,
       ...(cc.length ? { cc } : {}),
       subject: `Budget exception approved for ${projectId}`,
-      text: shadowed(lines, settings.shadow),
+      text: lines.join('\n'),
     },
   });
   for (const d of running) {
-    await tx.decisions.owe(d.requestId, {
-      to: d.mail.to,
-      subject: `Budget exception of ${projectId} was replaced`,
-      text: shadowed(
-        [
-          `${
-            grant.by
-          } approved a later exception on ${projectId}: the monthly threshold is ${money(
-            next.monthlyThreshold,
-            currency,
-          )} ${
-            expiresOn
-              ? `until ${expiresOn} included. Yours was given until ${d.expiresOn}.`
-              : `without a last day. Yours, given until ${d.expiresOn}, no longer brings anything back.`
-          }`,
-        ],
-        settings.shadow,
-      ),
-    });
+    await tx.decisions.owe(
+      d.requestId,
+      {
+        to: d.mail.to,
+        subject: `Budget exception of ${projectId} was replaced`,
+        text: `${
+          grant.by
+        } approved a later exception on ${projectId}: the monthly threshold is ${money(
+          next.monthlyThreshold,
+          currency,
+        )} ${
+          expiresOn
+            ? `until ${expiresOn} included. Yours was given until ${d.expiresOn}.`
+            : `without a last day. Yours, given until ${d.expiresOn}, no longer brings anything back.`
+        }`,
+      },
+      now,
+    );
   }
   return waitsForMerge;
 }
@@ -350,11 +366,15 @@ async function endOne(deps: ExpiryDeps, d: Decision): Promise<void> {
       dryRun: false,
       details: { requestId: d.requestId, expiresOn: d.expiresOn, restored },
     });
-    await tx.decisions.owe(d.requestId, {
-      to: d.mail.to,
-      subject: `Budget exception of ${d.projectId} has ended`,
-      text: shadowed(lines, deps.settings.shadow),
-    });
+    await tx.decisions.owe(
+      d.requestId,
+      {
+        to: d.mail.to,
+        subject: `Budget exception of ${d.projectId} has ended`,
+        text: lines.join('\n'),
+      },
+      now,
+    );
   });
 }
 
@@ -433,11 +453,11 @@ async function remind(
         ]),
       ],
       subject: `Hard cap of ${projectId} comes back on ${back.day}`,
-      text: shadowed(
+      text: asSent(
         [
           `An exception on ${projectId} ends with ${claimed[0].expiresOn}.`,
           returning(back.day, back.values, spent, current.currency),
-        ],
+        ].join('\n'),
         deps.settings.shadow,
       ),
       topic: 'spend.request',
@@ -461,4 +481,116 @@ async function remind(
       `reminder of request ${claimed[0].requestId} not sent yet: ${problem}`,
     );
   }
+}
+
+/**
+ * The mail of a decision whose policy was saved again since it was written (held in shadow mode, or by a provider that
+ * failed): what was decided, and what holds now. None of the old amounts is repeated as current.
+ */
+export async function rewritten(
+  deps: Pick<ExpiryDeps, 'store' | 'decisions' | 'now' | 'capAppliesOn'> & {
+    capGate: Pick<CapGateStore, 'get'>;
+  },
+  d: Decision,
+  request: ThresholdRequest,
+  current: ProjectPolicy,
+): Promise<DecisionMail> {
+  const now = deps.now();
+  const { projectId } = d;
+  const by = request.decidedBy!;
+  const decided = request.status === 'SETTLED' ? 'closed' : 'approved';
+  const whose = by === request.requesterEmail ? 'their own' : 'your';
+  const amount = money(request.requestedThreshold, current?.currency ?? null);
+  // What was approved, which may not be what was asked, and until when.
+  const approved =
+    request.status === 'APPROVED' && d.approvedThreshold !== null
+      ? `${
+          d.approvedThreshold === request.requestedThreshold
+            ? ''
+            : `, for ${money(d.approvedThreshold, current.currency)}`
+        }${
+          d.expiresOn
+            ? `${
+                d.approvedThreshold === request.requestedThreshold ? ',' : ''
+              } until ${d.expiresOn}${
+                d.expiresOn < billingDay(now) ? '' : ' included'
+              }`
+            : ''
+        }`
+      : '';
+  const lines = [
+    `${by} ${decided} ${whose} request of ${amount} on ${projectId} on ${billingDay(
+      request.decidedAt!,
+    )}${approved}.`,
+  ];
+  const row = await deps.capGate.get(projectId);
+  const held = row?.inForce;
+  const stop = stopsAt(current);
+  const stopping = held ? stopsAt(held) : null;
+  const saidNow = `This message was not sent then, and the policy has been saved since: the monthly threshold is now ${money(
+    current.monthlyThreshold,
+    current.currency,
+  )}`;
+  // A saved cap that waits for the merge of its budget file is not the one that stops.
+  if (held && stopping !== stop) {
+    const until =
+      stopping === null
+        ? 'Until then no hard cap is in force.'
+        : `Until then the hard cap in force stops the project at ${money(
+            stopping,
+            current.currency,
+          )}.`;
+    const refused = row!.problem?.kind === 'closed';
+    const saved =
+      stop === null
+        ? 'The hard cap was turned off'
+        : `It was saved with a hard cap that would stop the project at ${money(
+            stop,
+            current.currency,
+          )}`;
+    lines.push(
+      `${saidNow}.`,
+      refused
+        ? `${saved}; the change request was closed without a merge, so it does not apply. ${until.replace(
+            'Until then ',
+            '',
+          )}`
+        : `${saved}, which waits for the merge of its change request. ${until}`,
+    );
+  } else {
+    lines.push(
+      `${saidNow}${
+        stop === null
+          ? '.'
+          : `, with a hard cap that stops the project at ${money(
+              stop,
+              current.currency,
+            )}.`
+      }`,
+    );
+  }
+  const { running, base } = inForce(
+    await deps.decisions.active(projectId),
+    current,
+  );
+  if (running.length) {
+    const spent = await spendToDate(deps.store, projectId, now);
+    for (const r of hardCapReturns(
+      running.map(datedOf),
+      base,
+      billingDay(now),
+    )) {
+      lines.push(returning(r.day, r.values, spent, current.currency));
+      if (deps.capAppliesOn === 'merge') {
+        lines.push(
+          'A hard cap that comes back applies once its change request is merged.',
+        );
+      }
+    }
+  }
+  return {
+    ...d.mail,
+    subject: `Your budget request on ${projectId}: the policy changed since`,
+    text: lines.join('\n'),
+  };
 }

@@ -1058,7 +1058,8 @@ on a new branch in the meantime.
   is true, and a change the environment does not allow 422 `POLICY_REJECTED`. An approval is a save like any other:
   audited (`threshold_request.approve`), written to the budget, and a hard cap still waits for its merge where
   `writeHardCap` is on. The requester is mailed the decision through gcp-core notifications (topic `spend.request`),
-  retried by `spend-notify`.
+  retried by `spend-notify`. A mail that could not leave says what holds when it does: shadow mode as of then, and,
+  where the policy was saved again since it was written, the policy of the day instead of the old amounts.
 - **An approval with a last day** ends the day after it (US Pacific), at the next `spend-notify` run: the policy that
   was there before is saved again (a project that had none gets its environment's `maxSelfServiceThreshold`, soft),
   audited `threshold_request.expire`, and the requester is told. If a person saved the policy after the approval, it is
@@ -1164,6 +1165,49 @@ Upgrading: move the gcp-core lines of your `resolutions` to the commit pinned by
 gcp-core client write (Cloud Identity, Service Usage), so the 0.2.0 shadow boundary on those clients changes nothing
 for it. gcp-core also refuses ambiguous user resolution: an e-mail carried by more than one catalog `User` entity gets
 `UNAUTHENTICATED`.
+
+### The day you leave shadow mode
+
+Shadow mode records what would be done; the first live runs do it. **Upgrade to this version first, still in shadow
+mode** (mails held by an earlier version are only corrected by this one), then **switch both together**
+(`gcpSpendProtection.mode: active` and `gcpCore.shadowMode: false`): with either one in shadow, no budget is written and
+nothing is capped. Before the switch:
+
+1. **List the projects the first runs will stop.** First let **both jobs run** in shadow mode: `spend-scan`, then
+   `enforce-caps` (both need the billing export). Then call `GET /api/gcp-spend-protection/v1/projects` with
+   `gcp.spend.admin.manage` (all projects). In shadow mode each project says **`whenLive`**, and `live` sums them up
+   (`stops`, `stopsOnceMerged`, `unknown`, `spendScanSucceededAt`, `enforceCapsSucceededAt`,
+   `nothingWouldBeStopped`).
+   - `stops`: a hard cap whose spend of the month is at or over it. The first live `enforce-caps` run **really stops**
+     the project (at most `enforcement.maxCapsPerRun` a run, default 5; the others at the next runs, every 2 hours by
+     default).
+   - `stops_once_merged` (`gitops.writeHardCap`): the first live run opens a change request for the cap, and it stops
+     the project once that is merged. **Tell the owner before the merge.**
+   - `unknown`, with `whenLiveReason`: **an empty list proves nothing while one project is `unknown`**; only
+     `nothingWouldBeStopped: true` says that nothing would be stopped. The reasons: a job that never ran, failed or
+     ran too long ago (`spend_scan_*`, `enforce_caps_*`, limit `enforcement.maxExportAgeHours`), the billing export
+     missing or not read (`no_billing_export`, `read_failed`, `stale_export`), `simulated_spend`,
+     `provider_unavailable`, `configuration`, `environment_unknown`, a cap or a lift not confirmed (`cap_unconfirmed`,
+     `lift_unconfirmed`), a refused call that is made again (`cap_failed`), and Google spend caps
+     (`google_spend_cap`, step 3). Fix what it says, let the jobs run, and ask again.
+
+   Do not read `cap.status: dry_run` for this: it stays on a project settled since (cap made soft, threshold raised).
+   The spend compared is the one `spend-scan` last read: a project close to its cap can pass it before the first live
+   run. The page does not mark these projects, and their owners saved those caps while it said nothing was enforced:
+   the first mail they get comes after the stop.
+2. **Tell their owners**, and settle each one that must not stop: make its cap soft, or raise its threshold (above the
+   self-service ceiling, FinOps saves it). It then leaves the list. A project stopped anyway is restarted by **Lift the
+   cap**.
+3. **Google spend caps** (`gcp-native-spend-cap`) read `unknown` in that list: their budgets are created by the first live run
+   without comparing the month's cost, and **Google pauses a service at once** where its gross cost of the month is
+   already at the amount. Check it in Cloud Billing › Reports for the projects with a hard cap and the services of
+   `nativeSpendCap.services`.
+4. **Budgets are written**: every threshold saved in shadow mode goes to Cloud Billing (50 per run; in `gitops`, one
+   change request per project). Read the sync states first (phase 6, "Before going live").
+5. **Mails leave.** Every exception request still pending is mailed to `notifications.finopsRecipients`, and with
+   `notifications.itsm` a ticket is created for it: settle or decide them first if that is too many. Decisions held in
+   shadow mode are mailed too: one whose policy was saved again since it was written is written again with the policy of
+   the day, and none says shadow mode once the plugin is live.
 
 ## Phase 7. Report upstream
 

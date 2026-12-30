@@ -59,6 +59,7 @@ Whatever the commit you come from:
 
    | Migration | Came with | Undoing it forgets |
    |---|---|---|
+   | `20270102000000_decision_mail_written.js` | Next | when each held mail was written; an older version sends it as written |
    | `20270101000000_request_decisions.js` | #155 | the amounts and last days of the approvals: none ends by itself after it |
    | `20261231010000_workload_restore_errors.js` | #150 | why a stopped resource could not be restored |
    | `20261231000000_cap_gate.js` | #141 | what waits or was refused: **the older version applies every saved cap at once** |
@@ -85,9 +86,19 @@ Whatever the commit you come from:
   `gcp.spend.admin.manage` and the same explicit decision. The audit row says `ownRequest`, "My requests" says "Your own
   decision.", and the other `notifications.finopsRecipients` are mailed. The refusal `403 OWN_REQUEST` is gone (#21).
 
+### Fixed
+
+- In shadow mode, `GET /v1/projects` says what the first live runs would stop: `whenLive` (`stops`,
+  `stops_once_merged`, or `unknown` with its reason), and for FinOps a `live` summary that says "nothing would be
+  stopped" only when nothing is unknown.
+- A mail held in shadow mode, or by a provider that failed, says what holds when it leaves: the shadow mode of that
+  moment, and, where the policy was saved again since, the policy of the day instead of the old amounts.
+
 ### To do when you upgrade
 
 - **Check who holds `gcp.spend.admin.manage`**: its holders can now raise their own budget without a second person (#21).
+- **Before leaving shadow mode**, read [The day you leave shadow mode](HOW_TO_INTEGRATE.md#the-day-you-leave-shadow-mode).
+- **One migration** runs at start: `20270102000000_decision_mail_written.js`.
 
 ## 2026-12-28
 

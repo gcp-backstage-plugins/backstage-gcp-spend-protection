@@ -60,7 +60,7 @@ export const ENFORCEMENT_CHECK_KEY = 'enforcement.check';
 export const DEFAULT_ENFORCE_CRON = '35 */2 * * *';
 export const DEFAULT_MAX_EXPORT_AGE_HOURS = 24;
 const DEFAULT_MAX_CAPS_PER_RUN = 5;
-const MAX_ATTEMPTS = 5;
+export const MAX_ATTEMPTS = 5;
 /** A late answer waits for the project to be free: longer than any lift holds it. */
 const LATE_RETRY_MS = 1000;
 /** Deadline of a provider call, part of the contract of `-node`. */

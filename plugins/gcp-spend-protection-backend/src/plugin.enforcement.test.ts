@@ -22,7 +22,9 @@ import request from 'supertest';
 // The page's own client, against the started router: a request a browser would send wrong fails here (#149).
 // eslint-disable-next-line @backstage/no-relative-monorepo-imports
 import { GcpSpendClient } from '../../gcp-spend-protection/src/api/GcpSpendClient';
+import { billingDay } from '@gcp-backstage/backstage-plugin-gcp-spend-protection-common';
 import { gcpSpendProtectionPlugin } from './plugin';
+import { createCapGateStore } from './store/CapGateStore';
 import { createTestDatabase, describeWithPostgres } from './store/testDatabase';
 
 const BASE = '/api/gcp-spend-protection/v1';
@@ -56,6 +58,7 @@ describeWithPostgres('hard caps of the started plugin', () => {
       /** How many projects the caller has, the first being PROJECT. */
       count?: number;
       onInventory?: () => void;
+      writeHardCap?: boolean;
     } = {},
   ) {
     const ids = Array.from({ length: opts.count ?? 1 }, (_, i) =>
@@ -181,6 +184,14 @@ describeWithPostgres('hard caps of the started plugin', () => {
             gcpSpendProtection: {
               mode: 'active',
               mutationMode: 'gitops',
+              ...(opts.writeHardCap
+                ? {
+                    gitops: {
+                      repository: 'platform/budgets',
+                      writeHardCap: true,
+                    },
+                  }
+                : {}),
               currency: 'EUR',
               billingExport: {
                 enabled: true,
@@ -351,6 +362,210 @@ describeWithPostgres('hard caps of the started plugin', () => {
     expect((await projectOf(t.server)).hardCap).toEqual({
       enforced: false,
       reason,
+    });
+  });
+
+  // HOW_TO_INTEGRATE.md › The day you leave shadow mode: the list an operator makes before switching.
+  describe('what the first live run would stop (`whenLive`)', () => {
+    const spend = async (netCost: number) => {
+      await knex('spend_cost_daily').del();
+      await knex('spend_cost_daily').insert({
+        project_id: PROJECT,
+        usage_date: billingDay(new Date()),
+        net_cost: netCost,
+      });
+    };
+    const answer = async (server: any) =>
+      (await request(server).get(`${BASE}/projects`).set(AUTH)).body;
+    const listed = async (server: any) => (await answer(server)).projects[0];
+    const jobRun = (name: string, status = 'succeeded', at = new Date()) =>
+      knex('spend_job_runs').insert({
+        job_name: name,
+        started_at: at,
+        finished_at: at,
+        status,
+      });
+    const ADMIN = [
+      'gcp.spend.project.read',
+      'gcp.spend.project.configure',
+      'gcp.spend.admin.manage',
+    ];
+    const put = (server: any, policy: object) =>
+      request(server)
+        .put(`${BASE}/projects/${PROJECT}/policy`)
+        .set(AUTH)
+        .send(policy);
+    /** A hard cap of 600 saved and passed, seen by the job in shadow mode. */
+    async function passed(opts: Parameters<typeof start>[0] = {}) {
+      await reset();
+      const shadow = await start({ ...opts, core: { shadowMode: true } });
+      expect((await save(shadow.server)).status).toBe(200);
+      await spend(700);
+      await knex('spend_job_runs').del();
+      await jobRun('spend-scan');
+      await shadow.tasks.get('enforce-caps')!();
+      return shadow;
+    }
+    afterAll(async () => {
+      await knex('spend_cost_daily').del();
+      await knex('spend_cap_gate').del();
+    });
+
+    it('lists a project the first live run then stops', async () => {
+      const shadow = await passed();
+      expect(await listed(shadow.server)).toMatchObject({ whenLive: 'stops' });
+      expect(shadow.enforced).toEqual([]);
+      const live = await start();
+      expect(await listed(live.server)).not.toHaveProperty('whenLive');
+      await live.tasks.get('enforce-caps')!();
+      expect(live.enforced).toHaveLength(1);
+    });
+
+    it.each([
+      ['whose cap was made soft', { monthlyThreshold: 500, capMode: 'SOFT' }],
+      [
+        'whose threshold was raised over the spend',
+        {
+          monthlyThreshold: 1000,
+          capMode: 'HARD',
+          hardCapMarginPct: 20,
+          hardCapConfirmed: true,
+        },
+      ],
+    ])(
+      'does not list a settled project %s, which still reads dry_run',
+      async (_n, policy) => {
+        const shadow = await passed();
+        expect((await put(shadow.server, policy)).status).toBe(200);
+        const project = await listed(shadow.server);
+        expect(project.cap.status).toBe('dry_run');
+        expect(project).not.toHaveProperty('whenLive');
+        const live = await start();
+        await live.tasks.get('enforce-caps')!();
+        expect(live.enforced).toEqual([]);
+      },
+    );
+
+    it('does not list a project whose spend is under its cap', async () => {
+      const shadow = await passed();
+      await spend(599);
+      expect(await listed(shadow.server)).not.toHaveProperty('whenLive');
+    });
+
+    it('does not list a project the environment keeps from a hard cap', async () => {
+      await passed();
+      const shadow = await start({
+        core: { shadowMode: true },
+        devModes: 'soft_only',
+      });
+      expect(await listed(shadow.server)).not.toHaveProperty('whenLive');
+    });
+
+    it('sums up every project for FinOps, with when the two jobs last succeeded', async () => {
+      await passed();
+      const finops = await start({
+        core: { shadowMode: true },
+        permissions: ADMIN,
+      });
+      const { live } = await answer(finops.server);
+      expect(live).toMatchObject({
+        stops: 1,
+        stopsOnceMerged: 0,
+        unknown: 0,
+        nothingWouldBeStopped: false,
+      });
+      expect(Date.parse(live.spendScanSucceededAt)).toBeGreaterThan(0);
+      expect(Date.parse(live.enforceCapsSucceededAt)).toBeGreaterThan(0);
+      await spend(1);
+      expect((await answer(finops.server)).live).toMatchObject({
+        stops: 0,
+        nothingWouldBeStopped: true,
+      });
+      const owner = await start({ core: { shadowMode: true } });
+      expect(await answer(owner.server)).not.toHaveProperty('live');
+      const running = await start({ permissions: ADMIN });
+      expect(await answer(running.server)).not.toHaveProperty('live');
+    });
+
+    it.each([
+      [
+        'spend_scan_never_ran',
+        () => knex('spend_job_runs').where({ job_name: 'spend-scan' }).del(),
+      ],
+      ['spend_scan_failed', () => jobRun('spend-scan', 'failed')],
+      ['enforce_caps_failed', () => jobRun('enforce-caps', 'failed')],
+    ])(
+      'does not promise that nothing stops where it cannot know: %s',
+      async (reason, breaks) => {
+        await passed();
+        await spend(1);
+        await breaks();
+        const finops = await start({
+          core: { shadowMode: true },
+          permissions: ADMIN,
+        });
+        const body = await answer(finops.server);
+        expect(body.projects[0]).toMatchObject({
+          whenLive: 'unknown',
+          whenLiveReason: reason,
+        });
+        expect(body.live).toMatchObject({
+          unknown: 1,
+          nothingWouldBeStopped: false,
+        });
+      },
+    );
+
+    it('compares a lowered cap that waits for its merge too', async () => {
+      const shadow = await passed({ writeHardCap: true });
+      await knex('spend_cap_gate').del();
+      await createCapGateStore(knex).put(
+        PROJECT,
+        {
+          inForce: {
+            capMode: 'HARD',
+            monthlyThreshold: 1000,
+            hardCapMarginPct: 20,
+            currency: 'EUR',
+            savedByAdmin: false,
+            environment: 'dev',
+          },
+          requests: [],
+          problem: null,
+        },
+        new Date(),
+      );
+      // 700: under the 1200 in force, over the 600 saved.
+      expect(await listed(shadow.server)).toMatchObject({
+        whenLive: 'stops_once_merged',
+      });
+    });
+
+    it('says which cap acts only once its change request is merged', async () => {
+      const shadow = await passed({ writeHardCap: true });
+      await knex('spend_cap_gate').del();
+      await createCapGateStore(knex).put(
+        PROJECT,
+        {
+          inForce: {
+            capMode: 'SOFT',
+            monthlyThreshold: 500,
+            hardCapMarginPct: null,
+            currency: 'EUR',
+            savedByAdmin: false,
+            environment: 'dev',
+          },
+          requests: [],
+          problem: null,
+        },
+        new Date(),
+      );
+      expect(await listed(shadow.server)).toMatchObject({
+        whenLive: 'stops_once_merged',
+      });
+      const live = await start({ writeHardCap: true });
+      await live.tasks.get('enforce-caps')!();
+      expect(live.enforced).toEqual([]);
     });
   });
 
