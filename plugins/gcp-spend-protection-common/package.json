@@ -38,7 +38,7 @@
   "sideEffects": false,
   "dependencies": {
     "@backstage/plugin-permission-common": "^0.9.13",
-    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=a09edd3227109f207fcc7e72d24ff2f1cf2a8817",
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=ccdc6f640dd9b2ff15aece14e8c699ec32305c62",
     "zod": "^4.6.7"
   },
   "devDependencies": {

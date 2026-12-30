@@ -482,10 +482,10 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 
 ```json
   "resolutions": {
-    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=a09edd3227109f207fcc7e72d24ff2f1cf2a8817",
-    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=a09edd3227109f207fcc7e72d24ff2f1cf2a8817",
-    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=a09edd3227109f207fcc7e72d24ff2f1cf2a8817",
-    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=a09edd3227109f207fcc7e72d24ff2f1cf2a8817",
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=ccdc6f640dd9b2ff15aece14e8c699ec32305c62",
+    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=ccdc6f640dd9b2ff15aece14e8c699ec32305c62",
+    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=ccdc6f640dd9b2ff15aece14e8c699ec32305c62",
+    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=ccdc6f640dd9b2ff15aece14e8c699ec32305c62",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection&commit=<sha>",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection-backend&commit=<sha>",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection-common&commit=<sha>",
@@ -496,7 +496,7 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 2. In `packages/backend/package.json`, add to `dependencies`:
 
 ```json
-    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=a09edd3227109f207fcc7e72d24ff2f1cf2a8817",
+    "@gcp-backstage/backstage-plugin-gcp-core-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-backend&commit=ccdc6f640dd9b2ff15aece14e8c699ec32305c62",
     "@gcp-backstage/backstage-plugin-gcp-spend-protection-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-spend-protection.git#workspace=@gcp-backstage/backstage-plugin-gcp-spend-protection-backend&commit=<sha>"
 ```
 
@@ -989,14 +989,14 @@ project's sync state says `SHADOW` with what was read, or `FAILED` with the reas
 `forbidden`, `not_found`, `symlink`…), retried like any failed sync; the `budget.sync` audit row carries it. A read
 does not test **the write rights of the token, nor the rules of the repository** (protected branches, push rules,
 rulesets): the first live write does. The token needs the read access of the preview
-([gcp-core, GitOps](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/a09edd3227109f207fcc7e72d24ff2f1cf2a8817/HOW_TO_INTEGRATE.md)):
+([gcp-core, GitOps](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/ccdc6f640dd9b2ff15aece14e8c699ec32305c62/HOW_TO_INTEGRATE.md)):
 GitLab `read_api`, GitHub Contents read. With `gcpSpendProtection.mode: shadow` and `gcpCore.shadowMode: false`, nothing
 is sent to the provider, not even a read, and nothing is tested; the start log says so. With no
 `gcpCore.gitops.provider` (gcp-core's simulator), the state says "the Git provider is simulated, nothing was tested". A
 provider of your own without `previewChangeRequest` is said "not checked".
 
-**One gcp-core for all the suite's plugins**, at commit `a09edd3227109f207fcc7e72d24ff2f1cf2a8817` or later: the preview
-starts there. Upgrade the gcp-core lines of your `resolutions` together, for every plugin you install.
+**One gcp-core for all the suite's plugins**, at commit `ccdc6f640dd9b2ff15aece14e8c699ec32305c62`, the one this plugin pins,
+or later: the preview needs it. Upgrade the gcp-core lines of your `resolutions` together, for every plugin you install.
 
 One change request per project is open at a time: a save made while it is open waits and is proposed once it is
 merged or closed (ADR 0006, proposed, #38); the page shows the state and the link. Each attempt opens its own branch
