@@ -1,8 +1,9 @@
 # Actions pinned by SHA (.harness/docs/CI-BUDGET.md §3): Dependabot updates them, grouped, one PR per week.
 # Security updates stay on: they are separate from these version updates and are not limited by the groups.
-# cooldown: version updates wait 7 days after a release, so a malicious or broken publish has time to be pulled
-# (https://docs.github.com/en/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file#cooldown);
-# it does not delay security updates.
+# cooldown: 0 days (owner's rule of 2026-12-30, docs/DECISIONS.md `deps.age-gate`): no delay as long as no live version
+# has been delivered to the first adopter; then 3 days. Written out because Dependabot applies 3 days when it is absent
+# (https://docs.github.com/en/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file#cooldown).
+# It does not concern security updates.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -10,7 +11,7 @@ updates:
     schedule:
       interval: weekly
     cooldown:
-      default-days: 7
+      default-days: 0
     labels: ["dependencies"]
     groups:
       actions:
@@ -28,7 +29,7 @@ updates:
     schedule:
       interval: weekly
     cooldown:
-      default-days: 7
+      default-days: 0
     labels: ["dependencies"]
     ignore:
       - dependency-name: "@backstage/*"
