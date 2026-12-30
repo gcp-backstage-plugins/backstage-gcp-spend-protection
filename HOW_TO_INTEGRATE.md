@@ -473,9 +473,6 @@ install (a commit of `master`, or the one of the pull request you were asked to 
         user: ${POSTGRES_USER}
         password: ${POSTGRES_PASSWORD}
   ```
-- **`ldapts` 9.3.11** (a dependency of gcp-core) was published on 2026-12-22. A Yarn that holds back young releases
-  (`npmMinimalAgeGate`; `create-app` sets `3d`) refuses it until that delay has passed (2026-12-25 with 3 days,
-  2026-12-29 with 7). Until then, add `'ldapts@9.3.11'` to `npmPreapprovedPackages` in `.yarnrc.yml`.
 
 1. In the **root** `package.json`, add these lines to `resolutions` (keep yours). The packages refer to each other by
    version numbers that no registry has; without these lines `yarn install` fails on the first missing one. The
