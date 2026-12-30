@@ -805,7 +805,14 @@ function MyRequests(props: {
                     </Cell>
                     <Cell>
                       <Box style={{ overflowWrap: 'anywhere' }}>
-                        <Text>{r.decisionReason ?? ''}</Text>
+                        <Text>
+                          {[
+                            r.decisionReason,
+                            r.ownDecision && 'Your own decision.',
+                          ]
+                            .filter(Boolean)
+                            .join(' ')}
+                        </Text>
                       </Box>
                     </Cell>
                   </Row>

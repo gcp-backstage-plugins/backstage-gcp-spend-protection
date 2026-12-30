@@ -1049,8 +1049,11 @@ on a new branch in the meantime.
   `GET /v1/requests` lists only the caller's own exception requests.
 - **FinOps decides exception requests** on `/gcp-spend`, under "Requests to decide" (`gcp.spend.admin.manage`), or
   through `GET /v1/admin/exceptions` and `POST /v1/admin/exceptions/:id/approve` (`version` as listed; optional
-  `monthlyThreshold`, `expiresOn` as `YYYY-MM-DD`, `overChange`) or `/reject` (`version`, `reason`). Nobody decides
-  their own request (403 `OWN_REQUEST`). A request already decided answers 409 `ALREADY_DECIDED`, one its requester
+  `monthlyThreshold`, `expiresOn` as `YYYY-MM-DD`, `overChange`) or `/reject` (`version`, `reason`). One may decide their
+  own request: it is the same explicit decision, the audit row says `ownRequest` (as in the GCA plugin), "My requests"
+  says so (`ownDecision` in `GET /v1/requests`), and the other `notifications.finopsRecipients` are mailed with it, if
+  there are any. A mail they were to get that has not left when the exception ends or is replaced is sent with the news
+  of that, above it. A request already decided answers 409 `ALREADY_DECIDED`, one its requester
   changed meanwhile 409 `REQUEST_CHANGED`, a policy saved after the request 409 `POLICY_CHANGED` unless `overChange`
   is true, and a change the environment does not allow 422 `POLICY_REJECTED`. An approval is a save like any other:
   audited (`threshold_request.approve`), written to the budget, and a hard cap still waits for its merge where

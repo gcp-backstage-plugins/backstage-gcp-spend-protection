@@ -152,15 +152,31 @@ export function createRequestDecisions(knex: Knex) {
         .update({ expired_at: at });
       return changed === 1;
     },
-    /** Replaces the mail the requester is owed. */
+    /**
+     * Replaces the mail the requester is owed. One that has not left and that others were to get (the other approvers
+     * of a decision on one's own request, FinOps for a hard cap that comes back) is kept above the new one, for them
+     * too: they would never hear of it otherwise.
+     */
     async owe(requestId: number, mail: DecisionMail): Promise<void> {
+      const held = await knex(DECISIONS)
+        .where({ request_id: requestId })
+        .whereNull('mailed_at')
+        .whereNotNull('mail_cc')
+        .forUpdate()
+        .first('mail_cc', 'mail_text');
+      const cc = [
+        ...new Set([
+          ...(held ? (JSON.parse(held.mail_cc) as string[]) : []),
+          ...(mail.cc ?? []),
+        ]),
+      ];
       await knex(DECISIONS)
         .where({ request_id: requestId })
         .update({
           mail_to: mail.to,
-          mail_cc: mail.cc?.length ? JSON.stringify(mail.cc) : null,
+          mail_cc: cc.length ? JSON.stringify(cc) : null,
           mail_subject: mail.subject,
-          mail_text: mail.text,
+          mail_text: held ? `${held.mail_text}\n\n${mail.text}` : mail.text,
           mailed_at: null,
         });
     },

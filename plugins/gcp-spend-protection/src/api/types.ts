@@ -216,6 +216,8 @@ export interface MyRequest {
   justification: string;
   status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'SETTLED';
   decisionReason: string | null;
+  /** The requester took the decision themself. Absent from an older backend. */
+  ownDecision?: boolean;
   createdAt: string;
   decidedAt: string | null;
 }
@@ -272,7 +274,7 @@ export interface ExceptionRequest {
   lastDayMax: string;
   ceiling: number | null;
   currency: string | null;
-  /** The caller asked for it: somebody else decides. */
+  /** The caller asked for it: their decision is recorded as their own. */
   ownRequest: boolean;
   /** The policy in force already gives what is asked: it can be closed as already settled. */
   givenByPolicy: boolean;

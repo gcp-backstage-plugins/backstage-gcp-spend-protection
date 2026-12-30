@@ -1,6 +1,7 @@
 /**
  * The FinOps queue of exception requests (spec §6.2 `GET /admin/exceptions`, `approve`, `reject`, #21). Needs
- * `gcp.spend.admin.manage`. Nobody decides their own request. An approval saves the policy as any other change.
+ * `gcp.spend.admin.manage`. One may decide their own request: it is recorded as such in the audit log (`ownRequest`,
+ * as the GCA plugin names it) and told to the other approvers. An approval saves the policy as any other change.
  */
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import {
@@ -160,16 +161,24 @@ export function createExceptionsRouter(
       r => r.id === id,
     );
     if (!request) throw new Refused(404, 'NOT_FOUND', 'request not found');
-    if (request.requesterEmail === who.email) {
-      throw new Refused(
-        403,
-        'OWN_REQUEST',
-        'somebody else has to decide your own request',
-      );
-    }
     if (request.status !== 'PENDING') throw alreadyDecided(request);
     if (versionOf(request) !== read) throw requestChanged();
     return { who, request };
+  }
+
+  /**
+   * Whose request the decision is about, as its mail says it: `their own` when the approver asked for it, and then
+   * the other approvers are told too.
+   */
+  function whose(request: ThresholdRequest, by: string) {
+    const ownRequest = request.requesterEmail === by;
+    return {
+      ownRequest,
+      their: ownRequest ? 'their own' : 'your',
+      others: ownRequest
+        ? deps.settings.finopsRecipients.filter(r => r !== by)
+        : [],
+    };
   }
 
   /** Why the conditional update of a decision matched nothing. */
@@ -324,6 +333,7 @@ export function createExceptionsRouter(
           { reason },
         );
       }
+      const { ownRequest, others } = whose(request, who.email);
       const expiresOn = body.data.expiresOn ?? null;
       const spent = await spendToDate(deps.store, projectId, now);
       let waitsForMerge = false;
@@ -374,6 +384,7 @@ export function createExceptionsRouter(
           requestedThreshold: request.requestedThreshold,
           requester: request.requesterEmail,
           by: who.email,
+          others,
           current,
           next,
           expiresOn,
@@ -390,6 +401,7 @@ export function createExceptionsRouter(
           dryRun: false,
           details: {
             requestId: request.id,
+            ownRequest,
             requestedThreshold: request.requestedThreshold,
             approvedThreshold: threshold,
             expiresOn,
@@ -451,7 +463,8 @@ export function createExceptionsRouter(
         if (!decided) throw await lost(request.id);
         const currency = current?.currency ?? deps.currency ?? '';
         const asked = `${request.requestedThreshold} ${currency}`.trim();
-        const closed = `${who.email} closed your request of ${asked} on ${projectId}`;
+        const { ownRequest, their, others } = whose(request, who.email);
+        const closed = `${who.email} closed ${their} request of ${asked} on ${projectId}`;
         await tx.decisions.record({
           requestId: request.id,
           projectId,
@@ -463,6 +476,7 @@ export function createExceptionsRouter(
           savedAt: null,
           mail: {
             to: request.requesterEmail,
+            cc: others,
             subject: `Your budget request on ${projectId} is closed`,
             text: `${
               reason === null
@@ -483,6 +497,7 @@ export function createExceptionsRouter(
           dryRun: false,
           details: {
             requestId: request.id,
+            ownRequest,
             requestedThreshold: request.requestedThreshold,
             currentThreshold: current?.monthlyThreshold ?? null,
             given,
@@ -504,6 +519,7 @@ export function createExceptionsRouter(
       const { who, request } = await decidable(req, body.data.version);
       const { reason } = body.data;
       const now = deps.now();
+      const { ownRequest, their, others } = whose(request, who.email);
       await deps.writes(async tx => {
         const decided = await tx.decisions.decide({
           requestId: request.id,
@@ -525,8 +541,9 @@ export function createExceptionsRouter(
           savedAt: null,
           mail: {
             to: request.requesterEmail,
+            cc: others,
             subject: `Budget exception refused for ${request.projectId}`,
-            text: `${who.email} refused your request of ${
+            text: `${who.email} refused ${their} request of ${
               request.requestedThreshold
             } on ${request.projectId}.\nReason: ${reason}${
               deps.settings.shadow
@@ -541,7 +558,7 @@ export function createExceptionsRouter(
           target: request.projectId,
           reason,
           dryRun: false,
-          details: { requestId: request.id },
+          details: { requestId: request.id, ownRequest },
         });
       });
       await tell();

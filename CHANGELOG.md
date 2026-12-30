@@ -77,6 +77,18 @@ Whatever the commit you come from:
 5. Start the older version. To go back to a version that counted days in UTC, see also the statement in
    [the playbook](HOW_TO_INTEGRATE.md#phase-6-verify-in-shadow-mode).
 
+## Next
+
+### Changed
+
+- **One may decide their own exception request** (approve, reject or close it as settled), with
+  `gcp.spend.admin.manage` and the same explicit decision. The audit row says `ownRequest`, "My requests" says "Your own
+  decision.", and the other `notifications.finopsRecipients` are mailed. The refusal `403 OWN_REQUEST` is gone (#21).
+
+### To do when you upgrade
+
+- **Check who holds `gcp.spend.admin.manage`**: its holders can now raise their own budget without a second person (#21).
+
 ## 2026-12-28
 
 ### Added
@@ -87,7 +99,8 @@ Whatever the commit you come from:
   always mailed. New route `POST /v1/admin/exceptions/:id/settle`, new request status `SETTLED` (#160).
 - The drawer says under the field the amount it read (#158).
 - FinOps approves or rejects the exception requests on the page or through `/v1/admin/exceptions`: another amount and a
-  last day if need be, a reason to reject, never one's own request; the requester is mailed (#21).
+  last day if need be, a reason to reject, never one's own request (changed since: see Next); the requester is mailed
+  (#21).
 - `exceptions.capReturnReminderDays` (3) and `exceptions.maxDays` (366): a hard cap that comes back with the end of an
   exception is told to FinOps and the requester in the approval mail and again before the day (#21).
 - No e-mail address in the logs, also inside the text of a mail provider (#21).
@@ -113,7 +126,7 @@ From `c0fa991`, with what is under 2026-12-27. From `2e22c22`, only what is mark
 key**.
 
 - **Who decides.** Whoever holds `gcp.spend.admin.manage` now lists, approves and rejects exception requests, the ones
-  already pending included, never their own. No new Backstage or Google Cloud permission: check who holds this one
+  already pending included, never their own (**their own too from the version under Next**). No new Backstage or Google Cloud permission: check who holds this one
   ([IAM](docs/iam-permissions.md#backstage-permissions-permission-framework)) (#155).
 - **No new key is required.** `exceptions.capReturnReminderDays` (3) and `exceptions.maxDays` (366) have defaults (#155).
 - **Expect old requests under "Requests to decide".** A request FinOps settled by saving the policy is still pending,

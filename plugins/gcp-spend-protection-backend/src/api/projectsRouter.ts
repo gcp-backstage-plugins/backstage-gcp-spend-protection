@@ -829,6 +829,7 @@ export function createProjectsRouter(deps: ProjectsRouterDeps): express.Router {
             justification: r.justification,
             status: r.status,
             decisionReason: r.decisionReason,
+            ownDecision: r.decidedBy === who.email,
             createdAt: r.createdAt.toISOString(),
             decidedAt: r.decidedAt?.toISOString() ?? null,
           })),

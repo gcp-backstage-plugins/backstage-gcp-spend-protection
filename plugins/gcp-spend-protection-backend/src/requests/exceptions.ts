@@ -149,6 +149,8 @@ export async function grantException(
     requestedThreshold: number;
     requester: string;
     by: string;
+    /** The other approvers, when `by` asked for it: they are told. */
+    others: string[];
     current: ProjectPolicy | undefined;
     next: ProjectPolicy;
     expiresOn: string | null;
@@ -187,16 +189,28 @@ export async function grantException(
         today,
       )
     : [];
+  const own = grant.requester === grant.by;
+  const cc = [
+    ...new Set([
+      ...(returns.length ? settings.finopsRecipients : []),
+      ...grant.others,
+    ]),
+  ].filter(r => r !== grant.requester);
   const lines = [
-    `${
-      grant.by
-    } approved your request on ${projectId}: the monthly threshold is ${money(
+    `${grant.by} approved ${
+      own ? 'their own' : 'your'
+    } request on ${projectId}: the monthly threshold is ${money(
       next.monthlyThreshold,
       currency,
     )}.`,
     ...(next.monthlyThreshold === grant.requestedThreshold
       ? []
-      : [`You asked for ${money(grant.requestedThreshold, currency)}.`]),
+      : [
+          `${own ? 'They' : 'You'} asked for ${money(
+            grant.requestedThreshold,
+            currency,
+          )}.`,
+        ]),
     ...(expiresOn ? [`It holds until ${expiresOn} included.`] : []),
     ...returns.map(r => returning(r.day, r.values, grant.spent, currency)),
     ...(waitsForMerge
@@ -206,9 +220,7 @@ export async function grantException(
   const noticeFrom = addDays(today, settings.capReturnReminderDays);
   const toldHere =
     !!expiresOn &&
-    returns.some(
-      r => r.day === addDays(expiresOn, 1) && r.day <= noticeFrom,
-    );
+    returns.some(r => r.day === addDays(expiresOn, 1) && r.day <= noticeFrom);
   await tx.decisions.record({
     requestId: grant.requestId,
     projectId,
@@ -222,7 +234,7 @@ export async function grantException(
     remindedAt: toldHere ? now : null,
     mail: {
       to: grant.requester,
-      ...(returns.length ? { cc: settings.finopsRecipients } : {}),
+      ...(cc.length ? { cc } : {}),
       subject: `Budget exception approved for ${projectId}`,
       text: shadowed(lines, settings.shadow),
     },
