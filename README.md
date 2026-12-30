@@ -137,8 +137,9 @@ What a project owner sees, and what a budget change goes through:
   Budgets API, or opens a change request in Git (`mutationMode: gitops`). Shadow mode, the default, skips that write.
 - **Above the ceiling**, it becomes an exception request with its justification; the `spend-notify` job sends it to
   FinOps by mail, with a ticket as an option. It waits while gcp-core is in shadow mode. FinOps approves it on the
-  page, with another amount or a last day if need be, or rejects it with a reason, or closes it as already settled; nobody decides their own. The
-  requester is mailed the decision, and an approval with a last day ends by itself.
+  page, with another amount or a last day if need be, or rejects it with a reason, or closes it as already settled. One may
+  decide their own request: the audit log records it and the other approvers are mailed. The requester is mailed the
+  decision, and an approval with a last day ends by itself.
 - **Hard cap:** the `enforce-caps` job reads the spend again from the billing export and, past threshold × (1 + margin),
   calls the enforcement provider (`webhook`, `dry-run`, or yours). The page says `(not enforced)` when nothing would,
   and gives a project a cap holds a card with **Lift the cap**.

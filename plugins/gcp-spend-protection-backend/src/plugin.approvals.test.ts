@@ -484,6 +484,82 @@ describeWithPostgres('exception requests decided by FinOps', () => {
       expect(finops.mails[0].to).toEqual([REQUESTER, FINOPS]);
     });
 
+    it.each([
+      ['approve', {}],
+      ['reject', { reason: 'no' }],
+      ['settle', { reason: 'no' }],
+    ])(
+      'does not mail the other approvers when somebody else decides: %s',
+      async (decision, body) => {
+        await pending();
+        const finops = await start(FINOPS, {
+          recipients: [FINOPS, OTHER_APPROVER],
+        });
+        const [q] = await finops.queue();
+        const res = await finops.post(`/admin/exceptions/${q.id}/${decision}`, {
+          version: q.version,
+          ...body,
+        });
+        expect(res.status).toBe(200);
+        expect(finops.mails.map(m => m.to)).toEqual([[REQUESTER]]);
+      },
+    );
+
+    describe('whose mail has not left yet', () => {
+      const held = async (expiresOn: string) => {
+        const { self, q } = await own();
+        self.down.mail = true;
+        await approve(self, q, { expiresOn });
+        expect(self.mails).toEqual([]);
+        return self;
+      };
+      const EVERYONE = [REQUESTER, FINOPS, OTHER_APPROVER];
+
+      it('still tells the other approvers when the exception ends first', async () => {
+        const self = await held(today(0));
+        self.down.mail = false;
+        await nextDay(self);
+        expect(self.mails).toHaveLength(1);
+        expect(self.mails[0]).toMatchObject({
+          to: EVERYONE,
+          subject: `Budget exception of ${PROJECT} has ended`,
+        });
+        expect(self.mails[0].text).toMatch(
+          /approved their own request.*was given until/s,
+        );
+      });
+
+      it('still tells them when another exception replaces it first', async () => {
+        const self = await held(today(5));
+        const owner = await start(REQUESTER, { admin: false });
+        await owner.save(1000, { justification: 'more' });
+        const finops = await start(FINOPS);
+        finops.down.mail = true;
+        await approve(finops, (await finops.queue())[0], {
+          expiresOn: today(9),
+          overChange: true,
+        });
+        self.down.mail = false;
+        await self.expire();
+        const [replaced] = self.mails.filter(m =>
+          m.subject.includes('replaced'),
+        );
+        expect(replaced.to).toEqual(EVERYONE);
+        expect(replaced.text).toMatch(
+          /approved their own request.*approved a later exception/s,
+        );
+      });
+
+      it('writes to nobody else once it has left', async () => {
+        const { self, q } = await own();
+        await approve(self, q, { expiresOn: today(0) });
+        self.mails.length = 0;
+        await nextDay(self);
+        expect(self.mails.map(m => m.to)).toEqual([[REQUESTER]]);
+        expect(self.mails[0].text).not.toContain('their own request');
+      });
+    });
+
     it('is not for somebody without the permission', async () => {
       await pending();
       const owner = await start(REQUESTER, { admin: false });
